@@ -40,3 +40,4 @@ Criteria: acceptance rate, time saved vs cost across M1 slices, credits per land
 | 2026-12-30 | M1 fixes | Kimi K3.2 Flash | Logo/water-contact/arms/face-contrast diff | 6.33 | edited | cost | Full-file rewrite truncated at token limit; diff retry malformed/truncated; hunks applied manually by Lucy. Lesson: small exact-replacement tasks only |
 | 2026-12-30 | M1 fixes | DeepSeek V4.1 Flash | Wave-presence logic fix | 2.2 | rejected | cost | Output truncated to a 48-char fragment (thinking budget). Re-dispatched to Kimi: scheduling fix landed cleanly (2.77 credits) |
 | 2026-12-30 | ocean | Kimi K3.2 Flash | Deeper/real ocean surface, exact-replacement JSON | 0.65 | edited | saved | 5/5 replacements applied cleanly; new dispatch format works |
+| 2026-12-30 | ocean rounds 2-3 | Kimi K3.2 Flash | Palette/chop/framing/foam fixes | 4.42 | edited | cost | Harsh tests still failing: cream foam plane foreground, wave unreadable. Then WorkBuddy 429 rate limit |

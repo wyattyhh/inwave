@@ -159,17 +159,17 @@ void main() {
 
   float band = floor((vHeight + 1.5) * 5.0) / 5.0;
   col = mix(col, uSeaShallow, clamp(band * 0.22, 0.0, 0.25));
-  float steepFace = clamp(vFace * 1.35 + max(0.0, -n.z) * 0.3, 0.0, 1.0);
-  col = mix(col, uFaceDark, smoothstep(0.12, 0.68, steepFace) * 0.88);
+  float steepFace = clamp(vFace * 1.85 + max(0.0, -n.z) * 0.45, 0.0, 1.0);
+  col = mix(col, uFaceDark, smoothstep(0.08, 0.58, steepFace) * 0.97);
 
   float laceNoise = noise2(vWorld.xz * vec2(0.85, 1.7) + vec2(uTime * 0.22, -uTime * 0.5));
   float fineNoise = noise2(vWorld.xz * 4.2 - vec2(uTime * 0.7, uTime * 1.1));
-  float lace = smoothstep(0.39, 0.68, vFoam * (0.72 + laceNoise * 0.72) + fineNoise * 0.14 * vFoam);
-  float solidFoam = smoothstep(0.66, 0.86, vFoam);
-  col = mix(col, uFoam, clamp(lace * 0.78 + solidFoam * 0.8, 0.0, 1.0));
+  float lace = smoothstep(0.43, 0.59, vFoam * (0.68 + laceNoise * 0.82) + fineNoise * 0.16 * vFoam);
+  float solidFoam = smoothstep(0.7, 0.8, vFoam);
+  col = mix(col, uFoam, clamp(lace * 0.9 + solidFoam * 0.95, 0.0, 1.0));
 
-  float crestLine = smoothstep(0.58, 0.92, vCrest) * (0.65 + 0.35 * fineNoise);
-  col = mix(col, uFoam, crestLine * 0.85);
+  float crestLine = smoothstep(0.42, 0.78, vCrest) * (0.78 + 0.22 * fineNoise);
+  col = mix(col, uFoam, clamp(crestLine * 1.15, 0.0, 1.0));
 
   vec3 halfVec = normalize(uSunDir + viewDir);
   float spec = max(dot(n, halfVec), 0.0);
@@ -263,18 +263,19 @@ function makeDeckTexture(): THREE.CanvasTexture {
     ctx.bezierCurveTo(51, 920, 28, 700, 26, 430);
     ctx.bezierCurveTo(24, 190, 51, 40, 128, 18);
     ctx.stroke();
-    // Small swirl logo + wordmark right of the stringer (own brand).
-    ctx.strokeStyle = "rgba(40,44,48,0.75)";
-    ctx.lineWidth = 3;
+    // Large swirl + wordmark on the forward deck (canvas top is the nose).
+    ctx.strokeStyle = "rgba(30,38,44,0.9)";
+    ctx.lineWidth = 7;
     ctx.beginPath();
-    ctx.arc(168, 470, 17, 0.4, Math.PI * 1.75);
+    ctx.arc(128, 210, 38, 0.4, Math.PI * 1.75);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(168, 470, 8, Math.PI * 0.9, Math.PI * 2.4);
+    ctx.arc(128, 210, 19, Math.PI * 0.9, Math.PI * 2.4);
     ctx.stroke();
-    ctx.fillStyle = "rgba(40,44,48,0.85)";
-    ctx.font = "600 25px sans-serif";
-    ctx.fillText("inwave", 140, 522);
+    ctx.fillStyle = "rgba(30,38,44,0.95)";
+    ctx.font = "700 46px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("inwave", 128, 298);
     // Faint wax speckle.
     ctx.fillStyle = "rgba(90,100,105,0.07)";
     for (let i = 0; i < 1500; i++) ctx.fillRect(Math.random() * 256, Math.random() * 1024, 2, 2);
@@ -295,7 +296,7 @@ interface ArmRig {
 }
 
 function segmentMesh(material: THREE.Material, radius: number): THREE.Mesh {
-  const geometry = new THREE.CapsuleGeometry(radius, 1, 3, 8);
+  const geometry = new THREE.CapsuleGeometry(radius, 1, 6, 16);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   return mesh;
@@ -335,17 +336,19 @@ function createArm(side: number, phase: number, material: THREE.Material): ArmRi
   const upper = segmentMesh(material, 0.048);
   const fore = segmentMesh(material, 0.039);
   const hand = new THREE.Group();
-  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.026, 0.105), material);
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.05, 20, 14), material);
+  palm.scale.set(0.85, 0.28, 1.08);
   palm.position.z = -0.035;
   hand.add(palm);
   for (let i = 0; i < 4; i++) {
-    const finger = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.018, 0.07 - i * 0.004), material);
-    finger.position.set((i - 1.5) * 0.019, 0, -0.115 + i * 0.002);
+    const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.048 - i * 0.003, 5, 12), material);
+    finger.rotation.x = Math.PI / 2;
+    finger.position.set((i - 1.5) * 0.019, 0, -0.105 + i * 0.002);
     hand.add(finger);
   }
-  const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.02, 0.06), material);
+  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.038, 5, 12), material);
+  thumb.rotation.set(Math.PI / 2, 0, side * 0.45);
   thumb.position.set(-side * 0.045, 0, -0.04);
-  thumb.rotation.y = side * 0.45;
   hand.add(thumb);
   return {
     side,
@@ -483,6 +486,31 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   );
   boardGroup.add(outline);
 
+  const contactShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.95, 2.7),
+    new THREE.MeshBasicMaterial({ color: 0x021820, transparent: true, opacity: 0.26, depthWrite: false }),
+  );
+  contactShadow.geometry.rotateX(-Math.PI / 2);
+  contactShadow.renderOrder = 1;
+  scene.add(contactShadow);
+  const railPositions: number[] = [];
+  const railPts = shape.getPoints(80);
+  for (let i = 0; i < railPts.length; i++) {
+    const a = railPts[i]!;
+    const b = railPts[(i + 1) % railPts.length]!;
+    const push = (pt: THREE.Vector2, s: number): void => { railPositions.push(pt.x * s, 0, -pt.y * s); };
+    push(a, 0.91); push(a, 1.07); push(b, 1.07);
+    push(a, 0.91); push(b, 1.07); push(b, 0.91);
+  }
+  const railGeo = new THREE.BufferGeometry();
+  railGeo.setAttribute("position", new THREE.Float32BufferAttribute(railPositions, 3));
+  const waterline = new THREE.Mesh(
+    railGeo,
+    new THREE.MeshBasicMaterial({ color: 0xf0f2e8, transparent: true, opacity: 0.68, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  waterline.frustumCulled = false;
+  scene.add(waterline);
+
   const finGeometry = new THREE.BufferGeometry();
   finGeometry.setAttribute(
     "position",
@@ -578,15 +606,18 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       board = stepBoard(board, heightAt, dt || 1 / 60);
       boardGroup.position.set(0, board.heave, 0);
       boardGroup.rotation.set(board.pitch, 0, board.roll, "XYZ");
+      contactShadow.position.set(0, heightAt(0, 0) + 0.01, 0);
+      waterline.position.set(0, heightAt(0, 0) + 0.012, 0);
 
       for (const rig of [leftArm, rightArm]) {
         const cycle = (t * 0.82 + rig.phase) % (Math.PI * 2);
         const stroke = Math.sin(cycle);
         const recovery = Math.max(0, Math.cos(cycle));
+        const pull = Math.max(0, -stroke);
         const target = new THREE.Vector3(
-          rig.side * (0.47 + recovery * 0.06),
-          0.055 + recovery * 0.17 - Math.max(0, -stroke) * 0.045,
-          -0.88 + (stroke * 0.5 + 0.5) * 0.92,
+          rig.side * (0.36 + recovery * 0.08),
+          0.06 + recovery * 0.2 - pull * 0.2,
+          -0.78 + (stroke * 0.5 + 0.5) * 0.82,
         );
         solveArm(rig, target);
       }

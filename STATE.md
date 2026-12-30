@@ -3,13 +3,23 @@
 > Updated at the end of every working session. This is the single source of truth for "where are we".
 
 ## Now
-- Phase: M1 complete on the Kimi base (Wyatt verdict 2026-12-30), at the gate — preview deployed, awaiting his nod before deploying to inwave.cc root
-- Active spec: `specs/001-inwave-homepage/spec.md`
-- Last verified: M1 slices 1.1–1.7 — typecheck green, 16 tests pass, bundle 137KB gzip of 300KB (tune chunk 1KB lazy, excluded). Preview live at https://preview.inwave-d3e.pages.dev (branch preview; production inwave.cc untouched). Temp Cloudflare tokens minted for deploy and deleted after use, confirmed.
+- Phase: M1 visual fix rounds PAUSED 2026-12-30 evening for plan reorganisation after design review (`docs/design-review-2026-12-30.md`) and open-source reuse research. WorkBuddy round 3 (hands in water, t=26 wave) was running; round 4 queued (arms rework, water grid, breaking-point readability) — both held pending new briefs.
+- Preview: https://preview.inwave-d3e.pages.dev (round 2 build). Production inwave.cc untouched; M1 gate nod not yet given.
+- Wyatt playtest feedback 2026-12-30: arms weird, water surface grid pattern (glitter tiling), breaking point fixed in world is GOOD — paddling to the target is the essence.
+
+## Underlying logic changes from the review (adopted)
+1. Wave quality multi-parameter (peel angle/speed, height, steepness, shoulder, consistency), never one score.
+2. Geometry vocabulary peak/breaking front/shoulder/whitewater; wave geometry fixed in world coords, front advances; player never moves wave geometry. World/player/camera/wave-local coordinates separated; wave lifecycle + world ID.
+3. Catch window (approach -> propulsion established -> takeoff), hidden catchability for tuning; state machine LINEUP/POSITIONING/TURNING/PADDLE/TAKEOFF/RIDING; Intent/Locomotion/Pose/WaveInteraction layers.
+4. Input continuous (distance/direction/speed/release), Pointer Events; gaze leads, body delays, board follows by inertia.
+5. Movement-inertia spec (`docs/movement-inertia.md`) governs all action work.
+6. Wave logic to be extracted as standalone open-source core: wave.ts stays zero-Three.js pure TS from M2.
+7. Open-source reuse verdicts: surf-js design-only (no licence), ShoreBreak foam chunks selectively, Animouse deferred, jbouny/threejs-water-free/cannon-es not adopted.
 
 ## Next
-1. Wyatt playtests the M1 preview (screensaver: prone, sets, time-of-day colour). On his nod: deploy to inwave.cc root, tag m1, start M2.
-2. Agent scorecard judgement after M1 (keep / shrink / drop specialists).
+1. Re-brief M1 remaining fixes under new logic (arms via movement layer, grid tiling, breaking-point readability) — decide with Wyatt whether M1 gate waits for these.
+2. M2 slices rewritten around P0 prototypes: P01 wave geometry, P02 paddle+catch window, P03 riding lag chain.
+3. Wyatt nod at M1 gate -> deploy inwave.cc root, tag m1.
 
 ## Blocked / open questions
 - Spec proposed defaults remain working assumptions in the tunable parameter set until Wyatt tunes/freezes them (set rhythm, palette, board look, sun curve, sound toggle placement, corner identity, first-visit hint).

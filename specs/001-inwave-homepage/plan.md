@@ -1,6 +1,6 @@
 # Plan 001 — inwave homepage: technical plan
 
-> Status: draft, awaiting Wyatt's review. Gate 3 of the spec-driven workflow.
+> Status: approved by Wyatt on 2026-12-30 (including Three.js and the raised budget). Gate 3 of the spec-driven workflow.
 > The proposed defaults in spec 001 are still pending owner approval; this plan treats them as working assumptions, clearly marked, and every one of them lives in the tunable parameter set so approval can change values without changing architecture.
 > No code is written until this plan is approved and Gate 4 (tasks) is done.
 
@@ -102,7 +102,7 @@ Lucy writes task briefs per slice (Gate 4), assigns specialist roles to WorkBudd
 4. **Foreground line art quality.** Hands/feet/board as outline blocks can look wrong fast. Mitigation: visual role iterates against screenshots; keep shapes minimal per constitution.
 5. **Credit budget for model calls.** Parallel specialist calls are cheap so far (fractions of a credit per call in testing); if credits run out, fallback is buying DeepSeek tokens — Wyatt's call at that point.
 
-## Decisions this plan asks Wyatt to approve
+## Decisions this plan asked Wyatt to approve (all approved 2026-12-30)
 
 1. ~~Raw WebGL2 (no Three.js)~~ — settled the other way on 2026-12-30: Three.js accepted, budget raised to 300KB gzip / 2s first frame (see decisions/2026-12-30-threejs.md).
 2. TypeScript + esbuild, single bundle, `node --test` for unit tests, no runtime dependencies.

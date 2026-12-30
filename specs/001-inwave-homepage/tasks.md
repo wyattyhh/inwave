@@ -1,0 +1,153 @@
+# Tasks 001 — inwave homepage: task slices
+
+> Status: Gate 4. Plan approved by Wyatt on 2026-12-30 (Three.js accepted; budget gzip ≤ 300KB, first frame ≤ 2s).
+> Spec proposed defaults remain working assumptions inside the tunable parameter set until Wyatt tunes/freezes them.
+> Slices are ordered and independently verifiable. One slice at a time; a slice is done only when its verification passes.
+> Milestone gates: Wyatt plays the preview and nods before the next milestone starts.
+
+## Conventions
+
+- **Roles**: Lucy orchestrates, lands files, runs verification, commits, deploys. WorkBuddy specialist models are called in parallel per slice where marked (visual: Kimi K3.2 Flash; logic: DeepSeek V4.1 Flash). Models never commit directly.
+- **Definition of done (every slice)**: code landed, verification command output green, bundle size within budget, STATE.md and journal updated, commit message says why.
+- **Verification commands** (created in slice 1.1): `npm test`, `npm run build` (includes size check), `npm run dev` for manual/preview checks.
+- **Deterministic review**: `?seed=` and `?time=` freeze conditions for screenshots and Wyatt's review.
+- Slices marked ∥ can run in parallel with the previous slice (different specialist role, no shared files).
+
+---
+
+## M1 — Screensaver: open the page, already prone in the sea
+
+### 1.1 Project scaffold
+- Role: Lucy (logic model reviews config)
+- Deliverable: `package.json` (three as the only runtime dependency; esbuild + typescript as dev dependencies), `tsconfig.json`, `index.html` with inline critical CSS, `src/main.ts` boot stub, scripts: `dev`, `build` (bundle + gzip size report + budget check), `test` (`node --test`). GitHub Actions workflow running test + build + size check on push.
+- Verify: `npm install && npm test && npm run build` green; size report printed; empty page serves locally.
+
+### 1.2 Parameters, seeded RNG, time-of-day colour ∥
+- Role: logic model proposes, Lucy lands
+- Deliverable: `src/params.ts` (every tunable from spec 001 with proposed defaults), seedable RNG, `src/time-color.ts` (four anchors night/morning/noon/dusk, smooth interpolation, night brightness floor, coarse 06:00/18:00 solar curve).
+- Verify: unit tests — anchor colours exact at anchor hours, interpolation monotonic between anchors, night floor never below minimum, same seed reproduces same sequence.
+
+### 1.3 Wave-field core
+- Role: wave-field algorithm model proposes maths, Lucy lands and tests
+- Depends: 1.2
+- Deliverable: `src/wave-field.ts` — Wave parameter set, set generator (waves per set, in-set gaps and height curve, lull, peel-angle distribution), crest/face height `h(x,z,t)`, peel front and foam mask, face steepness, shoulder extent. Pure functions, no DOM/GL. Peel direction is a sign parameter (right-hander default).
+- Verify: unit tests — peel speed `c/sin α`; closeout at α→0; good-wave share matches the configured distribution over 10,000 generated waves; set rhythm statistics match params; height/steepness sanity at sampled points.
+
+### 1.4 Sea, sky, glitter scene
+- Role: rendering/visual model proposes shaders, Lucy lands
+- Depends: 1.1, 1.2
+- Deliverable: Three.js scene — sky gradient from time colour, stars at night, sea mesh (dense near player, sparse to horizon) displaced by the Gerstner layer (`src/sea.ts`, constants shared CPU/GPU), fragment-shader glitter sparkle, flat-shaded colour blocks, DPR cap. `?seed=`/`?time=` hooks live.
+- Verify: screenshots at noon / dusk / night with fixed seed+time; 60fps on Wyatt's iPhone via preview; build size within budget.
+
+### 1.5 Analytic wave rendering + reading cues (first pass)
+- Role: rendering/visual + wave-field models in parallel, Lucy integrates
+- Depends: 1.3, 1.4
+- Deliverable: wave faces from the analytic field — shoulder shape, peak and peel direction, face darkening by steepness, lip line, foam band advancing at peel speed, glitter dark band ahead of the crest. Cues 1–3 and 5 from the research ranking visible from the lineup.
+- Verify: CPU/GPU wave-height parity test at sampled points; fixed-seed screenshots of a good wave, a closeout, and a soft wave side by side — distinguishable at a glance; Wyatt eyeballs the preview.
+
+### 1.6 Foreground: board tip and hands, prone
+- Role: rendering/visual model proposes shapes, Lucy lands
+- Depends: 1.4
+- Deliverable: 2D overlay line art — board tip, hands resting/paddling idle, gentle bobbing synced to the Gerstner height under the board. Off-white board, one teal stripe (proposed default).
+- Verify: screenshots prone at three times of day; overlay never blocks pointer input; resize/orientation change keeps composition.
+
+### 1.7 Boot sequence, tune panel (basic), preview deploy
+- Role: Lucy
+- Depends: 1.4–1.6
+- Deliverable: progressive boot (calm sea + surfer first frame, wave system fades in), `?tune` panel as a dynamically imported chunk (set rhythm, good-wave share, height range, peel distribution, FPS meter), Cloudflare Pages preview deployment from GitHub.
+- Verify: first frame ≤ 2s on throttled 4G profile; normal-visitor bundle excludes the tune chunk and stays ≤ 300KB gzip; preview URL opens on Wyatt's iPhone.
+
+**M1 gate**: Wyatt opens the preview, lies prone watching sets roll in at the real time of day, and nods — or sends it back with tuning notes.
+
+---
+
+## M2 — Wave selection: judge, turn, chase
+
+### 2.1 Pointer input
+- Role: input/state-machine model proposes, Lucy lands
+- Deliverable: `src/input.ts` — Pointer Events unified mouse/touch, drag vector from press point, dead zone, direction sectors (paddle / diagonal / turn), magnitude as effort, release semantics, corner elements isolated from drag.
+- Verify: unit tests for sector mapping and dead zone; manual check on desktop + iPhone (no scrolling, no zoom, no stuck drags).
+
+### 2.2 Surfer state machine: waiting / turning / paddling
+- Role: logic model proposes transitions, Lucy lands
+- Depends: 2.1
+- Deliverable: `src/state-machine.ts` — heading integration during turn, interrupt freezes at intermediate angle, completing the turn consumes the down-drag (fresh push up required to chase), paddle acceleration/drag, lineup adjustment, no-drift guarantee with auto two-stroke return after pushes.
+- Verify: unit tests for every transition, explicitly including turn interrupt and turn disconnect; idle 5 minutes = position unchanged.
+
+### 2.3 Catch judgement and misses
+- Role: wave-field + logic models, Lucy integrates
+- Depends: 1.3, 2.2
+- Deliverable: catch check (crest-relative position, heading alignment, paddle speed vs wave speed, face steepness at the surfer), outcomes: catch → M3 hook, pass-under, whitewater push, pearl dip. Generosity as a tunable parameter.
+- Verify: unit tests over a grid of positions/headings/speeds — outcomes match the readable picture (no hidden corrections); fixed-seed manual trials: a well-judged wave catches, a closeout does not.
+
+### 2.4 Reading-cue refinement and tuning round
+- Role: visual model + Lucy; Wyatt tunes
+- Depends: 2.3, M1 gate
+- Deliverable: cue polish (drawn-up streaks, lip feathering, set crest lines on the horizon), default parameter tuning session with Wyatt on the `?tune` panel, tuned values committed to `params.ts`.
+- Verify: Wyatt can call good/bad/closeout from the lineup before turning, on a fresh seed, most of the time — and says the timing feel is right.
+
+**M2 gate**: Wyatt plays selection only — judge, turn, chase, miss without penalty — and nods.
+
+---
+
+## M3 — Riding: pop-up and gaze steering
+
+### 3.1 Pop-up and standing viewpoint
+- Role: visual + logic models, Lucy integrates
+- Depends: 2.3
+- Deliverable: catch triggers pop-up animation, viewpoint rises, foreground switches to board + feet, gaze yaw/pitch from drag offset within a limited range over a wide FOV.
+- Verify: fixed-seed ride screenshots (look down at feet, sideways at shoulder, back at shore); no viewpoint clipping through the face.
+
+### 3.2 Face physics and steering
+- Role: wave-field + logic models, Lucy integrates
+- Depends: 3.1
+- Deliverable: velocity from face slope and shoulder position, gaze-heading steering with lag and turn-rate cap, trim high/low for speed, cutback against the peel, ride exit conditions → prone paddle-back state. No wipeout punishment.
+- Verify: unit tests for speed/steering/exit cases; manual rides on a good right-hander end to end; cutback exits cleanly behind the wave.
+
+**M3 gate**: Wyatt rides waves by looking where he wants to go, and nods.
+
+---
+
+## M4 — Paddle back out: the full loop
+
+### 4.1 Paddle-back, push-over, turtle-roll
+- Role: logic + visual models, Lucy integrates
+- Depends: M3 gate
+- Deliverable: paddle-back to the lineup, oncoming-wave handling by height threshold (push over small, turtle-roll big, mid-length style), whitewater interaction, auto repositioning, seamless loop back to waiting.
+- Verify: full-loop soak — 15 minutes unattended idling plus repeated catch/ride/paddle-back cycles with no stuck states; state-machine tests cover the new transitions.
+
+**M4 gate**: Wyatt plays the full loop and nods.
+
+---
+
+## M5 — Finish: sound, identity, deploy
+
+### 5.1 Procedural ocean sound ∥
+- Role: audio model proposes, Lucy lands
+- Deliverable: `src/audio.ts` — filtered-noise ocean with slow swell LFO, intensity following set proximity, corner toggle, default off, created only after the toggle click.
+- Verify: toggle on/off on desktop + iPhone; no audio before first click; no clicks/pops on toggle.
+
+### 5.2 Tune panel complete, defaults frozen
+- Role: Lucy with Wyatt tuning
+- Deliverable: every parameter from spec 001 exposed in `?tune`, FPS meter, copy-parameters-to-clipboard for committing tuned defaults; final tuning session; defaults frozen in `params.ts`.
+- Verify: panel absent without `?tune`; normal bundle still ≤ 300KB gzip; frozen defaults reproduce Wyatt's tuned feel on a fresh load.
+
+### 5.3 Corner identity and first-visit hint
+- Role: visual model proposes, Lucy lands
+- Deliverable: bottom-left small semi-transparent `inwave · GitHub · Wyatt` (proposed default), GitHub link, one-line first-visit hint fading after the first paddle.
+- Verify: links tappable without triggering drag; hint shows once, never returns; composition holds on phone portrait/landscape.
+
+### 5.4 Final QA and production deploy
+- Role: Lucy; Wyatt approves the switch explicitly
+- Deliverable: device pass (Wyatt's iPhone + desktop), performance pass (bundle, first frame, FPS), reduced-motion respect check, Cloudflare Pages production deploy replacing the inwave.cc root homepage, rollback note (previous homepage retained in git history of inwave-home).
+- Verify: inwave.cc opens into the sea within budget on 4G; Wyatt plays production and nods. **Replacing the homepage happens only on his explicit word.**
+
+**M5 gate**: inwave.cc is the game. Done means Wyatt leaves it open as a screensaver.
+
+---
+
+## Parking lot (not slices yet)
+
+- Left-hand wave / direction switch (parameter hook exists from 1.3)
+- Post-processing (bloom for glitter/sunset) if performance headroom allows
+- Weather or real swell data (explicitly out of scope in spec 001)

@@ -38,7 +38,7 @@ own and became the base.
 ## Roles
 - **Wyatt (owner)**: all product decisions; milestone acceptance by playing it himself.
 - **Lucy (orchestrator)**: specs, plans, task briefs, integration, tests, commits, deployment, acceptance checks. Rejects work that misses the spec.
-- **WorkBuddy models** (called in parallel via the VM gateway): five specialist roles — wave-field algorithm, rendering/visual, input & state machine, audio, test/acceptance. Visual work: Kimi K3.2 Flash. Logic work: DeepSeek V4.1 Flash. Models produce proposals and code; Lucy lands files and verifies. Models never commit directly.
+- **WorkBuddy models** (called in parallel via the VM gateway): five specialist roles — wave-field algorithm, rendering/visual, input & state machine, audio, test/acceptance. Visual work: Kimi K3.2 Flash. Logic work: DeepSeek V4.1 Flash — strictly (Wyatt, 2026-12-30). Wave model, state machine, catch window, movement/inertia, input semantics and tests are logic: DeepSeek. Scene/shader/board/arms appearance are visual: Kimi. Mixed slices split into two briefs, logic first, visual consumes its interface. Recent M1 fix rounds wrongly sent logic (wave schedule/readability) to Kimi; do not repeat. Models produce proposals and code; Lucy lands files and verifies. Models never commit directly.
 
 ## Working rules
 - Smallest usable slice first. Ship, verify, then extend.

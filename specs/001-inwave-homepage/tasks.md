@@ -61,39 +61,54 @@
 
 ---
 
-## M2 — Wave selection: judge, turn, chase
+## M2 — Wave selection: judge, turn, chase (rewritten 2026-12-30)
 
-Movement feel follows `docs/movement-inertia.md`: input drives target
-movement state, never animation directly; progressive acceleration,
-natural deceleration, interruptible transitions, action-physics
-consistency.
+Architecture: `docs/design-review-2026-12-30.md` + `docs/movement-inertia.md`.
+Logic slices go to DeepSeek V4.1 Flash (night discount preferred),
+visual slices to Kimi K3.2 Flash. Repo is private: briefs ship a
+source snapshot; agents return unified diffs; Lucy lands/verifies.
 
-### 2.1 Pointer input
-- Role: input/state-machine model proposes, Lucy lands
-- Deliverable: `src/input.ts` — Pointer Events unified mouse/touch, drag vector from press point, dead zone, direction sectors (paddle / diagonal / turn), magnitude as effort, release semantics, corner elements isolated from drag.
-- Verify: unit tests for sector mapping and dead zone; manual check on desktop + iPhone (no scrolling, no zoom, no stuck drags).
+### P01 Wave geometry core — DeepSeek (logic)
+- Deliverable: `src/wave.ts` refactor, zero Three.js dependency.
+  Multi-parameter wave (peel angle, peel speed, height, steepness,
+  shoulder length, consistency — independent, never one score);
+  peak / breaking front / shoulder / whitewater geometry; world
+  coordinates, wave lifecycle (Approaching/Forming/Peeling/Closing/
+  Dissipating), world ID; set generation with quality distribution
+  (closeout/weak/average/good/exceptional, good ~35% tunable).
+  Keep the existing exported surface scene.ts consumes, or list
+  breaking changes explicitly in the diff summary.
+- Verify: unit tests — geometry invariant under player position,
+  breaking front advances at peel speed, distribution over seeds,
+  lifecycle transitions. Typecheck + tests + build budget green.
 
-### 2.2 Surfer state machine: waiting / turning / paddling
-- Role: logic model proposes transitions, Lucy lands
-- Depends: 2.1
-- Deliverable: `src/state-machine.ts` — heading integration during turn, interrupt freezes at intermediate angle, completing the turn consumes the down-drag (fresh push up required to chase), paddle acceleration/drag, lineup adjustment, no-drift guarantee with auto two-stroke return after pushes.
-- Verify: unit tests for every transition, explicitly including turn interrupt and turn disconnect; idle 5 minutes = position unchanged.
+### P02 Paddle, turn, catch window — DeepSeek (logic)
+- Depends: P01
+- Deliverable: input layer (Pointer Events, continuous distance/
+  direction/speed/release) -> Intent -> movement layer (inertia,
+  progressive acceleration, natural deceleration, interruptible
+  turn with disconnect) -> state machine LINEUP/POSITIONING/TURNING/
+  PADDLE/TAKEOFF/RIDING; Intent/Locomotion/Pose/WaveInteraction
+  layers; catch window three phases + hidden catchability tuning
+  parameter; misses = environmental feedback only.
+- Verify: timing simulation tests — correct judgement catches within
+  window at stated paddle capability; interrupt tests; idle no-drift.
 
-### 2.3 Catch judgement and misses
-- Role: wave-field + logic models, Lucy integrates
-- Depends: 1.3, 2.2
-- Deliverable: catch check (crest-relative position, heading alignment, paddle speed vs wave speed, face steepness at the surfer), outcomes: catch → M3 hook, pass-under, whitewater push, pearl dip. Generosity as a tunable parameter.
-- Verify: unit tests over a grid of positions/headings/speeds — outcomes match the readable picture (no hidden corrections); fixed-seed manual trials: a well-judged wave catches, a closeout does not.
+### P03 Riding lag chain — DeepSeek logic + Kimi visual
+- Depends: P02
+- Deliverable: gaze leads, body delays, board follows by inertia;
+  cutback; pop-up on established propulsion; trim for speed.
+- Verify: Wyatt playtest nod.
 
-### 2.4 Reading-cue refinement and tuning round
-- Role: visual model + Lucy; Wyatt tunes
-- Depends: 2.3, M1 gate
-- Deliverable: cue polish (drawn-up streaks, lip feathering, set crest lines on the horizon), default parameter tuning session with Wyatt on the `?tune` panel, tuned values committed to `params.ts`.
-- Verify: Wyatt can call good/bad/closeout from the lineup before turning, on a fresh seed, most of the time — and says the timing feel is right.
+### M1 arms (parallel, Kimi visual)
+- Natural realistic arms with forearms and palms, hands enter water
+  in pull phase with contact foam, natural elbows/wrists, posture
+  driven by movement state per movement-inertia spec (interface
+  reserved for P02). scene.ts only.
 
-**M2 gate**: Wyatt plays selection only — judge, turn, chase, miss without penalty — and nods.
-
----
+**M2 gate**: Wyatt plays selection — judge, position, turn, chase,
+catch or miss without penalty — and nods. M1 gate (arms natural,
+wave readable after P01 visual follow-up) deploys to inwave.cc root.
 
 ## M3 — Riding: pop-up and gaze steering
 

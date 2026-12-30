@@ -44,6 +44,13 @@ the same job, compare the result.
 - **Overall**: Lucy version ahead on depth and believability; Kimi
   version cleaner and tidier but emptier and cruder.
 
-Wyatt's own playtest verdict still decides which base continues.
-Merge candidates either way: Kimi's board proportion/camera height
-into Lucy's scene; wave-presence/readability work before M2.
+**Wyatt's verdict (2026-12-30): Kimi did the better job — its wave
+is more realistic. Kimi's implementation becomes the main base**
+(Lucy version preserved at tag `m1-lucy`). His one correction: the
+board was off — render it like his reference funboard photo (full
+rounded nose, pinline, thin stringer, small logo), and the nose
+always stays on the water; it only goes under for a duck dive,
+turtle roll, or nose dive. Applied: outline/deck rebuilt from the
+reference, nose rocker, nose-clearance constraint in stepBoard with
+a regression test. Note the Kimi board had also been mounted
+backwards (nose toward the camera); fixed.

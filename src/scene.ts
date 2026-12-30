@@ -1,0 +1,614 @@
+
+import * as THREE from "three";
+import {
+  seaHeight,
+  stepBoard,
+  initialBoardState,
+  type BoardState,
+  type Params,
+  type Palette,
+  type WaveField,
+} from "./wave.ts";
+
+const MAX_WAVES = 16;
+const UP = new THREE.Vector3(0, 1, 0);
+const tmpA = new THREE.Vector3();
+const tmpB = new THREE.Vector3();
+const tmpC = new THREE.Vector3();
+
+const seaVertex = /* glsl */ `
+uniform float uTime;
+uniform float uWaveFade;
+uniform int uWaveCount;
+uniform vec4 uWaves[${MAX_WAVES}];
+uniform vec4 uWaveMeta[${MAX_WAVES}];
+uniform float uHeave;
+varying vec3 vWorld;
+varying vec3 vNormalW;
+varying float vFoam;
+varying float vFace;
+varying float vCrest;
+varying float vHeight;
+varying float vViewDist;
+
+float waveSpeed(float period) {
+  return clamp(0.45 * period, 3.5, 6.5);
+}
+
+float analyticHeight(vec2 p, out float face, out float foam, out float crest) {
+  float h = 0.0;
+  face = 0.0;
+  foam = 0.0;
+  crest = 0.0;
+  for (int i = 0; i < ${MAX_WAVES}; i++) {
+    if (i >= uWaveCount) break;
+    vec4 w = uWaves[i];
+    vec4 m = uWaveMeta[i];
+    float speed = waveSpeed(w.z);
+    float zc = (uTime - w.x) * speed;
+    float wavelength = speed * w.z;
+    float dz = p.y - zc;
+    float env = exp(-pow(dz / max(wavelength * 0.29, 3.0), 2.0));
+    float peel = sin(radians(max(w.w, 12.0)));
+    float age = uTime - (w.x - 7.0);
+    float frontX = m.x + m.z * (age > 0.0 ? speed / peel : 0.0);
+    float behind = (frontX - p.x) * m.z;
+    float broken = smoothstep(-2.0, 5.0, behind) * step(0.0, age);
+    float endFade = smoothstep(48.0, 12.0, abs(p.x - m.x));
+    float localBreak = broken * endFade;
+    float shoulder = smoothstep(85.0, 18.0, abs(p.x - m.x));
+    float breaking = smoothstep(-7.0, -1.0, uTime - w.x + 7.0);
+    float heightScale = mix(0.72, 1.0, localBreak) * breaking + (1.0 - breaking) * 0.55;
+    float phase = dz / max(wavelength, 1.0) * 6.2831853;
+    float prof = cos(phase) * 0.72 + cos(phase * 2.0) * 0.13;
+    float wh = w.y * heightScale * env * shoulder * prof;
+    h += wh;
+
+    float faceBand = exp(-pow((dz - w.y * 0.35) / max(w.y * 1.25 + 0.8, 1.0), 2.0));
+    float localFace = faceBand * shoulder * (1.0 - localBreak * 0.72) * breaking * env;
+    face = max(face, localFace);
+
+    float laceZone = smoothstep(0.0, 8.0, behind) * exp(-max(behind, 0.0) / 42.0);
+    float crestBand = exp(-pow(dz / max(w.y * 0.55 + 0.7, 0.8), 2.0));
+    float f = (laceZone * 0.85 + crestBand * localBreak * 0.9) * endFade * env * breaking;
+    foam = max(foam, clamp(f, 0.0, 1.0));
+    crest = max(crest, exp(-pow(dz / 0.34, 2.0)) * env * shoulder * breaking);
+  }
+  return h;
+}
+
+float baseHeight(vec2 p, float t) {
+  float h = sin(p.x * 0.075 + p.y * 0.11 + t * 0.42) * 0.16;
+  h += sin(p.x * -0.11 + p.y * 0.065 + t * 0.31) * 0.11;
+  h += sin(p.x * 0.19 + p.y * -0.16 + t * 0.67) * 0.055;
+  h += sin(p.x * 0.035 + p.y * 0.24 - t * 0.24) * 0.045;
+  return h * uHeave;
+}
+
+float totalHeight(vec2 p, out float face, out float foam, out float crest) {
+  float wh = analyticHeight(p, face, foam, crest) * uWaveFade;
+  face *= uWaveFade;
+  foam *= uWaveFade;
+  crest *= uWaveFade;
+  return baseHeight(p, uTime) + wh;
+}
+
+void main() {
+  vec4 worldBase = modelMatrix * vec4(position, 1.0);
+  float face = 0.0;
+  float foam = 0.0;
+  float crest = 0.0;
+  float h = totalHeight(worldBase.xz, face, foam, crest);
+  float ef = 0.0;
+  float efoam = 0.0;
+  float ecrest = 0.0;
+  float eps = 0.32;
+  float hx = totalHeight(worldBase.xz + vec2(eps, 0.0), ef, efoam, ecrest) - h;
+  float hz = totalHeight(worldBase.xz + vec2(0.0, eps), ef, efoam, ecrest) - h;
+  vec3 n = normalize(vec3(-hx / eps, 1.0, -hz / eps));
+  worldBase.y += h;
+  vWorld = worldBase.xyz;
+  vNormalW = n;
+  vFoam = foam;
+  vFace = face;
+  vCrest = crest;
+  vHeight = h;
+  vec4 mv = viewMatrix * worldBase;
+  vViewDist = -mv.z;
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const seaFragment = /* glsl */ `
+uniform vec3 uSeaDeep;
+uniform vec3 uSeaShallow;
+uniform vec3 uFaceDark;
+uniform vec3 uFoam;
+uniform vec3 uGlitter;
+uniform vec3 uSkyHorizon;
+uniform vec3 uSunDir;
+uniform float uTime;
+uniform float uGlitterStrength;
+varying vec3 vWorld;
+varying vec3 vNormalW;
+varying float vFoam;
+varying float vFace;
+varying float vCrest;
+varying float vHeight;
+varying float vViewDist;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float noise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0)), f.x), f.y);
+}
+
+void main() {
+  vec3 n = normalize(vNormalW);
+  vec3 viewDir = normalize(cameraPosition - vWorld);
+  float shallow = smoothstep(-0.45, 0.9, vHeight);
+  vec3 col = mix(uSeaDeep, uSeaShallow, shallow * 0.72);
+
+  float band = floor((vHeight + 1.5) * 5.0) / 5.0;
+  col = mix(col, uSeaShallow, clamp(band * 0.22, 0.0, 0.25));
+  float steepFace = clamp(vFace * 1.35 + max(0.0, -n.z) * 0.3, 0.0, 1.0);
+  col = mix(col, uFaceDark, smoothstep(0.12, 0.68, steepFace) * 0.88);
+
+  float laceNoise = noise2(vWorld.xz * vec2(0.85, 1.7) + vec2(uTime * 0.22, -uTime * 0.5));
+  float fineNoise = noise2(vWorld.xz * 4.2 - vec2(uTime * 0.7, uTime * 1.1));
+  float lace = smoothstep(0.39, 0.68, vFoam * (0.72 + laceNoise * 0.72) + fineNoise * 0.14 * vFoam);
+  float solidFoam = smoothstep(0.66, 0.86, vFoam);
+  col = mix(col, uFoam, clamp(lace * 0.78 + solidFoam * 0.8, 0.0, 1.0));
+
+  float crestLine = smoothstep(0.58, 0.92, vCrest) * (0.65 + 0.35 * fineNoise);
+  col = mix(col, uFoam, crestLine * 0.85);
+
+  vec3 halfVec = normalize(uSunDir + viewDir);
+  float spec = max(dot(n, halfVec), 0.0);
+  float glitterNoise = noise2(vWorld.xz * 7.0 + vec2(uTime * 1.9, -uTime * 2.3));
+  float glitter = smoothstep(0.986, 0.998, spec + glitterNoise * 0.032 - 0.016);
+  glitter *= uGlitterStrength * (1.0 - clamp(vFace * 1.8 + vFoam, 0.0, 1.0));
+  col = mix(col, uGlitter, glitter);
+
+  float fog = smoothstep(95.0, 285.0, vViewDist);
+  col = mix(col, uSkyHorizon, fog);
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
+}
+`;
+
+const skyVertex = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = position;
+  vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  gl_Position = p.xyww;
+}
+`;
+
+const skyFragment = /* glsl */ `
+uniform vec3 uSkyTop;
+uniform vec3 uSkyHorizon;
+uniform vec3 uGlitter;
+uniform vec3 uSunDir;
+uniform float uSunElevation;
+uniform float uStarAlpha;
+uniform float uTime;
+varying vec3 vDir;
+
+float starHash(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+void main() {
+  vec3 d = normalize(vDir);
+  float h = clamp(d.y, 0.0, 1.0);
+  float gradient = pow(h, 0.58);
+  vec3 col = mix(uSkyHorizon, uSkyTop, gradient);
+
+  float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+  float glow = pow(sunDot, 18.0) * 0.28 + pow(sunDot, 160.0) * 0.45;
+  float disc = smoothstep(0.99935, 0.99965, sunDot);
+  float sunVisible = smoothstep(-0.06, 0.08, uSunElevation);
+  col += uGlitter * glow * sunVisible;
+  col = mix(col, uGlitter, disc * sunVisible);
+
+  if (uStarAlpha > 0.001 && d.y > 0.015) {
+    vec3 cell = floor(d * 420.0);
+    float r = starHash(cell);
+    vec3 local = fract(d * 420.0) - 0.5;
+    float point = smoothstep(0.16, 0.02, length(local));
+    float star = step(0.994, r) * point;
+    float twinkle = 0.78 + 0.22 * sin(uTime * 1.4 + r * 90.0);
+    col += uGlitter * star * uStarAlpha * twinkle * smoothstep(0.015, 0.18, d.y);
+  }
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
+}
+`;
+
+function colorFromRgb(rgb: readonly [number, number, number]): THREE.Color {
+  return new THREE.Color(rgb[0], rgb[1], rgb[2]);
+}
+
+function makeDeckTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 1024;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#f7f5ef";
+    ctx.fillRect(0, 0, 256, 1024);
+    // Thin centre stringer.
+    ctx.fillStyle = "#c9a877";
+    ctx.fillRect(126, 12, 3, 1000);
+    // Pinline following the outline, inset from the rail.
+    ctx.strokeStyle = "rgba(40,44,48,0.55)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(128, 18);
+    ctx.bezierCurveTo(205, 40, 232, 190, 230, 430);
+    ctx.bezierCurveTo(228, 700, 205, 920, 168, 1002);
+    ctx.quadraticCurveTo(128, 1014, 88, 1002);
+    ctx.bezierCurveTo(51, 920, 28, 700, 26, 430);
+    ctx.bezierCurveTo(24, 190, 51, 40, 128, 18);
+    ctx.stroke();
+    // Small swirl logo + wordmark right of the stringer (own brand).
+    ctx.strokeStyle = "rgba(40,44,48,0.75)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(168, 470, 17, 0.4, Math.PI * 1.75);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(168, 470, 8, Math.PI * 0.9, Math.PI * 2.4);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(40,44,48,0.85)";
+    ctx.font = "600 25px sans-serif";
+    ctx.fillText("inwave", 140, 522);
+    // Faint wax speckle.
+    ctx.fillStyle = "rgba(90,100,105,0.07)";
+    for (let i = 0; i < 1500; i++) ctx.fillRect(Math.random() * 256, Math.random() * 1024, 2, 2);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+interface ArmRig {
+  side: number;
+  phase: number;
+  shoulder: THREE.Vector3;
+  upper: THREE.Mesh;
+  fore: THREE.Mesh;
+  hand: THREE.Group;
+}
+
+function segmentMesh(material: THREE.Material, radius: number): THREE.Mesh {
+  const geometry = new THREE.CapsuleGeometry(radius, 1, 3, 8);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+function placeSegment(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3, radius: number): void {
+  const length = a.distanceTo(b);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  tmpA.copy(b).sub(a).normalize();
+  mesh.quaternion.setFromUnitVectors(UP, tmpA);
+  mesh.scale.set(1, Math.max(length, 0.02), 1);
+  void radius;
+}
+
+function solveArm(
+  rig: ArmRig,
+  target: THREE.Vector3,
+): void {
+  const l1 = 0.31;
+  const l2 = 0.28;
+  tmpA.copy(target).sub(rig.shoulder);
+  const d = THREE.MathUtils.clamp(tmpA.length(), 0.08, l1 + l2 - 0.006);
+  const dir = tmpA.normalize();
+  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  tmpB.set(rig.side * 0.85, -0.7, 0.15);
+  tmpB.addScaledVector(dir, -tmpB.dot(dir)).normalize();
+  const elbow = new THREE.Vector3().copy(rig.shoulder).addScaledVector(dir, a).addScaledVector(tmpB, h);
+  placeSegment(rig.upper, rig.shoulder, elbow, 0.048);
+  placeSegment(rig.fore, elbow, target, 0.039);
+  rig.hand.position.copy(target);
+  tmpC.copy(target).sub(elbow).normalize();
+  rig.hand.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), tmpC);
+}
+
+function createArm(side: number, phase: number, material: THREE.Material): ArmRig {
+  const upper = segmentMesh(material, 0.048);
+  const fore = segmentMesh(material, 0.039);
+  const hand = new THREE.Group();
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.026, 0.105), material);
+  palm.position.z = -0.035;
+  hand.add(palm);
+  for (let i = 0; i < 4; i++) {
+    const finger = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.018, 0.07 - i * 0.004), material);
+    finger.position.set((i - 1.5) * 0.019, 0, -0.115 + i * 0.002);
+    hand.add(finger);
+  }
+  const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.02, 0.06), material);
+  thumb.position.set(-side * 0.045, 0, -0.04);
+  thumb.rotation.y = side * 0.45;
+  hand.add(thumb);
+  return {
+    side,
+    phase,
+    shoulder: new THREE.Vector3(side * 0.27, 0.16, -0.38),
+    upper,
+    fore,
+    hand,
+  };
+}
+
+export function createScene(canvas: HTMLCanvasElement, params: Params) {
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: "high-performance",
+  });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, params.dprCap));
+  renderer.setClearColor(0x062a3a, 1);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(68, 1, 0.05, 1100);
+
+  const waveVectors: THREE.Vector4[] = [];
+  const waveMeta: THREE.Vector4[] = [];
+  for (let i = 0; i < MAX_WAVES; i++) {
+    waveVectors.push(new THREE.Vector4());
+    waveMeta.push(new THREE.Vector4());
+  }
+
+  const seaUniforms = {
+    uTime: { value: 0 },
+    uWaveFade: { value: 0 },
+    uWaveCount: { value: 0 },
+    uWaves: { value: waveVectors },
+    uWaveMeta: { value: waveMeta },
+    uHeave: { value: params.seaHeave },
+    uSeaDeep: { value: new THREE.Color(0x062a3a) },
+    uSeaShallow: { value: new THREE.Color(0x0e7a8a) },
+    uFaceDark: { value: new THREE.Color(0x031c28) },
+    uFoam: { value: new THREE.Color(0xf0f2e8) },
+    uGlitter: { value: new THREE.Color(0xfff3cf) },
+    uSkyHorizon: { value: new THREE.Color(0x4c9da4) },
+    uSunDir: { value: new THREE.Vector3(0.3, 0.6, -0.7).normalize() },
+    uGlitterStrength: { value: params.glitterStrength },
+  };
+  const seaGeometry = new THREE.PlaneGeometry(520, 560, 170, 190);
+  seaGeometry.rotateX(-Math.PI / 2);
+  const seaMaterial = new THREE.ShaderMaterial({
+    uniforms: seaUniforms,
+    vertexShader: seaVertex,
+    fragmentShader: seaFragment,
+  });
+  const sea = new THREE.Mesh(seaGeometry, seaMaterial);
+  sea.frustumCulled = false;
+  scene.add(sea);
+
+  const skyUniforms = {
+    uSkyTop: { value: new THREE.Color() },
+    uSkyHorizon: { value: new THREE.Color() },
+    uGlitter: { value: new THREE.Color() },
+    uSunDir: { value: new THREE.Vector3(0, 1, 0) },
+    uSunElevation: { value: 0.5 },
+    uStarAlpha: { value: 0 },
+    uTime: { value: 0 },
+  };
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(700, 32, 20),
+    new THREE.ShaderMaterial({
+      uniforms: skyUniforms,
+      vertexShader: skyVertex,
+      fragmentShader: skyFragment,
+      side: THREE.BackSide,
+      depthWrite: false,
+    }),
+  );
+  sky.frustumCulled = false;
+  sky.renderOrder = -10;
+  scene.add(sky);
+
+  const sunLight = new THREE.DirectionalLight(0xfff2d2, 1.6);
+  sunLight.position.set(20, 40, -30);
+  scene.add(sunLight);
+  const hemiLight = new THREE.HemisphereLight(0x9dd9dc, 0x063848, 1.5);
+  scene.add(hemiLight);
+
+  const boardGroup = new THREE.Group();
+  scene.add(boardGroup);
+
+  const halfW = 0.275; // 7'8" funboard: 2.34m x 0.55m
+  const halfL = 1.17;
+  const shape = new THREE.Shape();
+  // Outline from Wyatt's reference: full rounded nose, widest just
+  // forward of middle, rails tapering to a rounded pin tail.
+  shape.moveTo(0, halfL);
+  shape.bezierCurveTo(halfW * 0.82, halfL * 0.985, halfW, halfL * 0.72, halfW, halfL * 0.3);
+  shape.bezierCurveTo(halfW, -halfL * 0.25, halfW * 0.88, -halfL * 0.78, halfW * 0.55, -halfL * 0.985);
+  shape.quadraticCurveTo(0, -halfL * 1.01, -halfW * 0.55, -halfL * 0.985);
+  shape.bezierCurveTo(-halfW * 0.88, -halfL * 0.78, -halfW, -halfL * 0.25, -halfW, halfL * 0.3);
+  shape.bezierCurveTo(-halfW, halfL * 0.72, -halfW * 0.82, halfL * 0.985, 0, halfL);
+
+  const boardGeometry = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.055,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.014,
+    bevelSegments: 3,
+    curveSegments: 36,
+  });
+  boardGeometry.rotateX(-Math.PI / 2); // nose (+y in shape) -> -z, forward
+  // Nose rocker: tip curves up, tail nearly flat.
+  const bpos = boardGeometry.attributes.position!;
+  const buv = new Float32Array(bpos.count * 2);
+  for (let i = 0; i < bpos.count; i++) {
+    const z = bpos.getZ(i);
+    const noseT = Math.max(0, (-z - halfL * 0.55) / (halfL * 0.45));
+    bpos.setY(i, bpos.getY(i) + noseT * noseT * 0.055);
+    buv[i * 2] = bpos.getX(i) / (halfW * 2) + 0.5;
+    buv[i * 2 + 1] = -z / (halfL * 2) + 0.5;
+  }
+  boardGeometry.setAttribute("uv", new THREE.BufferAttribute(buv, 2));
+  boardGeometry.computeVertexNormals();
+  const boardMaterial = new THREE.MeshStandardMaterial({
+    map: makeDeckTexture(),
+    roughness: 0.42,
+    metalness: 0,
+  });
+  const boardMesh = new THREE.Mesh(boardGeometry, boardMaterial);
+  boardGroup.add(boardMesh);
+
+  const outline = new THREE.LineSegments(
+    new THREE.EdgesGeometry(boardGeometry, 26),
+    new THREE.LineBasicMaterial({ color: 0x062a3a, transparent: true, opacity: 0.72 }),
+  );
+  boardGroup.add(outline);
+
+  const finGeometry = new THREE.BufferGeometry();
+  finGeometry.setAttribute(
+    "position",
+    new THREE.Float32BufferAttribute(
+      [-0.008, 0.02, 0.82, 0.008, 0.02, 0.82, 0, -0.18, 1.03, 0.008, 0.02, 0.82, -0.008, 0.02, 0.82, 0, -0.18, 1.03],
+      3,
+    ),
+  );
+  finGeometry.computeVertexNormals();
+  boardGroup.add(finGeometry as unknown as THREE.Object3D);
+  const finMesh = new THREE.Mesh(
+    finGeometry,
+    new THREE.MeshLambertMaterial({ color: 0x0b3b4b, side: THREE.DoubleSide }),
+  );
+  boardGroup.remove(finGeometry as unknown as THREE.Object3D);
+  boardGroup.add(finMesh);
+
+  const skinMaterial = new THREE.MeshLambertMaterial({ color: 0xc58b68, flatShading: true });
+  const leftArm = createArm(-1, 0, skinMaterial);
+  const rightArm = createArm(1, Math.PI, skinMaterial);
+  for (const rig of [leftArm, rightArm]) {
+    boardGroup.add(rig.upper, rig.fore, rig.hand);
+  }
+
+  let board: BoardState = initialBoardState();
+  let lastT: number | null = null;
+  let smoothedT = 0;
+
+  function resize(): void {
+    const width = Math.max(1, canvas.clientWidth || window.innerWidth);
+    const height = Math.max(1, canvas.clientHeight || window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, params.dprCap));
+    renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+  }
+
+  return {
+    update(t: number, palette: Palette, field: WaveField, currentParams: Params, waveFade: number): void {
+      if (canvas.width !== Math.floor(canvas.clientWidth * renderer.getPixelRatio()) ||
+          canvas.height !== Math.floor(canvas.clientHeight * renderer.getPixelRatio())) {
+        resize();
+      }
+
+      const dt = lastT === null ? 1 / 60 : Math.min(Math.max(t - lastT, 0), 0.05);
+      lastT = t;
+      smoothedT += (t - smoothedT) * (lastT === null ? 1 : Math.min(1, dt * 4));
+
+      const sunElevation = palette.sunElevation;
+      const sunAzimuth = 0.52;
+      const horizontal = Math.cos(sunElevation);
+      const sunDir = tmpA.set(
+        Math.sin(sunAzimuth) * horizontal,
+        Math.sin(sunElevation),
+        -Math.cos(sunAzimuth) * horizontal,
+      ).normalize();
+      if (sunDir.y < -0.1) sunDir.set(0.2, 0.45, -0.85).normalize();
+
+      skyUniforms.uSkyTop.value.copy(colorFromRgb(palette.skyTop));
+      skyUniforms.uSkyHorizon.value.copy(colorFromRgb(palette.skyHorizon));
+      skyUniforms.uGlitter.value.copy(colorFromRgb(palette.glitter));
+      skyUniforms.uSunDir.value.copy(sunDir);
+      skyUniforms.uSunElevation.value = sunElevation;
+      skyUniforms.uStarAlpha.value = palette.starAlpha;
+      skyUniforms.uTime.value = t;
+
+      seaUniforms.uTime.value = t;
+      seaUniforms.uWaveFade.value = waveFade;
+      seaUniforms.uHeave.value = currentParams.seaHeave;
+      seaUniforms.uGlitterStrength.value = currentParams.glitterStrength;
+      seaUniforms.uSeaDeep.value.copy(colorFromRgb(palette.seaDeep));
+      seaUniforms.uSeaShallow.value.copy(colorFromRgb(palette.seaShallow));
+      seaUniforms.uFaceDark.value.copy(colorFromRgb(palette.faceDark));
+      seaUniforms.uFoam.value.copy(colorFromRgb(palette.foam));
+      seaUniforms.uGlitter.value.copy(colorFromRgb(palette.glitter));
+      seaUniforms.uSkyHorizon.value.copy(colorFromRgb(palette.skyHorizon));
+      seaUniforms.uSunDir.value.copy(sunDir);
+
+      const waves = field.wavesAt(t).slice(0, MAX_WAVES);
+      seaUniforms.uWaveCount.value = waves.length;
+      for (let i = 0; i < waves.length; i++) {
+        const w = waves[i]!;
+        waveVectors[i]!.set(w.arrival, w.height, w.period, w.peelAngle);
+        waveMeta[i]!.set(w.peakX, 0, currentParams.peelDir, 0);
+      }
+
+      const heightAt = (x: number, z: number): number => {
+        let h = seaHeight(x, z, t, currentParams.seaHeave);
+        for (const w of waves) h += field.sample(x, z, t).height * waveFade * 0;
+        h += field.sample(x, z, t).height * waveFade;
+        return h;
+      };
+      board = stepBoard(board, heightAt, dt || 1 / 60);
+      boardGroup.position.set(0, board.heave, 0);
+      boardGroup.rotation.set(board.pitch, 0, board.roll, "XYZ");
+
+      for (const rig of [leftArm, rightArm]) {
+        const cycle = (t * 0.82 + rig.phase) % (Math.PI * 2);
+        const stroke = Math.sin(cycle);
+        const recovery = Math.max(0, Math.cos(cycle));
+        const target = new THREE.Vector3(
+          rig.side * (0.47 + recovery * 0.06),
+          0.055 + recovery * 0.17 - Math.max(0, -stroke) * 0.045,
+          -0.88 + (stroke * 0.5 + 0.5) * 0.92,
+        );
+        solveArm(rig, target);
+      }
+
+      boardGroup.updateMatrixWorld(true);
+      const camLocal = new THREE.Vector3(0, 0.49 + Math.sin(t * 0.7) * 0.012, -0.12);
+      camera.position.copy(boardGroup.localToWorld(camLocal));
+      const lookLocal = new THREE.Vector3(Math.sin(t * 0.09) * 0.4, 0.12, -14);
+      const lookAt = boardGroup.localToWorld(lookLocal);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(lookAt);
+      camera.rotateZ(-board.roll * 0.38);
+
+      sky.position.copy(camera.position);
+      sunLight.position.copy(camera.position).addScaledVector(sunDir, 60);
+      sunLight.intensity = 0.35 + Math.max(0, Math.sin(sunElevation)) * 1.9;
+      sunLight.color.copy(colorFromRgb(palette.glitter));
+      hemiLight.color.copy(colorFromRgb(palette.skyHorizon));
+      hemiLight.groundColor.copy(colorFromRgb(palette.seaDeep));
+      hemiLight.intensity = palette.starAlpha > 0.3 ? 1.05 : 1.45;
+
+      renderer.render(scene, camera);
+    },
+  };
+}

@@ -105,6 +105,9 @@ void main() {
   float foamAge = 0.0;
   float foamBehind = 0.0;
   float crestField = 0.0;
+  float domCrestZ = 0.0;
+  float domPeelDir = 1.0;
+  float domPeakX = 0.0;
   for (int i = 0; i < ${MAX_WAVES}; i++) {
     if (i >= uWaveCount) break;
     vec4 core = uWaveCore[i];
@@ -118,6 +121,9 @@ void main() {
       surf.z = sw.z;
       foamAge = inf.x;
       foamBehind = inf.y;
+      domCrestZ = waveSpeedGlsl(core.z) * (uTime - core.x);
+      domPeelDir = misc.z;
+      domPeakX = peel.x;
     }
     surf.w = max(surf.w, sw.w);
     crestField = max(crestField, inf.w);
@@ -171,54 +177,56 @@ void main() {
   col = mix(col, reflectionSky, clamp(reflectionAmt, 0.0, 0.045));
 
   // Whitewater lifecycle (adapted from ShoreBreak by Christopher Canavan,
-  // MIT; see docs/shorebreak-foam-note.md), reworked to read as a breaking
-  // wave: a ragged advancing front, torn holes in the blanket even when
-  // fresh, and cascade tongues streaming shoreward behind the peel line.
+  // MIT; see docs/shorebreak-foam-note.md), reworked as broken, torn,
+  // cascading foam at every distance: ragged advancing front, cascade
+  // tongues streaming shoreward, warped torn holes, and crisp crest/front
+  // flecks. Screen-space LOD fades only sub-pixel octaves, so the torn
+  // structure and flecks stay visible at 20-30 m as well as close range.
   float foamAlpha = 0.0;
   vec3 foamTone = uFoam;
-  // Screen-space footprint drives a simple level of detail for whitewater:
-  // nearFade keeps ~2-10 cm froth detail alive within a few metres of the
-  // camera (it is sub-pixel further out), midFade covers the medium chunks.
-  // Large-scale silhouettes never fade, so foam stays crisp-edged at every
-  // distance instead of melting into soft grey gradients.
-  float footprint = fwidth(vWorld.x) + fwidth(vWorld.z);
-  float foamNear = 1.0 - smoothstep(0.012, 0.055, footprint);
-  float foamMid = 1.0 - smoothstep(0.05, 0.20, footprint);
+  float pixelWorld = max(fwidth(vWorld.x), fwidth(vWorld.z));
+  float lodHi = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 3.4);
+  float lodFle = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 7.6);
   if (foamField > 0.004) {
-    vec2 flow = vec2(vWorld.x, vWorld.z - uTime * 0.85);
+    float fAlong = domPeelDir * (vWorld.x - domPeakX);
+    float fD = vWorld.z - domCrestZ;
     float ageT = smoothstep(0.35, 5.5, foamAge);
-    float clump = noise2(vec2(vWorld.x * 0.36 + uTime * 0.20, vWorld.z * 0.66 - uTime * 0.50));
-    float detail = noise2(vec2(vWorld.x * 1.10, flow.y * 0.72) + vec2(0.0, -uTime * 0.35));
-    float fine = noise2(vec2(vWorld.x * 3.7, flow.y * 2.9) + vec2(uTime * 0.6, -uTime * 0.45)) * 0.6 +
-      noise2(vec2(vWorld.x * 8.3 - uTime * 0.8, flow.y * 6.7 + 1.7)) * 0.4;
+    vec2 mp = vec2(fAlong, fD - uTime * 0.12);
+    float nLow = noise2(vec2(mp.x * 0.45 + 2.1, mp.y * 0.34 + 0.7));
+    float nMid = noise2(vec2(mp.x * 1.35 - 1.3, mp.y * 1.02 + 3.4));
+    float nHi = noise2(vec2(mp.x * 3.4 + 4.7, mp.y * 2.7 - 2.2));
+    float nFle = noise2(vec2(mp.x * 7.6 - 3.1, mp.y * 6.3 + 5.4));
+    float clump = nLow * 0.55 + nMid * 0.45;
 
-    // Ragged, noise-broken advancing front (never a clean edge or straight
-    // stripe). The band is kept narrow in world space so the front stays
-    // torn and crisp even when viewed at grazing range from the board.
-    float frontRag = noise2(vec2(vWorld.x * 1.65 + 3.1, flow.y * 1.30) + vec2(uTime * 0.28, -uTime * 0.42)) * 0.62 +
-      noise2(vec2(vWorld.x * 3.9 - 1.4, flow.y * 2.9) + vec2(-uTime * 0.36, uTime * 0.25)) * 0.38;
-    float edgeGate = smoothstep(-0.26, 0.26, foamBehind + (frontRag - 0.5) * 1.55);
+    // Ragged, torn advancing front - never a clean curved sheet edge.
+    float frontRag = noise2(vec2(mp.x * 0.85 + 3.1, mp.y * 0.62 + 0.4)) * 0.58 +
+      noise2(vec2(mp.x * 2.3 + 1.4, mp.y * 1.8 + 2.6)) * 0.30 +
+      noise2(vec2(mp.x * 5.4 - 2.1, mp.y * 4.3)) * 0.12 * lodHi;
+    float edgeGate = smoothstep(-0.10, 0.10, foamBehind + (frontRag - 0.5) * 2.4);
 
-    // Cascade tongues: broad, meandering white lobes streaming shoreward
-    // behind the breaking front, separated by dark water troughs.
-    float axisWarp = (noise2(vec2(flow.x * 0.20, flow.y * 0.10)) - 0.5) * 2.3;
-    float tongueAxis = flow.x * 0.70 + axisWarp;
-    float tongueA = noise2(vec2(tongueAxis, flow.y * 0.22));
-    float tongueB = noise2(vec2(tongueAxis * 2.3 + 4.1, flow.y * 0.42 + 2.3));
-    float tongue = smoothstep(0.40, 0.49, tongueA * 0.72 + tongueB * 0.28);
+    // Domain warp breaks blobby round contours into torn chunks.
+    vec2 wc = vec2(fAlong, fD) + vec2(
+      (nLow - 0.5) * 1.5 + (nMid - 0.5) * 0.6,
+      (nLow - 0.5) * 0.9 + (nMid - 0.5) * 0.5
+    );
 
-    // Torn holes cut into the lobes: coherent dark water openings 1-2m
-    // across that nucleate in fresh whitewater and grow with age.
-    vec2 wp = vec2(flow.x * 0.48, flow.y * 0.40);
-    vec2 wc = floor(wp);
-    vec2 wl = fract(wp) - 0.5;
+    // Cascade tongues: broad white lobes streaming shoreward behind the
+    // breaking front, separated by dark water troughs.
+    float tA = noise2(vec2(wc.x * 0.46 + 1.7, wc.y * 0.17 + uTime * 0.08));
+    float tB = noise2(vec2(wc.x * 1.12 - 2.3, wc.y * 0.40 + uTime * 0.12));
+    float tongue = smoothstep(0.37, 0.46, tA * 0.66 + tB * 0.34 + (clump - 0.5) * 0.10 + 0.04 * ageT);
+
+    // Warped Voronoi torn holes: jagged dark water openings in the blanket.
+    vec2 hp = vec2(wc.x * 0.50, wc.y * 0.40);
+    vec2 hc = floor(hp);
+    vec2 hl = fract(hp) - 0.5;
     float f1 = 8.0;
     float f2 = 8.0;
     for (int gy = -1; gy <= 1; gy++) {
       for (int gx = -1; gx <= 1; gx++) {
         vec2 g = vec2(float(gx), float(gy));
-        vec2 o = vec2(hash21(wc + g), hash21(wc + g + vec2(17.0, 31.0)));
-        vec2 r = g + o - wl;
+        vec2 o = vec2(hash21(hc + g), hash21(hc + g + vec2(17.0, 31.0)));
+        vec2 r = g + o - hl;
         float dd = dot(r, r);
         if (dd < f1) {
           f2 = f1;
@@ -230,55 +238,93 @@ void main() {
     }
     f1 = sqrt(f1);
     f2 = sqrt(f2);
-    float holeR = mix(0.27, 0.52, ageT) * (0.62 + 0.55 * clump + 0.16 * detail);
-    holeR *= 0.88 + 0.26 * detail;
-    float hole = 1.0 - smoothstep(holeR * 0.90, holeR, f1);
-    float tearN = noise2(vec2(vWorld.x * 1.8, flow.y * 1.05) + vec2(uTime * 0.2, 1.3));
-    float tear = smoothstep(0.64, 0.73, tearN * 0.6 + detail * 0.4) * smoothstep(0.4, 2.0, foamAge);
-    // Mid-scale torn holes (0.3-0.7 m): stay resolved far out, so the blanket
-    // never collapses into solid white lobes with only a few big openings.
-    float midField = noise2(vec2(vWorld.x * 0.95 + 4.3, flow.y * 1.15 + 2.1)) * 0.60 +
-      noise2(vec2(vWorld.x * 2.1 - 3.3, flow.y * 2.5 - 1.2)) * 0.40;
-    float midHole = smoothstep(0.60, 0.66, midField) * mix(0.60, 1.0, ageT);
+    float holeR = mix(0.20, 0.42, ageT) * (0.72 + 0.55 * clump);
+    float hole = 1.0 - smoothstep(holeR * 0.88, holeR, f1 + (nMid - 0.5) * 0.10);
 
-    // High-frequency froth cells carve dark crevices into the blanket so it
-    // never reads as a flat sheet at close range: white froth clumps over
-    // visible water gaps rather than one soft grey wash. The froth only
-    // modulates coverage where it is resolvable (foamNear); at distance the
-    // torn hole/tear shapes stay crisp on their own.
-    float frothA = noise2(vec2(vWorld.x * 5.4 + uTime * 0.35, flow.y * 4.8 - uTime * 0.25));
-    float frothB = noise2(vec2(vWorld.x * 10.6 - uTime * 0.5, flow.y * 9.6 + 2.7));
-    float froth = frothA * 0.62 + frothB * 0.38;
-    float crevice = smoothstep(0.32, 0.44, froth);
+    // Smaller mid-scale tears (resolved at 20-30 m) and crisp slashes.
+    float midField = noise2(vec2(wc.x * 1.15 + 4.3, wc.y * 0.88 + 2.1)) * 0.60 +
+      noise2(vec2(wc.x * 2.5 - 3.3, wc.y * 1.95 - 1.2)) * 0.40;
+    float midHole = smoothstep(0.575, 0.615, midField + (nLow - 0.5) * 0.18) * mix(0.65, 1.0, ageT);
+    float tearField = noise2(vec2(wc.x * 0.92 + 5.1, wc.y * 0.70 - 0.8)) * 0.56 +
+      noise2(vec2(wc.x * 2.2 - 1.7, wc.y * 1.65 + 3.3)) * 0.44;
+    float tear = smoothstep(0.555, 0.595, tearField + (clump - 0.5) * 0.16);
 
-    // Raw white cover: tongues carry the silhouette; holes and tears rip it.
-    float raw = edgeGate * tongue * (1.0 - 0.96 * hole) * (1.0 - 0.85 * tear) * (1.0 - 0.88 * midHole);
     // Older whitewater breaks into a patchy lace net, then a faint veil.
-    float wall = 1.0 - smoothstep(0.05, 0.18, f2 - f1);
-    float seg = smoothstep(0.32, 0.58, detail);
-    float lace = wall * (0.45 + 0.55 * seg) * smoothstep(3.8, 6.4, foamAge) * 0.62;
-    raw = max(raw, lace);
-    // Crisp flat-colour foam edges instead of a soft grey sheet.
-    float cover = smoothstep(0.26, 0.40, raw * (0.74 + 0.26 * fine * foamNear));
-    cover *= mix(1.0, mix(0.30, 1.0, crevice), foamNear);
-    // Small pinholes break the surface at close range as it ages.
-    float pin = smoothstep(0.62, 0.76, fine) * smoothstep(0.5, 2.0, foamAge) * foamNear;
-    cover *= 1.0 - 0.6 * pin;
+    float wall = 1.0 - smoothstep(0.04, 0.16, f2 - f1);
+    float seg = smoothstep(0.30, 0.55, nMid);
+    float lace = wall * (0.42 + 0.58 * seg) * smoothstep(3.6, 6.4, foamAge) * 0.60;
 
-    // Hard, noise-dithered gate on the wave foam strength: the tail of the
-    // foam field breaks into torn flecks instead of fading out as a
-    // semi-transparent grey wash over the water.
-    float surface = smoothstep(0.15, 0.22, foamField + (detail - 0.5) * 0.10 + (fine - 0.5) * 0.12 * foamNear);
-    foamAlpha = clamp(cover * surface, 0.0, 0.96);
-    // Clumpy billow shading: bright white froth tops, blue-grey only in the
-    // thin torn rims and deep crevices - the interior stays near-white.
-    float billow = clamp(0.35 * clump + 0.25 * detail + 0.40 * froth, 0.0, 1.0);
-    float lit = smoothstep(0.20, 0.74, billow);
-    vec3 foamBright = uFoam * mix(0.86, 1.0, lit);
-    vec3 foamShade = uFoam * vec3(0.70, 0.82, 0.88);
-    float rim = smoothstep(0.03, 0.22, cover) * (1.0 - smoothstep(0.22, 0.42, cover)) * foamNear;
-    float shade = clamp(rim * 0.8 + (1.0 - crevice) * 0.5 * foamNear, 0.0, 1.0) * foamMid;
-    foamTone = mix(foamBright, foamShade, shade);
+    // Small dark openings that lace the inside of dense froth patches so
+    // close-range whitewater never reads as one solid slab of white paint.
+    float hole2Field = noise2(vec2(wc.x * 1.55 + 9.3, wc.y * 1.25 - 6.1)) * 0.58 +
+      noise2(vec2(wc.x * 3.3 - 4.7, wc.y * 2.9 + 2.4)) * 0.42;
+    float hole2 = smoothstep(0.585, 0.625, hole2Field + (clump - 0.5) * 0.12);
+
+    float raw = edgeGate * tongue * (1.0 - 0.96 * hole) * (1.0 - 0.84 * tear) * (1.0 - 0.86 * midHole);
+    raw = max(raw, lace * edgeGate);
+    float surface = smoothstep(0.125, 0.142, foamField + (nMid - 0.5) * 0.05 + (nHi - 0.5) * 0.07 * lodHi);
+    // Froth cells carve every white lobe into crisp chunks over dark water
+    // gaps instead of one solid sheet. LOD keeps the cell breakup visible
+    // at 20-30 m (cell ~0.5 m), falling back to the silhouette only far out.
+    float frothCell = noise2(vec2(wc.x * 2.1 + 3.7, wc.y * 1.7 - 2.2)) * 0.56 +
+      noise2(vec2(wc.x * 4.6 - 1.7, wc.y * 3.8 + 4.1)) * 0.30 +
+      noise2(vec2(wc.x * 9.2 + 2.4, wc.y * 7.6 - 3.3)) * 0.14 * lodHi;
+    float lodCell = 1.0 - smoothstep(0.34, 0.85, pixelWorld * 2.1);
+    float smoothCover = smoothstep(0.30, 0.36, raw * surface);
+    // Ragged cell edges: high-frequency warp + erosion keep froth chunks
+    // crisp but never slab-like, with thin lacy skirts instead of smooth
+    // blobs.
+    float chunkField = frothCell + (raw - 0.55) * 0.16 + (surface - 0.5) * 0.06 +
+      (nHi - 0.5) * 0.14 * lodHi + (nFle - 0.5) * 0.14 * lodFle;
+    float chunks = smoothstep(0.500 - 0.012 * lodHi, 0.524 + 0.016 * lodHi, chunkField);
+    float carved = chunks * smoothstep(0.26, 0.40, raw * surface) * (1.0 - 0.92 * hole2);
+    float cover = mix(smoothCover, carved, lodCell);
+
+    // Broken crest/front flecks: crisp white chunks torn off the lip/edge.
+    float fleckField = noise2(vec2(wc.x * 2.6 + 6.7, wc.y * 2.1 - 4.2)) * 0.40 +
+      noise2(vec2(wc.x * 5.2 - 1.9, wc.y * 4.4 + 2.8)) * 0.30 +
+      noise2(vec2(wc.x * 10.4 + 3.3, wc.y * 8.8 - 1.1)) * 0.20 * lodFle +
+      noise2(vec2(wc.x * 19.0 - 4.4, wc.y * 16.0 + 3.6)) * 0.14 * lodFle;
+    float fz = (foamBehind + 0.8) / 2.6;
+    float frontZone = exp(-fz * fz) * smoothstep(0.04, 0.18, foamField);
+    float fleck = smoothstep(0.598, 0.622, fleckField + 0.12 * frontZone + 0.07 * (clump - 0.5));
+    fleck *= smoothstep(0.010, 0.075, foamField + edgeGate * 0.12);
+    fleck = max(
+      fleck,
+      smoothstep(0.69, 0.72, fleckField + 0.18 * nLow) * smoothstep(0.22, 0.46, foamField) * lodHi
+    );
+    // Broken crest fringe: ragged white flecks spill across the crest line
+    // and slightly onto the clean shoulder, breaking the curved crest edge.
+    float crestRag = noise2(vec2(mp.x * 2.8 + 8.3, mp.y * 2.3 - 5.1)) * 0.55 +
+      noise2(vec2(mp.x * 5.9 - 3.3, mp.y * 4.9 + 1.9)) * 0.30 +
+      noise2(vec2(mp.x * 11.5 + 1.7, mp.y * 9.3 - 2.6)) * 0.15 * lodFle;
+    float cbd = (fD - 0.3) / 2.1;
+    float crestBand = exp(-cbd * cbd) * smoothstep(0.02, 0.16, foamField + crestField);
+    float crestFleck = smoothstep(0.60, 0.63, crestRag + 0.22 * crestField + 0.10 * crestBand);
+    crestFleck *= smoothstep(0.015, 0.10, foamField + crestField * 0.8);
+    fleck = max(fleck, crestFleck * 0.9);
+
+    // Quantised froth-clump shading: bright tops, light cool troughs. The
+    // clumps are small (~0.4 m) so shading reads as froth bubbles rather
+    // than big grey slab faces, and most of each chunk stays near-white.
+    float litBase = noise2(vec2(wc.x * 2.2, wc.y * 1.7));
+    float gx = noise2(vec2(wc.x * 2.2 + 0.18, wc.y * 1.7)) - litBase;
+    float gz = noise2(vec2(wc.x * 2.2, wc.y * 1.7 + 0.16)) - litBase;
+    float litRaw = clamp(0.86 - gx * 2.2 + gz * 1.6, 0.0, 1.0);
+    float lit = mix(floor(litRaw * 3.0 + 0.5) / 3.0, litRaw, 0.7 * lodHi);
+    vec3 foamCool = mix(uFoam, shallowTone * 1.25, 0.12);
+    vec3 foamDeep = mix(uFoam * 0.80, shallowTone * 1.10, 0.45);
+    // Close range: keep troughs light and add fine bubble grain so froth
+    // never renders as flat grey-blue cutout planes.
+    foamDeep = mix(foamDeep, foamCool, 0.70 * lodHi);
+    float frothGrain = noise2(vec2(wc.x * 17.0 + 2.7, wc.y * 14.0 - 4.1)) * 0.62 +
+      noise2(vec2(wc.x * 35.0 - 6.3, wc.y * 29.0 + 1.8)) * 0.38 * lodFle;
+    vec3 foamToneLit = mix(foamDeep, foamCool, smoothstep(0.16, 0.42, lit));
+    foamToneLit = mix(foamToneLit, uFoam, smoothstep(0.42, 0.70, lit));
+    foamToneLit = mix(foamToneLit, uFoam, clamp((frothGrain - 0.42) * 1.3, 0.0, 0.6) * lodHi);
+    foamAlpha = clamp(max(cover, fleck * 0.9) * surface, 0.0, 0.96);
+    foamTone = mix(foamToneLit, uFoam * mix(0.92, 1.0, lit), clamp(fleck - cover * 0.5, 0.0, 1.0));
+    foamTone = mix(foamTone, foamToneLit, step(0.5, cover));
   }
   col = mix(col, foamTone, foamAlpha);
 
@@ -309,7 +355,7 @@ void main() {
   // Subtle froth grain in the white: blue-grey only in the troughs between
   // froth cells that are actually resolvable.
   float crestGrain = clamp(0.5 + (cf3 - 0.5) * 1.0 + (cf4 - 0.5) * 0.9, 0.0, 1.0);
-  vec3 crestTint = uFoam * mix(0.93, 1.0, mix(0.5, crestGrain, foamMid));
+  vec3 crestTint = uFoam * mix(0.93, 1.0, mix(0.5, crestGrain, lodHi));
   col = mix(col, crestTint, crestTotal);
 
   // Intersection foam where the sea meets the board waterline: follows the
@@ -339,10 +385,12 @@ void main() {
       float splashNoise = noise2(vWorld.xz * 85.0 + vec2(uTime * 1.9, -uTime * 1.6)) * 0.62 +
         noise2(vWorld.xz * 190.0 - vec2(uTime * 2.5, uTime * 2.1)) * 0.38;
       float rad = hs.z * (0.88 + 0.3 * splashNoise);
-      float outer = 1.0 - smoothstep(rad * 0.45, rad, dHand);
-      float lacy = smoothstep(0.40, 0.52, splashNoise);
-      float core = 1.0 - smoothstep(0.0, rad * 0.5, dHand);
-      float alpha = outer * (0.66 + 0.24 * lacy + 0.20 * core) * hs.w;
+      // Crisp lacy edge instead of a soft cotton puff: the outer fade is
+      // narrow and gated by the same bubble noise.
+      float outer = 1.0 - smoothstep(rad * 0.72, rad * 0.98, dHand);
+      float lacy = smoothstep(0.42, 0.54, splashNoise);
+      float core = 1.0 - smoothstep(0.0, rad * 0.55, dHand);
+      float alpha = outer * (0.58 + 0.30 * lacy + 0.22 * core) * hs.w;
       col = mix(col, uFoam, clamp(alpha, 0.0, 0.95));
     }
   }
@@ -512,6 +560,7 @@ export interface SurferViewState {
   lean: number;
   weightShift: number;
   gazeYaw: number;
+  gazePitch: number;
   bodyYaw: number;
   popUp: number;
   mode: SurferMovementMode;
@@ -723,6 +772,80 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   toonRamp.generateMipmaps = false;
   toonRamp.needsUpdate = true;
   const skinMaterial = new THREE.MeshToonMaterial({ color: 0xc98f6c, gradientMap: toonRamp });
+
+  // Standing feet: flat-colour outlined feet on the deck, revealed by the
+  // automatic pop-up and visible when looking down at the board.
+  const footGeo = (() => {
+    const shape = new THREE.Shape();
+    // Heel at -y, five toe bumps at +y; the foot reads as a foot (not a
+    // blob) from the standing look-down camera.
+    shape.moveTo(-0.042, -0.152);
+    shape.bezierCurveTo(-0.062, -0.150, -0.066, -0.112, -0.055, -0.075);
+    shape.bezierCurveTo(-0.047, -0.040, -0.046, 0.000, -0.054, 0.045);
+    shape.bezierCurveTo(-0.062, 0.080, -0.070, 0.104, -0.062, 0.122);
+    const toes: readonly (readonly [number, number])[] = [
+      [-0.046, 0.030],
+      [-0.024, 0.040],
+      [0.0, 0.042],
+      [0.024, 0.036],
+      [0.046, 0.026],
+    ];
+    let fx = -0.062;
+    let fy = 0.122;
+    for (const [tx, len] of toes) {
+      shape.bezierCurveTo(fx + 0.004, fy + len * 0.65, tx - 0.009, fy + len, tx, fy + len);
+      shape.bezierCurveTo(tx + 0.009, fy + len, tx + 0.015, fy + len * 0.65, tx + 0.011, fy - 0.002);
+      fx = tx + 0.011;
+      fy -= 0.002;
+    }
+    shape.bezierCurveTo(0.060, 0.130, 0.066, 0.108, 0.060, 0.085);
+    shape.bezierCurveTo(0.050, 0.045, 0.047, 0.000, 0.053, -0.040);
+    shape.bezierCurveTo(0.060, -0.080, 0.062, -0.125, 0.046, -0.150);
+    shape.bezierCurveTo(0.034, -0.160, 0.020, -0.158, 0.012, -0.150);
+    shape.bezierCurveTo(0.004, -0.158, -0.034, -0.158, -0.042, -0.152);
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.032,
+      bevelEnabled: true,
+      bevelThickness: 0.010,
+      bevelSize: 0.010,
+      bevelSegments: 2,
+      curveSegments: 16,
+    });
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, 0.104, 0);
+    return g;
+  })();
+  const footMaterial = new THREE.MeshToonMaterial({
+    color: 0xc98f6c,
+    gradientMap: toonRamp,
+    transparent: true,
+    opacity: 0,
+  });
+  const footOutlineMat = new THREE.LineBasicMaterial({ color: 0x062a3a, transparent: true, opacity: 0 });
+  const footOutlineGeo = new THREE.EdgesGeometry(footGeo, 30);
+  const feetGroup = new THREE.Group();
+  const addFoot = (x: number, z: number, turn: number, scale: number): void => {
+    const foot = new THREE.Mesh(footGeo, footMaterial);
+    foot.position.set(x, 0, z);
+    foot.rotation.y = turn;
+    foot.scale.setScalar(scale);
+    const line = new THREE.LineSegments(footOutlineGeo, footOutlineMat);
+    line.position.copy(foot.position);
+    line.rotation.copy(foot.rotation);
+    line.scale.copy(foot.scale);
+    const ankle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.040, 0.048, 0.17, 8, 1, false),
+      footMaterial,
+    );
+    ankle.position.set(x + Math.sin(turn) * 0.075, 0.185, z + Math.cos(turn) * 0.075);
+    ankle.rotation.set(0.26 * Math.cos(turn), 0, -0.2);
+    feetGroup.add(foot, line, ankle);
+  };
+  addFoot(-0.095, -0.28, 0.26, 1.0);
+  addFoot(0.095, 0.16, -0.22, 0.94);
+  feetGroup.visible = false;
+  boardGroup.add(feetGroup);
+
   const leftArm = createArm(-1, skinMaterial);
   const rightArm = createArm(1, skinMaterial);
   boardGroup.add(leftArm.group, rightArm.group);
@@ -802,7 +925,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       mov.paddleBlend += (blendTarget - mov.paddleBlend) * (1 - Math.exp(-h / 0.9));
 
       // Phase integrates a movement-dependent rate (no fixed-period loop).
-      const freq = (0.24 + 0.2 * eNorm + 0.05 * mov.speed) * (0.22 + 0.78 * mov.paddleBlend);
+      const freq = (0.55 + 0.35 * eNorm + 0.12 * Math.min(2.2, mov.speed)) * (0.15 + 0.85 * mov.paddleBlend);
       mov.strokePhase += h * freq;
 
       // Inter-arm timing shifts subtly with turn effort and slow drift.
@@ -935,27 +1058,55 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         if (w < -Math.PI) w += Math.PI * 2;
         return w;
       };
-      const gazeDelta = view ? THREE.MathUtils.clamp(wrapPi(view.gazeYaw - yaw), -1.2, 1.2) : 0;
       const bodyDelta = view ? THREE.MathUtils.clamp(wrapPi(view.bodyYaw - yaw), -1.2, 1.2) : 0;
+      const trimShift = view ? view.weightShift : 0;
+      // First-person head on the board: prone near the tail, rising to
+      // standing height and settling back over the stance during the pop-up
+      // so both feet stay ahead of the eye line when looking down.
+      const proneY = portrait ? 0.70 : 0.58;
+      const standY = portrait ? 1.50 : 1.42;
+      const headBob = Math.sin(t * 0.7) * 0.012 * (1 - popUp * 0.6);
       const camLocal = new THREE.Vector3(
-        Math.sin(bodyDelta) * 0.08,
-        (portrait ? 0.72 : 0.58) + Math.sin(t * 0.7) * 0.012 + popUp * 0.82,
-        (portrait ? 0.7 : 0.55) + popUp * 0.06
+        Math.sin(bodyDelta) * 0.06,
+        proneY + (standY - proneY) * popUp + headBob + trimShift * 0.02 * popUp,
+        (portrait ? 0.70 : 0.55) + popUp * (portrait ? 0.10 : 0.08) - trimShift * 0.08 * popUp,
       );
       camera.position.copy(boardGroup.localToWorld(camLocal));
-      const lookLocal = new THREE.Vector3(
-        Math.sin(t * 0.09) * 0.4 + Math.sin(gazeDelta) * 1.5,
-        (portrait ? -2.2 : -1.4) - popUp * 1.5,
-        -14 + popUp * 5
+      // Gaze leads the body and board: the camera looks where the eyes look
+      // (pose.gazeYaw / gazePitch), so a turning board visibly swings into
+      // frame and looking down in RIDING shows the board and feet.
+      const lookYaw = view ? view.gazeYaw : yaw;
+      const lookPitch = view ? view.gazePitch : 0.135;
+      const breathYaw = lookYaw + Math.sin(t * 0.09) * 0.02;
+      const cp = Math.cos(lookPitch);
+      const lookDir = new THREE.Vector3(
+        Math.sin(breathYaw) * cp,
+        -Math.sin(lookPitch),
+        -Math.cos(breathYaw) * cp,
       );
-      const lookAt = boardGroup.localToWorld(lookLocal);
       camera.up.set(0, 1, 0);
-      camera.lookAt(lookAt);
-      camera.rotateZ(-board.roll * 0.38 + poseLean * 0.08);
+      camera.lookAt(
+        camera.position.x + lookDir.x,
+        camera.position.y + lookDir.y,
+        camera.position.z + lookDir.z,
+      );
+      // Lean/roll tilts the horizon into turns and cutbacks.
+      camera.rotateZ(-board.roll * 0.30 - poseLean * 0.42);
       camera.updateMatrixWorld(true);
 
       const animDt = simDt > 0 ? simDt : dt;
       stepMovement(animDt, t);
+
+      // Hands disappear from view as the pop-up rises to standing height;
+      // feet fade in on the deck once the surfer is standing.
+      const armsVisible = popUp < 0.58;
+      leftArm.group.visible = armsVisible;
+      rightArm.group.visible = armsVisible;
+      const feetOpacity = THREE.MathUtils.smoothstep(popUp, 0.28, 0.72);
+      feetGroup.visible = feetOpacity > 0.01;
+      footMaterial.opacity = feetOpacity;
+      footOutlineMat.opacity = 0.72 * feetOpacity;
+
       const armTempWorld = new THREE.Vector3();
       const crossTmp = new THREE.Vector3();
       // Smoothed, bounded board-local waterline reference for wrist targets.
@@ -985,33 +1136,37 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
 
         // Foam slots: 4 finger waterline puffs + 1 palm boil + 5 wake trail patches.
         const base = idx * 10;
-        for (let k = 0; k < 4; k++) {
-          const slot = handSplashUniform[base + k]!;
-          const tip = rig.fingerTipWorld[k]!;
-          const tipDepth = waterAt(tip.x, tip.z) - tip.y;
-          // Foam sits exactly where each finger shaft pierces the water surface.
-          if (tipDepth > 0.004 && fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
-            const radius = 0.033 + (k % 2) * 0.004 + Math.min(0.01, tipDepth * 0.1);
-            const alpha = THREE.MathUtils.clamp(0.92 + tipDepth * 2, 0.92, 1.0);
-            slot.set(crossTmp.x, crossTmp.z, radius, alpha);
-          } else if (fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
-            // Just-exiting fingertip leaves a small residual froth ring on the meniscus.
-            slot.set(crossTmp.x, crossTmp.z, 0.026, 0.5);
-          } else {
-            slot.set(0, 0, 0.01, 0);
+        if (armsVisible) {
+          for (let k = 0; k < 4; k++) {
+            const slot = handSplashUniform[base + k]!;
+            const tip = rig.fingerTipWorld[k]!;
+            const tipDepth = waterAt(tip.x, tip.z) - tip.y;
+            // Foam sits exactly where each finger shaft pierces the water surface.
+            if (tipDepth > 0.004 && fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
+              const radius = 0.042 + (k % 2) * 0.005 + Math.min(0.014, tipDepth * 0.14);
+              const alpha = THREE.MathUtils.clamp(0.94 + tipDepth * 2, 0.94, 1.0);
+              slot.set(crossTmp.x, crossTmp.z, radius, alpha);
+            } else if (fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
+              // Just-exiting fingertip leaves a small residual froth ring on the meniscus.
+              slot.set(crossTmp.x, crossTmp.z, 0.034, 0.6);
+            } else {
+              slot.set(0, 0, 0.01, 0);
+            }
           }
-        }
-        // Subtle palm boil at the waterline under the heel of the hand.
-        handSplashUniform[base + 4]!.set(rig.palmFoam.x, rig.palmFoam.z, 0.046, rig.palmFoam.strength * 0.38);
-        for (let j = 0; j < 5; j++) {
-          const tr = rig.trail[j]!;
-          const slot = handSplashUniform[base + 5 + j]!;
-          if (tr.age < 1.1 && tr.strength > 0.01) {
-            const alpha = tr.strength * 0.4 * Math.exp(-tr.age * 3.0);
-            slot.set(tr.x, tr.z, 0.038 + tr.age * 0.035, alpha);
-          } else {
-            slot.set(0, 0, 0.01, 0);
+          // Palm boil at the waterline under the heel of the hand.
+          handSplashUniform[base + 4]!.set(rig.palmFoam.x, rig.palmFoam.z, 0.064, rig.palmFoam.strength * 0.46);
+          for (let j = 0; j < 5; j++) {
+            const tr = rig.trail[j]!;
+            const slot = handSplashUniform[base + 5 + j]!;
+            if (tr.age < 1.3 && tr.strength > 0.01) {
+              const alpha = tr.strength * 0.5 * Math.exp(-tr.age * 2.6);
+              slot.set(tr.x, tr.z, 0.048 + tr.age * 0.045, alpha);
+            } else {
+              slot.set(0, 0, 0.01, 0);
+            }
           }
+        } else {
+          for (let k = 0; k < 10; k++) handSplashUniform[base + k]!.set(0, 0, 0.01, 0);
         }
       }
 

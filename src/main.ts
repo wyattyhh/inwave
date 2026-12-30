@@ -25,6 +25,19 @@ const tValue = tRaw === null ? NaN : Number(tRaw);
 const startOffset = Number.isFinite(tValue) ? tValue : 0;
 // ?still freezes time at ?t= for deterministic review screenshots.
 const still = search.has("still");
+// ?review exposes a small read-only state snapshot for scripted-drag review
+// captures; it never changes gameplay or rendering. In review mode the wave
+// clock follows the simulation clock instead of wall time so software-rendered
+// capture runs can fast-forward with ?steps=N (fixed 50 ms physics steps).
+const review = search.has("review");
+const reviewState: Record<string, unknown> = {};
+let reviewSteps = review ? Math.min(12, Math.max(1, Math.floor(Number(search.get("steps")) || 1))) : 1;
+if (review) {
+  (globalThis as Record<string, unknown>).__inwave = reviewState;
+  (globalThis as Record<string, unknown>).__inwaveSetSteps = (n: number) => {
+    reviewSteps = Math.min(12, Math.max(1, Math.floor(Number(n) || 1)));
+  };
+}
 
 const canvas = document.querySelector<HTMLCanvasElement>("#scene");
 if (!canvas) throw new Error("Canvas #scene not found");
@@ -47,10 +60,11 @@ if (search.has("tune")) {
 const start = performance.now();
 let last = start;
 let frames = 0;
+let waveClock = startOffset;
 
 function frame(now: number) {
   const elapsed = (now - start) / 1000;
-  const t = still ? startOffset : elapsed + startOffset;
+  const t = still ? startOffset : review ? waveClock : elapsed + startOffset;
   const waveFade = still ? 1 : Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
   const palette = paletteAt(new Date(), hourOverride);
 
@@ -60,8 +74,14 @@ function frame(now: number) {
   lastFrameNow = now;
   const inputFrame = drag.sample();
   if (dtReal > 0) {
-    const res = stepSurfer(surfer, inputFrame, dtReal, t, field, params);
-    surfer = res.state;
+    if (review) {
+      for (let i = 0; i < reviewSteps; i++) {
+        waveClock += dtReal;
+        surfer = stepSurfer(surfer, inputFrame, dtReal, waveClock, field, params).state;
+      }
+    } else {
+      surfer = stepSurfer(surfer, inputFrame, dtReal, t, field, params).state;
+    }
     const loco = surfer.locomotion;
     const pose = surfer.pose;
     scene.setMovementState({
@@ -80,13 +100,41 @@ function frame(now: number) {
       lean: pose.lean,
       weightShift: pose.weightShift,
       gazeYaw: pose.gazeYaw,
+      gazePitch: pose.gazePitch,
       bodyYaw: pose.bodyYaw,
       popUp: pose.popUp,
       mode: surfer.mode,
     });
+    if (review) {
+      reviewState.t = t;
+      reviewState.simT = surfer.elapsed;
+      reviewState.mode = surfer.mode;
+      reviewState.x = loco.x;
+      reviewState.z = loco.z;
+      reviewState.yaw = loco.yaw;
+      reviewState.speed = loco.speed;
+      reviewState.popUp = pose.popUp;
+      reviewState.gazeYaw = pose.gazeYaw;
+      reviewState.gazePitch = pose.gazePitch;
+      reviewState.lean = pose.lean;
+      reviewState.weightShift = pose.weightShift;
+      reviewState.line = surfer.riding?.line ?? "";
+      reviewState.trim = surfer.riding?.trim ?? 0;
+      reviewState.strokes = surfer.paddleBack?.strokesDone ?? 0;
+    }
   }
 
-  scene.update(t, palette, field, params, waveFade, false, dtReal);
+  // Review fast-forward also advances the visual animation clock by the same
+  // simulated time so poses stay in sync with locomotion.
+  scene.update(
+    still ? startOffset : review ? waveClock : t,
+    palette,
+    field,
+    params,
+    waveFade,
+    false,
+    review ? dtReal * reviewSteps : dtReal,
+  );
 
   frames++;
   const windowSeconds = (now - last) / 1000;

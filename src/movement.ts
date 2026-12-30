@@ -32,12 +32,28 @@ export interface LocomotionState {
   turnCompleted: boolean;
 }
 
+export interface AssistDrive {
+  /** Speed the movement law is carrying the board toward (m/s). */
+  targetSpeed: number;
+  /** World heading the board is being steered toward (rad). */
+  desiredYaw: number;
+  /** Cap on heading rate (rad/s). */
+  maxYawRate: number;
+  /** Movement effort driving posture (0..1.5). */
+  effort: number;
+  speedTauUp?: number;
+  speedTauDown?: number;
+  yawTau?: number;
+}
+
 export interface LocomotionStepInput {
   intent: IntentState;
   mode: SurferState;
   dt: number;
   params: Params;
   waveDrive: WaveDrive | null;
+  /** Riding / automatic paddle-back movement directives (optional). */
+  assist?: AssistDrive;
 }
 
 export const ACCEL_TAU = 1.25; // s, progressive paddle acceleration
@@ -45,6 +61,10 @@ export const GLIDE_TAU = 2.0; // s, natural coasting deceleration
 export const YAW_TAU = 0.42; // s, board heading follows intent by inertia
 export const YAW_RELEASE_TAU = 0.2; // s, interrupt settles heading smoothly
 export const STOP_SPEED = 0.012;
+
+function clamp(x: number, lo: number, hi: number): number {
+  return x < lo ? lo : x > hi ? hi : x;
+}
 
 export function createLocomotion(): LocomotionState {
   return {
@@ -62,13 +82,17 @@ export function createLocomotion(): LocomotionState {
 export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput): LocomotionState {
   const dt = Math.max(0, input.dt);
   if (dt <= 0) return { ...prev, turnCompleted: false };
-  const { intent, mode, params, waveDrive } = input;
+  const { intent, mode, params, waveDrive, assist } = input;
   const paddleSpeed = Math.max(0.1, params.paddleSpeed);
   const maxTurn = Math.max(0.05, params.turnRate);
   let targetYawRate = 0;
   let targetSpeed = 0;
 
-  if (mode === "PADDLE") {
+  if (assist) {
+    targetSpeed = Math.max(0, assist.targetSpeed);
+    const dYaw = wrapAngle(assist.desiredYaw - prev.yaw);
+    targetYawRate = clamp(dYaw * 2.6, -assist.maxYawRate, assist.maxYawRate);
+  } else if (mode === "PADDLE") {
     targetSpeed = paddleSpeed * Math.min(1.15, intent.forward);
   } else if (mode === "POSITIONING") {
     // Diagonal paddle: forward component plus lateral steering by inertia.
@@ -91,13 +115,15 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   }
 
   // Wave propulsion carries the board once the catch window is active.
-  if (waveDrive && waveDrive.strength > 0.01 && mode !== "TURNING") {
+  if (!assist && waveDrive && waveDrive.strength > 0.01 && mode !== "TURNING") {
     const pushed = waveDrive.driveSpeed * (0.45 + 0.55 * waveDrive.strength);
     targetSpeed = Math.max(targetSpeed, pushed);
   }
 
   // Progressive acceleration, natural deceleration.
-  const speedTau = targetSpeed > prev.speed ? ACCEL_TAU : GLIDE_TAU;
+  const speedTauUp = assist?.speedTauUp ?? ACCEL_TAU;
+  const speedTauDown = assist?.speedTauDown ?? GLIDE_TAU;
+  const speedTau = targetSpeed > prev.speed ? speedTauUp : speedTauDown;
   let speed = prev.speed + (targetSpeed - prev.speed) * (1 - Math.exp(-dt / speedTau));
   if (targetSpeed === 0 && speed < STOP_SPEED) speed = 0;
   if (speed < 0) speed = 0;
@@ -106,7 +132,9 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
 
   // Board heading follows intent by inertia; interrupting freezes the
   // intermediate angle instead of force-finishing the old turn.
-  const yawTau = targetYawRate === 0 ? YAW_RELEASE_TAU : YAW_TAU;
+  const yawTau = targetYawRate === 0
+    ? YAW_RELEASE_TAU
+    : (assist?.yawTau ?? YAW_TAU);
   let yawRate = prev.yawRate + (targetYawRate - prev.yawRate) * (1 - Math.exp(-dt / yawTau));
   if (targetYawRate === 0 && Math.abs(yawRate) < 0.002) yawRate = 0;
   let yaw = prev.yaw + yawRate * dt;
@@ -130,7 +158,9 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   // Actual movement effort (not raw drag): speed and turning effort.
   const speedEffort = Math.min(1, speed / paddleSpeed);
   const turnEffort = Math.min(1, Math.abs(turnCompleted ? prev.yawRate : yawRate) / maxTurn) * 0.55;
-  const targetEffort = mode === "TAKEOFF" ? 0 : Math.max(speedEffort, turnEffort);
+  const targetEffort = assist
+    ? Math.max(0, assist.effort)
+    : mode === "TAKEOFF" ? 0 : Math.max(speedEffort, turnEffort);
   const effort = prev.effort + (targetEffort - prev.effort) * (1 - Math.exp(-dt / 0.55));
 
   return {

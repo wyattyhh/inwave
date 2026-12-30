@@ -119,7 +119,7 @@ uniform float uWaveFade;
 uniform int uWaveCount;
 uniform vec4 uWaves[${MAX_WAVES}];
 uniform vec4 uWaveMeta[${MAX_WAVES}];
-uniform vec4 uHandSplash[10]; // per hand: 4 finger-entry puffs + 1 palm contact patch
+uniform vec4 uHandSplash[20]; // per hand: 4 finger-entry puffs + 1 palm contact patch + 5 wake churn patches
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying float vHeight;
@@ -280,19 +280,21 @@ void main() {
   float waterlineFoam = ringBand * ringPatches * 0.42 * (1.0 - foamAlpha);
   col = mix(col, uFoam, waterlineFoam);
 
-  // Per-finger waterline splash puffs and a small palm contact froth patch.
-  // Puffs peak at each finger's waterline cut and overlap softly into one
-  // irregular froth band so fingers plunge into churned water, not bare water.
-  for (int hIdx = 0; hIdx < 10; hIdx++) {
+  // Hand waterline contact foam and pull wake: irregular flat-colour froth patches
+  // with lacy bubble holes and a brighter churned core where palms, wrists and
+  // fingers pierce the surface or pull back beneath it.
+  for (int hIdx = 0; hIdx < 20; hIdx++) {
     vec4 hs = uHandSplash[hIdx];
     if (hs.w > 0.01) {
       float dHand = length(vWorld.xz - hs.xy);
-      float splashNoise = noise2(vWorld.xz * 38.0 + vec2(uTime * 1.8, -uTime * 1.4)) * 0.6 +
-        noise2(vWorld.xz * 82.0 - vec2(uTime * 2.4, uTime * 1.9)) * 0.4;
-      float falloff = 1.0 - smoothstep(0.0, hs.z * 1.35, dHand);
-      float tex = mix(0.35, 1.0, smoothstep(0.3, 0.72, splashNoise));
-      float alpha = falloff * falloff * tex * hs.w;
-      col = mix(col, uFoam, clamp(alpha, 0.0, 0.86) * (1.0 - foamAlpha));
+      float splashNoise = noise2(vWorld.xz * 46.0 + vec2(uTime * 1.6, -uTime * 1.3)) * 0.62 +
+        noise2(vWorld.xz * 108.0 - vec2(uTime * 2.2, uTime * 1.7)) * 0.38;
+      float rad = hs.z * (0.9 + 0.28 * splashNoise);
+      float outer = 1.0 - smoothstep(rad * 0.52, rad, dHand);
+      float lacy = smoothstep(0.22, 0.62, splashNoise);
+      float core = 1.0 - smoothstep(0.0, rad * 0.52, dHand);
+      float alpha = outer * (0.34 + 0.5 * lacy + 0.42 * core) * hs.w;
+      col = mix(col, uFoam, clamp(alpha, 0.0, 0.93) * (1.0 - foamAlpha * 0.6));
     }
   }
 
@@ -441,23 +443,73 @@ function makeDeckTexture(): THREE.CanvasTexture {
   return texture;
 }
 
+// Locomotion modes reserved for P02's state machine; arms consume actual
+// movement state (speed, acceleration, turn rate, effort), never raw input.
+export type SurferMovementMode = "LINEUP" | "POSITIONING" | "TURNING" | "PADDLE" | "TAKEOFF" | "RIDING";
+
+export interface SurferMovementState {
+  mode: SurferMovementMode;
+  speed: number; // actual forward speed, m/s (movement layer output)
+  acceleration: number; // actual forward acceleration, m/s^2
+  turnRate: number; // signed yaw rate, rad/s (+ right, - left)
+  effort: number; // paddling effort 0..1.5
+  popUp: number; // 0..1 reserved for pop-up / takeoff blending (P02/P03)
+}
+
+interface SegmentBone {
+  stem: THREE.Mesh;
+  capA: THREE.Mesh;
+  capB: THREE.Mesh;
+}
+
+interface TrailPoint {
+  x: number;
+  z: number;
+  age: number;
+  strength: number;
+}
+
 interface ArmRig {
-  side: number;
-  phase: number;
+  side: number; // -1 left, +1 right
   shoulder: THREE.Vector3;
   upper: THREE.Mesh;
   fore: THREE.Mesh;
   shoulderJoint: THREE.Mesh;
   elbowJoint: THREE.Mesh;
+  wristJoint: THREE.Mesh;
   hand: THREE.Group;
+  palm: THREE.Mesh;
+  fingers: SegmentBone[]; // 8 bones: proximal/distal pairs for 4 fingers
+  fingerBaseLocal: THREE.Vector3[];
+  fingerBaseWorld: THREE.Vector3[];
+  fingerTipWorld: THREE.Vector3[];
+  thumb: SegmentBone[];
+  palmCenterWorld: THREE.Vector3;
+  wristWorld: THREE.Vector3;
+  trail: TrailPoint[];
+  trailClock: number;
+  entrySplash: number;
+  prevTipAbove: number;
+  palmFoam: { x: number; z: number; strength: number };
 }
 
-function segmentMesh(material: THREE.Material, topRatio: number, bottomRatio: number): THREE.Mesh {
-  // Unit-height tapered cylinder (radius scaled in placeSegment) so limb
-  // thickness never stretches with segment length like a scaled capsule.
-  // Bottom sits at `a` (segment start) and top at `b` (segment end).
-  const geometry = new THREE.CylinderGeometry(topRatio, bottomRatio, 1, 18, 1);
-  const mesh = new THREE.Mesh(geometry, material);
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+const segDir = new THREE.Vector3();
+const ikDir = new THREE.Vector3();
+const ikPole = new THREE.Vector3();
+const segTmp = new THREE.Vector3();
+const boneTmpA = new THREE.Vector3();
+const boneTmpB = new THREE.Vector3();
+const unitLimbGeoUpper = new THREE.CylinderGeometry(0.8, 1, 1, 20, 1);
+const unitLimbGeoFore = new THREE.CylinderGeometry(0.7, 1, 1, 20, 1);
+const unitFingerGeo = new THREE.CylinderGeometry(0.86, 1, 1, 12, 1);
+const unitDistalGeo = new THREE.CylinderGeometry(0.74, 0.88, 1, 12, 1);
+const unitJointSphere = new THREE.SphereGeometry(1, 16, 12);
+
+// Unit-height tapered cylinders keep limb thickness from stretching with
+// segment length. Bottom sits at `a` and top at `b`.
+function segmentMesh(material: THREE.Material, forearm: boolean): THREE.Mesh {
+  const mesh = new THREE.Mesh(forearm ? unitLimbGeoFore : unitLimbGeoUpper, material);
   mesh.frustumCulled = false;
   return mesh;
 }
@@ -465,239 +517,380 @@ function segmentMesh(material: THREE.Material, topRatio: number, bottomRatio: nu
 function placeSegment(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3, radius: number): void {
   const length = a.distanceTo(b);
   mesh.position.copy(a).add(b).multiplyScalar(0.5);
-  tmpA.copy(b).sub(a).normalize();
-  mesh.quaternion.setFromUnitVectors(UP, tmpA);
+  segDir.copy(b).sub(a).normalize();
+  mesh.quaternion.setFromUnitVectors(UP, segDir);
   mesh.scale.set(radius, Math.max(length, 0.02), radius);
 }
 
-// Place the arm chain explicitly between endpoints beside the board rails.
-// Explicit joint placement avoids IK folding the forearm and hand along the
-// camera ray, keeping palm and splayed fingers broadside and readable.
-function placeArm(rig: ArmRig, elbow: THREE.Vector3, wrist: THREE.Vector3): void {
-  placeSegment(rig.upper, rig.shoulder, elbow, 0.036);
-  placeSegment(rig.fore, elbow, wrist, 0.028);
-  rig.shoulderJoint.position.copy(rig.shoulder);
-  rig.elbowJoint.position.copy(elbow);
-  rig.hand.position.copy(wrist);
-  rig.hand.quaternion.identity();
+function makeJointSphere(material: THREE.Material, radius: number): THREE.Mesh {
+  const m = new THREE.Mesh(unitJointSphere, material);
+  m.scale.setScalar(radius);
+  m.frustumCulled = false;
+  return m;
 }
 
-// Lay out palm and four fingers in screen space around the wrist, then place
-// knuckle bases just above local water and fingertips several centimetres below
-// local water via camera-ray intersection with heightAt(x, z). Fingers descend
-// more steeply than the view ray so the opaque water surface cleanly clips them
-// mid-stem on the pull instead of leaving floating rounded tips above water.
-const FINGER_RADIUS = 0.0105;
-const THUMB_RADIUS = 0.0115;
-const handBasisMat = new THREE.Matrix4();
-const palmUpHint = new THREE.Vector3(0, 0.85, 0.52);
-
-// Exact cylindrical segment with spherical caps in hand-local space so finger
-// endpoints always land on the computed knuckle and water-entry positions.
-function placeFingerSegment(group: THREE.Group, aLocal: THREE.Vector3, bLocal: THREE.Vector3, radius: number): void {
-  const stem = group.children[0] as THREE.Mesh;
-  const capA = group.children[1] as THREE.Mesh;
-  const capB = group.children[2] as THREE.Mesh;
-  const length = aLocal.distanceTo(bLocal);
-  stem.position.copy(aLocal).add(bLocal).multiplyScalar(0.5);
-  tmpA.copy(bLocal).sub(aLocal).normalize();
-  stem.quaternion.setFromUnitVectors(UP, tmpA);
-  stem.scale.set(radius, Math.max(length, 0.005), radius);
-  capA.position.copy(aLocal);
-  capA.scale.setScalar(radius);
-  capB.position.copy(bLocal);
-  capB.scale.setScalar(radius);
-}
-
-function createFingerGroup(material: THREE.Material): THREE.Group {
-  const group = new THREE.Group();
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 10), material);
-  const capA = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), material);
-  const capB = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), material);
-  group.add(stem, capA, capB);
-  return group;
-}
-
-function placeHand(
-  rig: ArmRig,
-  wristWorld: THREE.Vector3,
-  camera: THREE.PerspectiveCamera,
-  vpWidth: number,
-  vpHeight: number,
-  waterY: (x: number, z: number) => number,
-  knuckleAbove: number,
-  palmAbove: number,
-  tipOffsetAboveWater: number,
-  outCrossWorld: THREE.Vector3[],
-): void {
-  const parent = rig.hand.parent!;
-  rig.hand.position.copy(parent.worldToLocal(wristWorld.clone()));
-  rig.hand.quaternion.identity();
-  rig.hand.updateMatrixWorld(true);
-  const parentQuatInv = parent.getWorldQuaternion(new THREE.Quaternion()).invert();
-
-  const projectedWrist = wristWorld.clone().project(camera);
-  const wristPxX = (projectedWrist.x * 0.5 + 0.5) * vpWidth;
-  const wristPxY = (-projectedWrist.y * 0.5 + 0.5) * vpHeight;
-  // Screen direction from wrist toward fingertips: outward and down so the
-  // hand descends away from the forearm into the water rather than lying flat.
-  const dirX = rig.side * 0.86;
-  const dirY = 0.5;
-  const dirNorm = Math.hypot(dirX, dirY);
-  const sDirX = dirX / dirNorm;
-  const sDirY = dirY / dirNorm;
-  const sPerpX = -sDirY;
-  const sPerpY = sDirX;
-
-  const rayPoint = new THREE.Vector3();
-  const rayAtWater = (px: number, py: number, above: number): THREE.Vector3 => {
-    rayPoint
-      .set((px / vpWidth) * 2 - 1, 1 - (py / vpHeight) * 2, 0.5)
-      .unproject(camera)
-      .sub(camera.position)
-      .normalize();
-    let s = (above - camera.position.y) / rayPoint.y;
-    for (let k = 0; k < 5; k++) {
-      const wx = camera.position.x + rayPoint.x * s;
-      const wz = camera.position.z + rayPoint.z * s;
-      const targetY = waterY(wx, wz) + above;
-      s = (targetY - camera.position.y) / rayPoint.y;
-    }
-    return new THREE.Vector3(
-      camera.position.x + rayPoint.x * s,
-      camera.position.y + rayPoint.y * s,
-      camera.position.z + rayPoint.z * s,
-    );
+function createSegmentBone(material: THREE.Material, distal: boolean): SegmentBone {
+  return {
+    stem: new THREE.Mesh(distal ? unitDistalGeo : unitFingerGeo, material),
+    capA: new THREE.Mesh(unitJointSphere, material),
+    capB: new THREE.Mesh(unitJointSphere, material),
   };
-
-  const fingerGroups = rig.hand.userData.fingers as THREE.Group[];
-  const knuckleMidWorld = new THREE.Vector3();
-  const probePoint = new THREE.Vector3();
-  let firstBaseWorld: THREE.Vector3 | null = null;
-  let lastBaseWorld: THREE.Vector3 = wristWorld.clone();
-  for (let i = 0; i < 4; i++) {
-    const tIdx = i - 1.5;
-    const basePxX = wristPxX + sDirX * 58 + sPerpX * tIdx * 15;
-    const basePxY = wristPxY + sDirY * 58 + sPerpY * tIdx * 15;
-    const tipPxX = wristPxX + sDirX * 130 + sPerpX * tIdx * 25;
-    const tipPxY = wristPxY + sDirY * 130 + sPerpY * tIdx * 25;
-    const baseWorld = rayAtWater(basePxX, basePxY, knuckleAbove);
-    const tipWorld = rayAtWater(tipPxX, tipPxY, tipOffsetAboveWater);
-
-    // Find exact waterline crossing along the finger via bisection on waterY.
-    let lo = 0;
-    let hi = 1;
-    for (let k = 0; k < 10; k++) {
-      const mid = (lo + hi) * 0.5;
-      probePoint.copy(baseWorld).lerp(tipWorld, mid);
-      if (probePoint.y > waterY(probePoint.x, probePoint.z)) lo = mid;
-      else hi = mid;
-    }
-    const crossPoint = baseWorld.clone().lerp(tipWorld, (lo + hi) * 0.5);
-    outCrossWorld[i]!.copy(crossPoint);
-    knuckleMidWorld.add(baseWorld);
-    if (!firstBaseWorld) firstBaseWorld = baseWorld.clone();
-    lastBaseWorld = baseWorld.clone();
-
-    // Start stem at the knuckle on the palm rim; distal stem and rounded tip
-    // sit below the water surface on pull so the sea clips them cleanly.
-    const aLocal = rig.hand.worldToLocal(baseWorld.clone());
-    const bLocal = rig.hand.worldToLocal(tipWorld.clone());
-    placeFingerSegment(fingerGroups[i]!, aLocal, bLocal, FINGER_RADIUS);
-  }
-  knuckleMidWorld.multiplyScalar(0.25);
-
-  // Compact palm body stops right at the knuckle line so it never covers the
-  // visible finger stems, and its bottom rim sits below local water on pull.
-  const palmMesh = rig.hand.userData.palm as THREE.Mesh;
-  const palmCenterWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.48);
-  palmCenterWorld.y = waterY(palmCenterWorld.x, palmCenterWorld.z) + palmAbove;
-  palmMesh.position.copy(rig.hand.worldToLocal(palmCenterWorld));
-  const palmDirX = knuckleMidWorld.x - wristWorld.x;
-  const palmDirZ = knuckleMidWorld.z - wristWorld.z;
-  const wristToKnuckle = Math.hypot(palmDirX, palmDirZ);
-  const knuckleSpan = firstBaseWorld ? firstBaseWorld.distanceTo(lastBaseWorld) : 0.12;
-  const palmHalfWidth = knuckleSpan * 0.5 + 0.006;
-  palmMesh.scale.set(
-    THREE.MathUtils.clamp(palmHalfWidth / 0.06, 0.85, 1.7),
-    0.36,
-    THREE.MathUtils.clamp((wristToKnuckle * 0.52 + 0.01) / 0.06, 0.8, 1.5),
-  );
-  // Fifth splash slot sits on the water at the palm's leading edge contact.
-  outCrossWorld[4]!.set(
-    wristWorld.x + palmDirX * 0.64,
-    0,
-    wristWorld.z + palmDirZ * 0.64,
-  );
-  outCrossWorld[4]!.y = waterY(outCrossWorld[4]!.x, outCrossWorld[4]!.z);
-  const palmHorizLen = wristToKnuckle || 1;
-  const zAxis = new THREE.Vector3(-palmDirX / palmHorizLen, 0, -palmDirZ / palmHorizLen);
-  zAxis.addScaledVector(palmUpHint, -zAxis.dot(palmUpHint)).normalize();
-  const yAxis = palmUpHint.clone().addScaledVector(zAxis, -palmUpHint.dot(zAxis)).normalize();
-  const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis).normalize();
-  handBasisMat.makeBasis(xAxis, yAxis, zAxis);
-  palmMesh.quaternion.setFromRotationMatrix(handBasisMat).premultiply(parentQuatInv);
-
-  // Thumb off the inboard edge of the palm, skimming the surface on pull.
-  const inboardX = -rig.side;
-  const thumbBaseWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.42);
-  thumbBaseWorld.x += inboardX * palmHalfWidth * 0.85;
-  thumbBaseWorld.y = waterY(thumbBaseWorld.x, thumbBaseWorld.z) + palmAbove + 0.008;
-  const thumbHorizX = palmDirX / palmHorizLen * 0.4 + inboardX * 0.85;
-  const thumbHorizZ = palmDirZ / palmHorizLen * 0.4;
-  const thumbHorizLen = Math.hypot(thumbHorizX, thumbHorizZ) || 1;
-  const thumbTipWorld = new THREE.Vector3(
-    thumbBaseWorld.x + (thumbHorizX / thumbHorizLen) * 0.05,
-    0,
-    thumbBaseWorld.z + (thumbHorizZ / thumbHorizLen) * 0.05,
-  );
-  thumbTipWorld.y = waterY(thumbTipWorld.x, thumbTipWorld.z) + Math.max(-0.01, palmAbove - 0.008);
-  placeFingerSegment(
-    rig.hand.userData.thumb as THREE.Group,
-    rig.hand.worldToLocal(thumbBaseWorld.clone()),
-    rig.hand.worldToLocal(thumbTipWorld.clone()),
-    THUMB_RADIUS,
-  );
 }
 
-function createArm(side: number, phase: number, material: THREE.Material): ArmRig {
-  const upper = segmentMesh(material, 0.8, 1);
-  const fore = segmentMesh(material, 0.75, 1);
-  const shoulderJoint = new THREE.Mesh(new THREE.SphereGeometry(0.036, 16, 12), material);
-  shoulderJoint.frustumCulled = false;
-  const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.029, 16, 12), material);
-  elbowJoint.frustumCulled = false;
-  const hand = new THREE.Group();
-  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.06, 20, 14), material);
-  palm.scale.set(1.1, 0.3, 1);
-  hand.add(palm);
-  hand.userData.palm = palm;
-  const fingers: THREE.Group[] = [];
-  for (let i = 0; i < 4; i++) {
-    const finger = createFingerGroup(material);
-    hand.add(finger);
-    fingers.push(finger);
+function addBoneToHand(hand: THREE.Group, bone: SegmentBone): void {
+  for (const m of [bone.stem, bone.capA, bone.capB]) {
+    m.frustumCulled = false;
+    hand.add(m);
   }
-  hand.userData.fingers = fingers;
-  const thumb = createFingerGroup(material);
-  hand.add(thumb);
-  hand.userData.thumb = thumb;
-  hand.userData.crossWorld = Array.from({ length: 5 }, () => new THREE.Vector3());
-  hand.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) obj.frustumCulled = false;
+}
+
+function placeBoneLocal(bone: SegmentBone, a: THREE.Vector3, b: THREE.Vector3, rA: number, rB: number): void {
+  const len = a.distanceTo(b);
+  bone.stem.position.copy(a).add(b).multiplyScalar(0.5);
+  segTmp.copy(b).sub(a).normalize();
+  bone.stem.quaternion.setFromUnitVectors(UP, segTmp);
+  // unitFingerGeo has bottom radius 1 and top ~0.86 (proximal) or 0.74 (distal).
+  bone.stem.scale.set(rA, Math.max(len, 0.004), rA);
+  bone.capA.position.copy(a);
+  bone.capA.scale.setScalar(rA);
+  bone.capB.position.copy(b);
+  bone.capB.scale.setScalar(rB);
+}
+
+// Analytic two-bone IK with an anatomical pole target for the elbow direction.
+function solveElbow(S: THREE.Vector3, W: THREE.Vector3, pole: THREE.Vector3, l1: number, l2: number, out: THREE.Vector3): THREE.Vector3 {
+  ikDir.copy(W).sub(S);
+  const rawLen = ikDir.length();
+  const d = THREE.MathUtils.clamp(rawLen, Math.abs(l1 - l2) + 0.01, l1 + l2 - 0.004);
+  ikDir.multiplyScalar(1 / Math.max(rawLen, 1e-6));
+  const cosA = THREE.MathUtils.clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  ikPole.copy(pole).sub(S);
+  ikPole.addScaledVector(ikDir, -ikPole.dot(ikDir));
+  if (ikPole.lengthSq() < 1e-8) ikPole.set(0, 1, 0).addScaledVector(ikDir, -ikDir.y);
+  ikPole.normalize();
+  return out.copy(S).addScaledVector(ikDir, l1 * cosA).addScaledVector(ikPole, l1 * sinA);
+}
+
+// Hand-local frame: origin at wrist joint, +Y toward knuckles/fingertips,
+// +Z dorsal (back of hand), -Z palmar (palm face). Thumb sits on local
+// `-rig.side * X` (inboard when palm faces down).
+const crossTmpB = new THREE.Vector3();
+const handBasisMat = new THREE.Matrix4();
+const handX = new THREE.Vector3();
+const handY = new THREE.Vector3();
+const handZ = new THREE.Vector3();
+const handZ0 = new THREE.Vector3();
+const handDir2 = new THREE.Vector3();
+const palmCenterLocal = new THREE.Vector3(0, 0.046, 0);
+
+function makePalmGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(-0.025, 0.002);
+  s.bezierCurveTo(-0.029, 0.024, -0.038, 0.05, -0.041, 0.075);
+  s.bezierCurveTo(-0.041, 0.087, -0.018, 0.091, 0.0, 0.091);
+  s.bezierCurveTo(0.018, 0.091, 0.04, 0.086, 0.04, 0.074);
+  s.bezierCurveTo(0.037, 0.05, 0.028, 0.024, 0.025, 0.002);
+  s.quadraticCurveTo(0, -0.006, -0.025, 0.002);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.016,
+    bevelEnabled: true,
+    bevelThickness: 0.006,
+    bevelSize: 0.005,
+    bevelSegments: 4,
+    curveSegments: 16,
   });
+  geo.translate(0, 0, -0.008);
+  const pos = geo.attributes.position!;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    pos.setZ(i, pos.getZ(i) - 0.9 * x * x);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const sharedPalmGeo = { value: null as THREE.BufferGeometry | null };
+
+function createArm(side: number, material: THREE.Material): ArmRig {
+  const upper = segmentMesh(material, false);
+  const fore = segmentMesh(material, true);
+  const shoulderJoint = makeJointSphere(material, 0.04);
+  const elbowJoint = makeJointSphere(material, 0.032);
+  const wristJoint = makeJointSphere(material, 0.021);
+  const hand = new THREE.Group();
+  if (!sharedPalmGeo.value) sharedPalmGeo.value = makePalmGeometry();
+  const palm = new THREE.Mesh(sharedPalmGeo.value, material);
+  palm.frustumCulled = false;
+  palm.position.set(0, -0.003, 0);
+  palm.scale.set(1.06, 1.04, 1);
+  hand.add(palm);
+
+  const fingers: SegmentBone[] = [];
+  for (let i = 0; i < 4; i++) {
+    const prox = createSegmentBone(material, false);
+    const dist = createSegmentBone(material, true);
+    addBoneToHand(hand, prox);
+    addBoneToHand(hand, dist);
+    fingers.push(prox, dist);
+  }
+  const thumb: SegmentBone[] = [createSegmentBone(material, false), createSegmentBone(material, true)];
+  for (const b of thumb) addBoneToHand(hand, b);
+
+  const trail: TrailPoint[] = Array.from({ length: 5 }, () => ({ x: 0, z: 0, age: 99, strength: 0 }));
   return {
     side,
-    phase,
-    // Shoulder root sits slightly inboard and submerged well below the bottom
-    // edge of the frame so the upper arm rises diagonally beside the rail.
-    shoulder: new THREE.Vector3(side * 0.27, -0.012, -0.02),
+    shoulder: new THREE.Vector3(side * 0.245, 0.13, 0.14),
     upper,
     fore,
     shoulderJoint,
     elbowJoint,
+    wristJoint,
     hand,
+    palm,
+    fingers,
+    fingerBaseLocal: Array.from({ length: 4 }, () => new THREE.Vector3()),
+    fingerBaseWorld: Array.from({ length: 4 }, () => new THREE.Vector3()),
+    fingerTipWorld: Array.from({ length: 4 }, () => new THREE.Vector3()),
+    thumb,
+    palmCenterWorld: new THREE.Vector3(),
+    wristWorld: new THREE.Vector3(),
+    trail,
+    trailClock: 0,
+    entrySplash: 0,
+    prevTipAbove: 0.1,
+    palmFoam: { x: 0, z: 0, strength: 0 },
   };
+}
+
+function catmull(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+}
+
+// Closed cycle knots for one arm (right side; mirrored by rig.side):
+// [wx, wz, wAbove, poleAzDeg, poleElDeg, pitchDown, yawOutRad, roll, mcpCurl, pipCurl]
+// wx is lateral wrist offset from board centreline, wz board-local z, wAbove wrist
+// height relative to local water surface. poleAzDeg/poleElDeg aim the elbow pole
+// relative to the shoulder (azimuth outboard from forward -z, elevation up).
+// u = 0 is catch (fingertips piercing), knots 1..3 underwater pull and release,
+// knots 4..7 the aerial recovery arc back to the catch.
+const ARM_KEYS: readonly (readonly number[])[] = [
+  [0.45, -0.272, 0.08, 34.0, 0.0, 0.8, 0.46, 0.06, 0.08, 0.12],
+  [0.465, -0.258, 0.07, 34.5, -7.0, 0.92, 0.5, 0.1, 0.12, 0.16],
+  [0.46, -0.238, 0.066, 38.5, -7.0, 0.94, 0.48, 0.18, 0.16, 0.22],
+  [0.50, -0.236, 0.08, 45.5, -3.5, 0.88, 0.44, 0.22, 0.18, 0.26],
+  [0.565, -0.222, 0.13, 55.0, 4.5, 0.56, 0.52, 0.14, 0.2, 0.28],
+  [0.595, -0.196, 0.19, 59.5, 16.5, 0.5, 0.58, -0.04, 0.18, 0.24],
+  [0.565, -0.22, 0.2, 53.0, 18.0, 0.52, 0.54, -0.02, 0.14, 0.2],
+  [0.49, -0.262, 0.14, 41.5, 10.5, 0.68, 0.48, 0.04, 0.1, 0.16],
+];
+
+const REST_VALUES = [0.46, -0.25, 0.055, 42, 8, 0.68, 0.42, 0.1, 0.3, 0.4];
+
+function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
+  const n = ARM_KEYS.length;
+  const f = (((u % 1) + 1) % 1) * n;
+  const i1 = Math.floor(f) % n;
+  const t = f - Math.floor(f);
+  const k0 = ARM_KEYS[(i1 - 1 + n) % n]!;
+  const k1 = ARM_KEYS[i1]!;
+  const k2 = ARM_KEYS[(i1 + 1) % n]!;
+  const k3 = ARM_KEYS[(i1 + 2) % n]!;
+  for (let k = 0; k < 10; k++) {
+    const v = catmull(k0[k]!, k1[k]!, k2[k]!, k3[k]!, t);
+    out[k] = REST_VALUES[k]! + (v - REST_VALUES[k]!) * paddleBlend;
+  }
+}
+
+// Pose shoulder -> elbow (2-bone IK) -> wrist -> oriented hand -> articulated
+// fingers and thumb in board-local space, then compute water contact foam.
+function poseArmAndHand(
+  rig: ArmRig,
+  paramsArr: number[],
+  paddleBlend: number,
+  turnRate: number,
+  widthScale: number,
+  popUp: number,
+  waterRefLocalY: number,
+  waterY: (x: number, z: number) => number,
+  dt: number,
+): void {
+  const wx = paramsArr[0]!;
+  const wz = paramsArr[1]!;
+  const wa = paramsArr[2]!;
+  const pazDeg = paramsArr[3]!;
+  const pelDeg = paramsArr[4]!;
+  const pitch0 = paramsArr[5]!;
+  const yawOut = paramsArr[6]!;
+  const roll = paramsArr[7]!;
+  const mcp = paramsArr[8]!;
+  const pip = paramsArr[9]!;
+
+  // Shoulder is anchored to the torso/board in board-local space just below the
+  // camera's bottom frame edge, so upper arms always connect cleanly from
+  // off-screen (never a floating ball on deck, never dragged off-screen by pitch).
+  const turnSpread = THREE.MathUtils.clamp(turnRate * rig.side * 0.035, -0.045, 0.045);
+  const shoulderLocal = new THREE.Vector3(rig.side * (0.24 * widthScale + turnSpread * 0.3), 0.18, 0.2);
+  rig.shoulder.copy(shoulderLocal);
+
+  // Wrists sit at `wa` above a smoothed, clamped board-local waterline reference
+  // (computed in update). Exact world water height still drives submersion and
+  // foam below, while this reference keeps stroke reach stable on steep waves.
+  const wristZ = wz + popUp * 0.06;
+  const wristAbove = wa + popUp * 0.11;
+  const wristX = wx - popUp * 0.05;
+  const wristLocal = new THREE.Vector3(rig.side * (wristX * widthScale + turnSpread * 0.5), waterRefLocalY + wristAbove, wristZ);
+  // Pole direction relative to shoulder: azimuth measured outboard from -z,
+  // elevation above horizontal. Independent of wave height at distant points.
+  const paz = (pazDeg * Math.PI) / 180;
+  const pel = (pelDeg * Math.PI) / 180;
+  const poleLocal = shoulderLocal.clone().add(
+    new THREE.Vector3(
+      rig.side * Math.sin(paz) * Math.cos(pel),
+      Math.sin(pel),
+      -Math.cos(paz) * Math.cos(pel),
+    ).multiplyScalar(0.5),
+  );
+
+  const l1 = 0.31;
+  const l2 = 0.28;
+  boneTmpB.copy(wristLocal).sub(shoulderLocal);
+  const swDist = boneTmpB.length();
+  if (swDist > l1 + l2 - 0.012) {
+    wristLocal.copy(shoulderLocal).addScaledVector(boneTmpB, (l1 + l2 - 0.012) / swDist);
+  }
+
+  const elbowLocal = solveElbow(shoulderLocal, wristLocal, poleLocal, l1, l2, boneTmpA);
+  placeSegment(rig.upper, shoulderLocal, elbowLocal, 0.04);
+  placeSegment(rig.fore, elbowLocal, wristLocal, 0.03);
+  rig.shoulderJoint.position.copy(shoulderLocal);
+  rig.elbowJoint.position.copy(elbowLocal);
+  rig.wristJoint.position.copy(wristLocal);
+
+  // Wrist flexion kept inside natural range relative to forearm direction.
+  const foreDir = wristLocal.clone().sub(elbowLocal).normalize();
+  const forePitch = Math.asin(THREE.MathUtils.clamp(-foreDir.y, -1, 1));
+  const pitch = THREE.MathUtils.clamp(pitch0, forePitch - 0.32, forePitch + 1.0);
+  const yaw = yawOut + THREE.MathUtils.clamp(turnRate * 0.035, -0.06, 0.06);
+
+  handY.set(rig.side * Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)).normalize();
+  handZ0.copy(UP).addScaledVector(handY, -UP.dot(handY)).normalize();
+  handZ.copy(handZ0).applyAxisAngle(handY, roll * rig.side);
+  handX.crossVectors(handY, handZ).normalize();
+  handZ.crossVectors(handX, handY).normalize();
+  handBasisMat.makeBasis(handX, handY, handZ);
+
+  rig.hand.position.copy(wristLocal);
+  rig.hand.quaternion.setFromRotationMatrix(handBasisMat);
+
+  // Four fingers: graduated lengths, narrow natural spacing, two-bone curl.
+  const len1 = [0.041, 0.046, 0.043, 0.035];
+  const len2 = [0.033, 0.037, 0.034, 0.028];
+  const rA = [0.0092, 0.0096, 0.009, 0.0078];
+  const rB = [0.0078, 0.0082, 0.0076, 0.0065];
+  const baseY = [0.083, 0.088, 0.085, 0.077];
+  const splayMag = [0.05, 0.016, 0.016, 0.055];
+  for (let i = 0; i < 4; i++) {
+    const thumbSign = -rig.side; // local X sign toward thumb side
+    const xOff = thumbSign * [0.0285, 0.0095, -0.0095, -0.0275][i]!;
+    const baseLocal = rig.fingerBaseLocal[i]!;
+    baseLocal.set(xOff, baseY[i]!, -0.002);
+    const sx = thumbSign * splayMag[i]!;
+    const mcpA = mcp * [0.85, 1.0, 1.12, 1.25][i]!;
+    const pipA = pip * [0.85, 1.0, 1.12, 1.2][i]!;
+    segDir.set(sx, 1, 0).normalize().applyAxisAngle(X_AXIS, -mcpA);
+    const jointLocal = baseLocal.clone().addScaledVector(segDir, len1[i]!);
+    handDir2.set(sx, 1, 0).normalize().applyAxisAngle(X_AXIS, -(mcpA + pipA));
+    const tipLocal = jointLocal.clone().addScaledVector(handDir2, len2[i]!);
+    placeBoneLocal(rig.fingers[i * 2]!, baseLocal, jointLocal, rA[i]!, rA[i]! * 0.86);
+    placeBoneLocal(rig.fingers[i * 2 + 1]!, jointLocal, tipLocal, rB[i]! * 1.06, rB[i]!);
+    rig.fingerBaseWorld[i]!.copy(baseLocal).applyMatrix4(rig.hand.matrixWorld);
+    rig.fingerTipWorld[i]!.copy(tipLocal).applyMatrix4(rig.hand.matrixWorld);
+  }
+
+  // Thumb: thenar base on radial edge, angled inboard-forward, relaxed curl.
+  const thumbSign = -rig.side;
+  const tCurl = mcp * 0.45;
+  const tbLocal = new THREE.Vector3(thumbSign * 0.03, 0.022, -0.008);
+  const td1 = new THREE.Vector3(thumbSign * (0.4 - tCurl * 0.25), 0.82, -0.2 - tCurl * 0.15).normalize();
+  const tMidLocal = tbLocal.clone().addScaledVector(td1, 0.038);
+  const td2 = new THREE.Vector3(thumbSign * (0.3 - tCurl * 0.2), 0.85, -0.24 - tCurl * 0.2).normalize();
+  const tTipLocal = tMidLocal.clone().addScaledVector(td2, 0.03);
+  placeBoneLocal(rig.thumb[0]!, tbLocal, tMidLocal, 0.0102, 0.0088);
+  placeBoneLocal(rig.thumb[1]!, tMidLocal, tTipLocal, 0.009, 0.0075);
+
+  rig.hand.updateMatrixWorld(true);
+  rig.palmCenterWorld.copy(palmCenterLocal).applyMatrix4(rig.hand.matrixWorld);
+  rig.wristWorld.copy(rig.hand.position).applyMatrix4(rig.hand.parent!.matrixWorld);
+
+  // Waterline contact foam state + lingering pull-wake trail points.
+  for (const tr of rig.trail) tr.age += dt;
+  const palmAboveWorld = rig.palmCenterWorld.y - waterY(rig.palmCenterWorld.x, rig.palmCenterWorld.z);
+  // Finger tips churn the surface even when the palm itself is still partly in air.
+  let tipDepthSum = 0;
+  for (const tip of rig.fingerTipWorld) {
+    tipDepthSum += Math.max(0, waterY(tip.x, tip.z) - tip.y);
+  }
+  const churn = THREE.MathUtils.clamp(tipDepthSum / 0.24, 0, 1);
+  const submersion = THREE.MathUtils.clamp(Math.max((-palmAboveWorld + 0.02) / 0.06, churn), 0, 1);
+
+  // Entry splash fires on the first fingertip piercing the water surface.
+  let minTipAbove = Infinity;
+  for (const tip of rig.fingerTipWorld) {
+    minTipAbove = Math.min(minTipAbove, tip.y - waterY(tip.x, tip.z));
+  }
+  if (dt > 0 && rig.prevTipAbove > 0 && minTipAbove <= 0) {
+    rig.entrySplash = Math.min(1, rig.entrySplash + 0.9);
+  }
+  rig.entrySplash *= Math.exp(-dt * 5.5);
+  rig.prevTipAbove = minTipAbove;
+
+  rig.trailClock += dt;
+  if (submersion > 0.25 && rig.trailClock > 0.1) {
+    rig.trailClock = 0;
+    let oldest = rig.trail[0]!;
+    for (const tr of rig.trail) if (tr.age > oldest.age) oldest = tr;
+    const hasCross = fingerCrossingWorld(rig.fingerBaseWorld[1]!, rig.fingerTipWorld[1]!, waterY, crossTmpB);
+    oldest.x = hasCross ? crossTmpB.x : rig.palmCenterWorld.x;
+    oldest.z = hasCross ? crossTmpB.z : rig.palmCenterWorld.z;
+    oldest.age = 0;
+    oldest.strength = submersion;
+  }
+
+  // Foam boil sits on the water beneath the churning fingers/palm rather than
+  // at an elevated palm centre, so patches hug the true waterline.
+  rig.palmFoam.x = rig.palmCenterWorld.x;
+  rig.palmFoam.z = rig.palmCenterWorld.z;
+  rig.palmFoam.strength = THREE.MathUtils.clamp(submersion * 0.95 + rig.entrySplash * 0.85, 0, 1);
+}
+
+// Exact waterline crossing along a finger (world space) via bisection so splash
+// puffs sit on the water surface at the true pierce point.
+function fingerCrossingWorld(a: THREE.Vector3, b: THREE.Vector3, waterY: (x: number, z: number) => number, out: THREE.Vector3): boolean {
+  const ay = a.y - waterY(a.x, a.z);
+  const by = b.y - waterY(b.x, b.z);
+  if (ay > 0 && by > 0) return false;
+  if (ay <= 0 && by <= 0) {
+    out.copy(a).lerp(b, 0.7);
+    out.y = waterY(out.x, out.z);
+    return true;
+  }
+  let lo = 0;
+  let hi = 1;
+  for (let k = 0; k < 8; k++) {
+    const m = (lo + hi) * 0.5;
+    const mx = a.x + (b.x - a.x) * m;
+    const mz = a.z + (b.z - a.z) * m;
+    const my = a.y + (b.y - a.y) * m - waterY(mx, mz);
+    if (my > 0) lo = m;
+    else hi = m;
+  }
+  const s = (lo + hi) * 0.5;
+  out.set(a.x + (b.x - a.x) * s, 0, a.z + (b.z - a.z) * s);
+  out.y = waterY(out.x, out.z);
+  return true;
 }
 
 // Camera sits ~0.55m ahead of z=0 and ~0.58m above mean water. A coarse
@@ -756,7 +949,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     waveMeta.push(new THREE.Vector4());
   }
 
-  const handSplashUniform = Array.from({ length: 10 }, () => new THREE.Vector4());
+  const handSplashUniform = Array.from({ length: 20 }, () => new THREE.Vector4());
   const seaUniforms = {
     uTime: { value: 0 },
     uHandSplash: { value: handSplashUniform },
@@ -895,11 +1088,91 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   boardGroup.add(finMesh);
 
   const skinMaterial = new THREE.MeshLambertMaterial({ color: 0xc58b68, flatShading: false });
-  const leftArm = createArm(-1, 0, skinMaterial);
-  const rightArm = createArm(1, 0.62, skinMaterial);
+  const leftArm = createArm(-1, skinMaterial);
+  const rightArm = createArm(1, skinMaterial);
   for (const rig of [leftArm, rightArm]) {
-    boardGroup.add(rig.upper, rig.fore, rig.shoulderJoint, rig.elbowJoint, rig.hand);
+    boardGroup.add(rig.upper, rig.fore, rig.shoulderJoint, rig.elbowJoint, rig.wristJoint, rig.hand);
   }
+
+  // Movement layer state for arms (movement-inertia spec: input -> target
+  // movement state -> actual movement state -> posture/animation). P02 pushes
+  // real locomotion state through setMovementState; until then an internal
+  // inertia model drives smooth non-repeating paddle/glide variation.
+  interface MovementDynamics {
+    mode: SurferMovementMode;
+    speed: number;
+    acceleration: number;
+    turnRate: number;
+    effort: number;
+    popUp: number;
+    paddleBlend: number;
+    strokePhase: number;
+    armOffset: number;
+    waterRefY: number;
+  }
+  const mov: MovementDynamics = {
+    mode: "PADDLE",
+    speed: 0.9,
+    acceleration: 0,
+    turnRate: 0,
+    effort: 0.5,
+    popUp: 0,
+    paddleBlend: 1,
+    strokePhase: 0.12,
+    armOffset: 0.48,
+    waterRefY: 0.02,
+  };
+  let externalMovement: Partial<SurferMovementState> | null = null;
+
+  const stepMovement = (dt: number, now: number): void => {
+    if (dt <= 0) return;
+    const subSteps = Math.max(1, Math.ceil(dt / (1 / 60)));
+    const h = dt / subSteps;
+    for (let i = 0; i < subSteps; i++) {
+      const targetTurn = externalMovement?.turnRate ?? 0;
+      const targetMode: SurferMovementMode = externalMovement?.mode ??
+        (Math.abs(targetTurn) > 0.25 ? "TURNING" : "PADDLE");
+      // Mode-specific fallback targets when P02 does not supply a field. All
+      // are followed through exponential lags so transitions never snap.
+      const modeEffortDefault = targetMode === "LINEUP" ? 0.02
+        : targetMode === "POSITIONING" ? 0.2
+        : targetMode === "RIDING" ? 0.05
+        : targetMode === "TAKEOFF" ? 0.85
+        : targetMode === "TURNING" ? 0.42 + Math.min(0.3, Math.abs(targetTurn) * 0.2)
+        : (0.46 + 0.2 * Math.sin(now * 0.23) + 0.12 * Math.sin(now * 0.371 + 1.7));
+      const targetEffort = externalMovement?.effort ?? modeEffortDefault;
+      const targetPopUp = externalMovement?.popUp ?? (targetMode === "TAKEOFF" ? 0.85 : targetMode === "RIDING" ? 1 : 0);
+
+      // Effort rises with moderate lag and releases with slower inertia; turning
+      // and pop-up blend smoothly from current state (never snap or reset).
+      const effortTau = targetEffort > mov.effort ? 0.85 : 1.6;
+      mov.effort += (targetEffort - mov.effort) * (1 - Math.exp(-h / effortTau));
+      mov.turnRate += (targetTurn - mov.turnRate) * (1 - Math.exp(-h / 0.7));
+      mov.popUp += (targetPopUp - mov.popUp) * (1 - Math.exp(-h / 0.4));
+      mov.mode = targetMode;
+
+      // Progressive acceleration, natural coasting deceleration.
+      const targetSpeed = externalMovement?.speed ?? (targetMode === 'LINEUP' ? 0.08 : 0.3 + 1.25 * Math.max(0, mov.effort) * (1 - mov.popUp * 0.5));
+      const speedTau = targetSpeed > mov.speed ? 1.5 : 3.1;
+      const prevSpeed = mov.speed;
+      mov.speed += (targetSpeed - mov.speed) * (1 - Math.exp(-h / speedTau));
+      const instAccel = (mov.speed - prevSpeed) / h;
+      mov.acceleration += (instAccel - mov.acceleration) * (1 - Math.exp(-h * 4));
+
+      // Blend between resting glide posture and paddling stroke with inertia.
+      const eNorm = THREE.MathUtils.clamp(mov.effort / 1.1, 0, 1.5);
+      const blendTarget = THREE.MathUtils.smoothstep(eNorm, 0.05, 0.32);
+      mov.paddleBlend += (blendTarget - mov.paddleBlend) * (1 - Math.exp(-h / 0.9));
+
+      // Phase integrates a movement-dependent rate (no fixed-period loop).
+      const freq = (0.24 + 0.2 * eNorm + 0.05 * mov.speed) * (0.22 + 0.78 * mov.paddleBlend);
+      mov.strokePhase += h * freq;
+
+      // Inter-arm timing shifts subtly with turn effort and slow drift.
+      const offsetTarget = 0.48 - 0.09 * Math.tanh(mov.turnRate * 1.6) + 0.016 * Math.sin(now * 0.41);
+      mov.armOffset += (offsetTarget - mov.armOffset) * (1 - Math.exp(-h / 1.3));
+    }
+  };
 
   let board: BoardState = initialBoardState();
   let lastT: number | null = null;
@@ -917,6 +1190,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   }
 
   return {
+    // Reserved interface for P02 locomotion: pass actual movement state to
+    // drive arm posture/stroke, or pass null to return to internal M1 dynamics.
+    setMovementState(state: Partial<SurferMovementState> | null): void {
+      externalMovement = state ? { ...state } : null;
+    },
     update(t: number, palette: Palette, field: WaveField, currentParams: Params, waveFade: number): void {
       if (canvas.width !== Math.floor(canvas.clientWidth * renderer.getPixelRatio()) ||
           canvas.height !== Math.floor(canvas.clientHeight * renderer.getPixelRatio())) {
@@ -996,80 +1274,59 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       camera.rotateZ(-board.roll * 0.38);
       camera.updateMatrixWorld(true);
 
-      const strokePeriod = 4.75;
-      const duty = 0.72;
+      stepMovement(dt, t);
       const armTempWorld = new THREE.Vector3();
-      const armVpSize = renderer.getSize(new THREE.Vector2());
-      const localAboveWater = (xLocal: number, zLocal: number, above: number): THREE.Vector3 => {
-        armTempWorld.set(xLocal, 0, zLocal).applyMatrix4(boardGroup.matrixWorld);
-        const waterY = heightAt(armTempWorld.x, armTempWorld.z, t);
-        return boardGroup.worldToLocal(new THREE.Vector3(armTempWorld.x, waterY + above, armTempWorld.z));
-      };
+      const crossTmp = new THREE.Vector3();
+      // Smoothed, bounded board-local waterline reference for wrist targets.
+      armTempWorld.set(0, 0, -0.2).applyMatrix4(boardGroup.matrixWorld);
+      armTempWorld.y = heightAt(armTempWorld.x, armTempWorld.z, t);
+      const rawRefLocalY = boardGroup.worldToLocal(armTempWorld).y;
+      const targetRefLocalY = THREE.MathUtils.clamp(rawRefLocalY, -0.025, 0.055);
+      if (dt > 0) mov.waterRefY += (targetRefLocalY - mov.waterRefY) * (1 - Math.exp(-dt / 0.45));
+      const waterAt = (x: number, z: number): number => heightAt(x, z, t);
+      const widthScale = camera.aspect < 1 ? 0.78 : 1;
+      const eNorm = THREE.MathUtils.clamp(mov.effort / 1.1, 0, 1.5);
+      // Smooth periodic time-warp shifts pull/recovery duty continuously with
+      // effort while keeping phase velocity positive and C1-continuous.
+      const warpA = THREE.MathUtils.clamp(0.16 - 0.12 * eNorm, -0.12, 0.2);
+      const accelReach = THREE.MathUtils.clamp(mov.acceleration * 0.12, -0.04, 0.05);
+      const cycleParams = new Array<number>(10).fill(0);
+
       for (let idx = 0; idx < 2; idx++) {
         const rig = idx === 0 ? leftArm : rightArm;
-        const u = (((t / strokePeriod + rig.phase) % 1) + 1) % 1;
-        let zWrist: number;
-        let wristAbove: number;
-        let spread: number;
-        let elbowSpread: number;
-        let zElbow: number;
-        let elbowAbove: number;
-        let tipOffset: number;
-        if (u < duty) {
-          // Pull: low tucked elbow, wrist and palm entering the water, fingers
-          // slicing steeply ~3.8cm below the local water surface.
-          const s = u / duty;
-          const arc = Math.sin(Math.PI * s);
-          spread = 0.62 + 0.12 * s;
-          zWrist = -0.64 + 0.22 * s;
-          wristAbove = 0.016;
-          elbowSpread = 0.38 + 0.06 * arc;
-          zElbow = -0.3 - 0.06 * arc + 0.08 * s;
-          elbowAbove = 0.065 + 0.02 * arc;
-          tipOffset = -0.038;
-        } else {
-          // Recovery: hand lifts clear and returns smoothly to the catch entry.
-          const s = (u - duty) / (1 - duty);
-          const c = 0.5 - 0.5 * Math.cos(Math.PI * s);
-          const arc = Math.sin(Math.PI * s);
-          spread = 0.74 - 0.12 * c;
-          zWrist = -0.42 - 0.22 * c;
-          wristAbove = 0.016 + 0.06 * arc;
-          elbowSpread = 0.38 + 0.02 * arc;
-          zElbow = -0.22 - 0.08 * c;
-          elbowAbove = 0.065 + 0.025 * arc;
-          tipOffset = -0.038 + 0.068 * arc;
-        }
-        const widthScale = camera.aspect < 1 ? 0.78 : 1;
-        rig.shoulder.copy(localAboveWater(rig.side * 0.27 * widthScale, -0.02, -0.012));
-        const elbowLocal = localAboveWater(rig.side * elbowSpread * widthScale, zElbow, elbowAbove);
-        const wristLocal = localAboveWater(rig.side * spread * widthScale, zWrist, wristAbove);
-        placeArm(rig, elbowLocal, wristLocal);
-        const wristWorld = wristLocal.clone().applyMatrix4(boardGroup.matrixWorld);
-        const knuckleAbove = 0.032 + Math.max(0, wristAbove - 0.016) * 0.7;
-        const palmAbove = 0.012 + Math.max(0, wristAbove - 0.016);
-        placeHand(
-          rig,
-          wristWorld,
-          camera,
-          armVpSize.x,
-          armVpSize.y,
-          (x, z) => heightAt(x, z, t),
-          knuckleAbove,
-          palmAbove,
-          tipOffset,
-          rig.hand.userData.crossWorld as THREE.Vector3[],
-        );
-        const crossList = rig.hand.userData.crossWorld as THREE.Vector3[];
-        const fingerSubmerge = THREE.MathUtils.clamp((-0.002 - tipOffset) / 0.018, 0, 1);
+        const rawU = mov.strokePhase + (rig.side > 0 ? mov.armOffset : 0);
+        const u = rawU - (warpA * Math.sin(rawU * Math.PI * 2)) / (Math.PI * 2);
+        sampleArmCycle(u, mov.paddleBlend, cycleParams);
+        // Harder acceleration lengthens forward reach smoothly around the catch.
+        const reachWindow = Math.max(0, 1 - cycleParams[8]! * 2.5);
+        cycleParams[1]! -= accelReach * reachWindow;
+        poseArmAndHand(rig, cycleParams, mov.paddleBlend, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, dt);
+
+        // Foam slots: 4 finger waterline puffs + 1 palm boil + 5 wake trail patches.
+        const base = idx * 10;
         for (let k = 0; k < 4; k++) {
-          const cw = crossList[k]!;
-          const radiusVar = 0.038 + 0.004 * Math.sin(k * 2.3 + u * Math.PI * 2);
-          handSplashUniform[idx * 5 + k]!.set(cw.x, cw.z, radiusVar, fingerSubmerge);
+          const slot = handSplashUniform[base + k]!;
+          const tip = rig.fingerTipWorld[k]!;
+          const tipDepth = waterAt(tip.x, tip.z) - tip.y;
+          if (tipDepth > 0.005 && fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
+            const radius = 0.044 + (k % 2) * 0.006 + Math.min(0.02, tipDepth * 0.14);
+            const alpha = THREE.MathUtils.clamp(0.5 + tipDepth * 6, 0.42, 0.88);
+            slot.set(crossTmp.x, crossTmp.z, radius, alpha);
+          } else {
+            slot.set(0, 0, 0.01, 0);
+          }
         }
-        const palmSubmerge = THREE.MathUtils.clamp((0.026 - palmAbove) / 0.012, 0, 1);
-        const pc = crossList[4]!;
-        handSplashUniform[idx * 5 + 4]!.set(pc.x, pc.z, 0.06, palmSubmerge * 0.8);
+        handSplashUniform[base + 4]!.set(rig.palmFoam.x, rig.palmFoam.z, 0.13, rig.palmFoam.strength);
+        for (let j = 0; j < 5; j++) {
+          const tr = rig.trail[j]!;
+          const slot = handSplashUniform[base + 5 + j]!;
+          if (tr.age < 1.3 && tr.strength > 0.01) {
+            const alpha = tr.strength * 0.78 * Math.exp(-tr.age * 2.1);
+            slot.set(tr.x, tr.z, 0.062 + tr.age * 0.055, alpha);
+          } else {
+            slot.set(0, 0, 0.01, 0);
+          }
+        }
       }
 
       sky.position.copy(camera.position);

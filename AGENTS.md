@@ -65,3 +65,5 @@ own and became the base.
 4. Commit with a message that says why, not just what. Leave the tree green or say exactly why not in STATE.md.
 
 - Character movement follows `docs/movement-inertia.md` (input -> target state -> movement -> animation). Arms/posture work must obey it.
+
+- **Cost policy** (Wyatt, 2026-12-30): if WorkBuddy credits run low, switch to free models rather than stopping. DeepSeek is discounted at night — prefer scheduling logic briefs (DeepSeek) into night hours and batch them. Check balance before dispatching large rounds; report credits per round in the scorecard.

@@ -1,0 +1,280 @@
+// Catch window: not a collision test, and never a visible score or meter.
+// A wave can only be caught when the surfer is in the correct face zone,
+// heading aligned with wave travel, carrying enough forward speed, and wave
+// propulsion becomes established as sustained motion.
+//
+// Three phases:
+//   approach     - gates pass, the board starts accelerating on the face
+//   propulsion   - wave propulsion established, relative speed sustained
+//   takeoff      - auto pop-up triggers; the window latches
+//
+// `catchGenerosity` is the hidden catchability tuning parameter. It widens
+// the windows but is never rendered in the UI. Leaving the window simply
+// closes it: no failure state, no penalty, no counter.
+
+import type { Wave, WaveSample } from "./wave.ts";
+import type { Params } from "./params.ts";
+import { sampleWave, waveSpeed } from "./wave.ts";
+
+export type CatchPhase = "none" | "approach" | "propulsion" | "takeoff";
+
+export const CATCH = {
+  faceMin: 0.28,
+  foamMax: 0.35,
+  brokenMax: 0.45,
+  headingAngle: (55 * Math.PI) / 180,
+  maxHeadingAngle: (80 * Math.PI) / 180,
+  speedRatio: 0.32,
+  minSpeed: 0.35,
+  approachMin: 0.12, // s
+  propulsionTau: 0.36, // s
+  propulsionEstablish: 0.55,
+  sustainTime: 0.7, // s at generosity 1
+  reachRatio: 0.94, // required speed never exceeds this share of paddleSpeed
+} as const;
+
+export interface CatchGates {
+  faceZone: boolean;
+  heading: boolean;
+  speed: boolean;
+  /** Normalised margins for the hidden catchability tuning value (0..1). */
+  faceMargin: number;
+  headingMargin: number;
+  speedMargin: number;
+}
+
+export interface CatchState {
+  phase: CatchPhase;
+  /** Seconds spent in the approach phase. */
+  approachTime: number;
+  /** Seconds propulsion has stayed established while gates hold. */
+  sustainTime: number;
+  /** 0..1 wave push strength ramping while gates hold. */
+  propulsion: number;
+  /** Player speed minus wave speed (m/s); stabilises in established propulsion. */
+  relativeSpeed: number;
+  /** Hidden 0..1 catchability value for tuning only; never rendered. */
+  catchability: number;
+  gates: CatchGates;
+  waveId: string | null;
+  waveSpeed: number;
+  /** Time of the automatic takeoff trigger, or -1 before it fires. */
+  takeoffTime: number;
+}
+
+export interface CatchPlayer {
+  x: number;
+  z: number;
+  yaw: number;
+  speed: number;
+}
+
+export interface CatchSampleLike {
+  face: number;
+  foam: number;
+  broken: number;
+}
+
+export interface CatchStepInput {
+  dt: number;
+  t: number;
+  player: CatchPlayer;
+  wave: Wave | null;
+  sample: CatchSampleLike | null;
+  params: Params;
+}
+
+const NO_GATES: CatchGates = {
+  faceZone: false,
+  heading: false,
+  speed: false,
+  faceMargin: 0,
+  headingMargin: 0,
+  speedMargin: 0,
+};
+
+export function createCatchState(): CatchState {
+  return {
+    phase: "none",
+    approachTime: 0,
+    sustainTime: 0,
+    propulsion: 0,
+    relativeSpeed: 0,
+    catchability: 0,
+    gates: NO_GATES,
+    waveId: null,
+    waveSpeed: 0,
+    takeoffTime: -1,
+  };
+}
+
+function clamp(x: number, lo: number, hi: number): number {
+  return x < lo ? lo : x > hi ? hi : x;
+}
+
+export function catchGenerosity(params: Params): number {
+  return clamp(params.catchGenerosity, 0.5, 2);
+}
+
+export function requiredCatchSpeed(wave: Wave, params: Params): number {
+  const g = catchGenerosity(params);
+  // Wave-speed-linked requirement: longer-period (faster) waves demand more
+  // speed, but never more than the board can actually paddle at full drag,
+  // so every wave in the set stays catchable at the stated capability.
+  const waveDemand = Math.max(CATCH.minSpeed, waveSpeed(wave) * CATCH.speedRatio);
+  const reachable = Math.max(CATCH.minSpeed, CATCH.reachRatio * params.paddleSpeed);
+  return Math.min(waveDemand, reachable) / g;
+}
+
+export function headingAlignment(yaw: number): number {
+  // Wave travel is +z; board forward is (sin yaw, -cos yaw), so the dot with
+  // (0, 1) is -cos(yaw). Facing shore (yaw = PI) gives alignment 1.
+  return -Math.cos(yaw);
+}
+
+export function evaluateCatchGates(
+  player: CatchPlayer,
+  wave: Wave,
+  sample: CatchSampleLike,
+  params: Params,
+): CatchGates {
+  const g = catchGenerosity(params);
+  const faceMin = CATCH.faceMin / g;
+  const foamMax = Math.min(0.9, CATCH.foamMax * g);
+  const brokenMax = Math.min(0.9, CATCH.brokenMax * g);
+  const faceZone = sample.face >= faceMin && sample.foam <= foamMax && sample.broken <= brokenMax;
+  const faceMargin = clamp((sample.face - faceMin) / Math.max(1e-6, 1 - faceMin), 0, 1);
+
+  const tol = Math.min(CATCH.maxHeadingAngle, CATCH.headingAngle * g);
+  const align = headingAlignment(player.yaw);
+  const heading = align >= Math.cos(tol);
+  const headingMargin = clamp((align - Math.cos(tol)) / Math.max(1e-6, 1 - Math.cos(tol)), 0, 1);
+
+  const minSpeed = requiredCatchSpeed(wave, params);
+  const speed = player.speed >= minSpeed;
+  const speedMargin = clamp((player.speed - minSpeed) / Math.max(1e-6, waveSpeed(wave) - minSpeed), 0, 1);
+
+  return { faceZone, heading, speed, faceMargin, headingMargin, speedMargin };
+}
+
+export interface CatchStepResult {
+  state: CatchState;
+  /** True only on the step where propulsion is established and takeoff fires. */
+  takeoff: boolean;
+}
+
+export function stepCatchWindow(prev: CatchState, input: CatchStepInput): CatchStepResult {
+  const dt = Math.max(0, input.dt);
+  const g = catchGenerosity(input.params);
+  const wave = input.wave;
+  if (!wave || !input.sample) {
+    const decayed = prev.propulsion * Math.exp(-dt / (CATCH.propulsionTau * 1.4));
+    if (prev.phase === "takeoff") {
+      return {
+        state: {
+          ...prev,
+          gates: NO_GATES,
+          propulsion: decayed,
+          relativeSpeed: 0,
+          catchability: 0,
+        },
+        takeoff: false,
+      };
+    }
+    return {
+      state: {
+        ...prev,
+        phase: "none",
+        approachTime: 0,
+        sustainTime: 0,
+        propulsion: decayed,
+        relativeSpeed: 0,
+        catchability: 0,
+        gates: NO_GATES,
+        waveId: null,
+        waveSpeed: 0,
+      },
+      takeoff: false,
+    };
+  }
+
+  const wSpeed = waveSpeed(wave);
+  const gates = evaluateCatchGates(input.player, wave, input.sample, input.params);
+  const allGates = gates.faceZone && gates.heading && gates.speed;
+  let phase: CatchPhase = prev.phase;
+  let approachTime = prev.approachTime;
+  let sustainTime = prev.sustainTime;
+  let propulsion = prev.propulsion;
+  let takeoff = false;
+
+  if (prev.phase === "takeoff") {
+    // Takeoff latches once propulsion has established; the wave carries the
+    // surfer through the automatic pop-up.
+    phase = "takeoff";
+    propulsion = 1;
+    approachTime = prev.approachTime;
+    sustainTime = prev.sustainTime;
+  } else if (!allGates) {
+    // Leaving the window closes it cleanly: no failure state, no penalty.
+    phase = "none";
+    approachTime = 0;
+    sustainTime = 0;
+    propulsion = prev.propulsion * Math.exp(-dt / (CATCH.propulsionTau * 1.4));
+  } else {
+    const tau = CATCH.propulsionTau / Math.sqrt(g);
+    propulsion = prev.propulsion + (1 - prev.propulsion) * (1 - Math.exp(-dt / tau));
+    if (prev.phase === "none") {
+      phase = "approach";
+      approachTime = dt;
+      sustainTime = 0;
+    } else if (prev.phase === "approach") {
+      phase = "approach";
+      approachTime = prev.approachTime + dt;
+      sustainTime = 0;
+    } else {
+      phase = "propulsion";
+      approachTime = prev.approachTime + dt;
+      sustainTime = prev.sustainTime;
+    }
+
+    if (phase === "approach") {
+      if (propulsion >= CATCH.propulsionEstablish && approachTime >= CATCH.approachMin) {
+        phase = "propulsion";
+        sustainTime = 0;
+      }
+    }
+    if (phase === "propulsion") {
+      if (prev.phase !== "propulsion") sustainTime = 0;
+      sustainTime += dt;
+      if (sustainTime >= CATCH.sustainTime / g) {
+        phase = "takeoff";
+        takeoff = true;
+      }
+    }
+  }
+
+  const catchability = allGates
+    ? clamp(Math.min(gates.faceMargin, gates.headingMargin, gates.speedMargin) * 0.5 + 0.5 * Math.min(1, propulsion), 0, 1)
+    : 0;
+
+  return {
+    state: {
+      phase,
+      approachTime,
+      sustainTime,
+      propulsion,
+      relativeSpeed: input.player.speed - wSpeed,
+      catchability,
+      gates,
+      waveId: wave.id,
+      waveSpeed: wSpeed,
+      takeoffTime: takeoff ? input.t : prev.takeoffTime,
+    },
+    takeoff,
+  };
+}
+
+/** CPU face sample helper, identical to the rendered field query. */
+export function sampleCatch(wave: Wave, x: number, z: number, t: number): WaveSample {
+  return sampleWave(wave, x, z, t);
+}

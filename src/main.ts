@@ -1,6 +1,8 @@
 import { DEFAULT_PARAMS, paletteAt, WaveField } from "./wave.ts";
 import type { Params } from "./wave.ts";
 import { createScene } from "./scene.ts";
+import { PointerDrag } from "./input.ts";
+import { createSurfer, stepSurfer } from "./surfer.ts";
 
 const search = new URLSearchParams(location.search);
 const params: Params = { ...DEFAULT_PARAMS };
@@ -29,6 +31,9 @@ if (!canvas) throw new Error("Canvas #scene not found");
 
 const field = new WaveField(params, seed);
 const scene = createScene(canvas, params);
+const drag = new PointerDrag(canvas);
+let surfer = createSurfer();
+let lastFrameNow = performance.now();
 
 let tunePanel: { setFps(fps: number): void } | undefined;
 if (search.has("tune")) {
@@ -49,7 +54,39 @@ function frame(now: number) {
   const waveFade = still ? 1 : Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
   const palette = paletteAt(new Date(), hourOverride);
 
-  scene.update(t, palette, field, params, waveFade);
+  // Gameplay runs on real time even under ?still so the frozen review hook
+  // can capture paddle / turn / takeoff poses against the same wave picture.
+  const dtReal = Math.min(0.05, Math.max(0, (now - lastFrameNow) / 1000));
+  lastFrameNow = now;
+  const inputFrame = drag.sample();
+  if (dtReal > 0) {
+    const res = stepSurfer(surfer, inputFrame, dtReal, t, field, params);
+    surfer = res.state;
+    const loco = surfer.locomotion;
+    const pose = surfer.pose;
+    scene.setMovementState({
+      mode: surfer.mode,
+      speed: loco.speed,
+      acceleration: loco.acceleration,
+      turnRate: loco.yawRate,
+      effort: loco.effort,
+      popUp: pose.popUp,
+    });
+    scene.setSurferState({
+      x: loco.x,
+      z: loco.z,
+      yaw: loco.yaw,
+      speed: loco.speed,
+      lean: pose.lean,
+      weightShift: pose.weightShift,
+      gazeYaw: pose.gazeYaw,
+      bodyYaw: pose.bodyYaw,
+      popUp: pose.popUp,
+      mode: surfer.mode,
+    });
+  }
+
+  scene.update(t, palette, field, params, waveFade, false, dtReal);
 
   frames++;
   const windowSeconds = (now - last) / 1000;

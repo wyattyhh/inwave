@@ -24,6 +24,9 @@ const SEA_GLSL = seaHeightGlsl();
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
+const WARM_LIGHT = new THREE.Color(1.0, 0.84, 0.66);
+const MOON_LIGHT = new THREE.Color(0.62, 0.76, 1.0);
+const MOON_AMBIENT = new THREE.Color(0.34, 0.48, 0.72);
 
 const seaVertex = /* glsl */ `
 uniform float uTime;
@@ -69,6 +72,7 @@ uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uGlitterStrength;
 uniform float uWaveFade;
+uniform float uStarAlpha;
 uniform vec4 uHandSplash[20]; // per hand: 4 finger-entry puffs + 1 palm contact patch + 5 wake churn patches
 uniform vec2 uBoardPos;
 uniform float uBoardYaw;
@@ -97,6 +101,9 @@ void main() {
   vec3 nGeo = normalize(vNormalW);
   if (nGeo.y < 0.0) nGeo = -nGeo;
   vec3 viewDir = normalize(cameraPosition - vWorld);
+  float nightAmt = smoothstep(0.45, 0.92, uStarAlpha);
+  float lowSunAmt = (1.0 - smoothstep(0.05, 0.45, uSunDir.y)) * (1.0 - nightAmt);
+  vec3 lightVec = normalize(mix(vec3(-0.45, 0.62, 0.64), normalize(uSunDir), clamp(max(nightAmt * 0.85, lowSunAmt * 0.55), 0.0, 1.0)));
 
   // Per-pixel analytic wave masks from the exact equations in wave.ts
   // (generated GLSL mirror), so the peel-front edge between clean face and
@@ -151,7 +158,7 @@ void main() {
   vec3 deepTone = uSeaDeep * mix(vec3(0.22, 0.4, 0.38), vec3(0.28, 0.52, 0.46), sunHigh);
   vec3 shallowTone = uSeaShallow * mix(vec3(0.2, 0.32, 0.32), vec3(0.3, 0.6, 0.56), sunHigh);
   float crestLift = smoothstep(-0.3, 2.2, vHeight);
-  float facetLight = clamp(dot(n, normalize(vec3(-0.45, 0.62, 0.64))), 0.0, 1.0);
+  float facetLight = clamp(dot(n, lightVec), 0.0, 1.0);
   float toneMix = clamp(crestLift * 0.22 + (facetLight - 0.68) * 0.95, 0.0, 0.46);
   vec3 col = mix(deepTone, shallowTone, toneMix);
 
@@ -163,9 +170,11 @@ void main() {
   float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace), 0.0, 1.0);
   float faceBlend = smoothstep(0.08, 0.6, faceMask);
   float faceLift = smoothstep(0.2, 2.4, vHeight);
-  vec3 faceDarkBase = uFaceDark * mix(vec3(0.2, 0.16, 0.17), vec3(0.24, 0.2, 0.2), sunHigh);
-  vec3 faceLipTint = uFaceDark * mix(vec3(0.42, 0.48, 0.5), vec3(0.5, 0.58, 0.55), sunHigh);
+  vec3 faceDarkBase = uFaceDark * mix(vec3(0.2, 0.16, 0.17), vec3(0.24, 0.2, 0.2), sunHigh) * (1.0 + lowSunAmt * 2.4);
+  vec3 faceLipTint = uFaceDark * mix(vec3(0.42, 0.48, 0.5), vec3(0.5, 0.58, 0.55), sunHigh) * (1.0 + lowSunAmt * 1.1);
   vec3 faceTone = mix(faceDarkBase, faceLipTint, faceLift * 0.85);
+  // Moon rim lifts the dark shoulder just enough to keep the wave readable.
+  faceTone += vec3(0.034, 0.058, 0.082) * faceLift * nightAmt * (0.45 + 0.55 * slopeFace);
   col = mix(col, faceTone, faceBlend * 0.95);
   float faceStreak = sin(vWorld.x * 1.65 + c0 * 4.0 + sin(vWorld.z * 0.35) * 1.4) * 0.5 + 0.5;
   col = mix(col, faceLipTint * 1.25, smoothstep(0.65, 1.0, faceStreak) * faceBlend * 0.08);
@@ -322,7 +331,8 @@ void main() {
     vec3 foamToneLit = mix(foamDeep, foamCool, smoothstep(0.16, 0.42, lit));
     foamToneLit = mix(foamToneLit, uFoam, smoothstep(0.42, 0.70, lit));
     foamToneLit = mix(foamToneLit, uFoam, clamp((frothGrain - 0.42) * 1.3, 0.0, 0.6) * lodHi);
-    foamAlpha = clamp(max(cover, fleck * 0.9) * surface, 0.0, 0.96);
+    float foamCap = mix(0.96, 0.87, lowSunAmt);
+    foamAlpha = clamp(max(cover, fleck * 0.9) * surface, 0.0, foamCap);
     foamTone = mix(foamToneLit, uFoam * mix(0.92, 1.0, lit), clamp(fleck - cover * 0.5, 0.0, 1.0));
     foamTone = mix(foamTone, foamToneLit, step(0.5, cover));
   }
@@ -351,7 +361,7 @@ void main() {
   float holeCut = smoothstep(0.57, 0.63, noise2(vec2(vWorld.x * 1.25 + 7.3, vWorld.z * 1.65 - uTime * 0.18)));
   float crestWhite = smoothstep(0.86, 0.90, fleckSum - 0.42 * holeCut + 0.42 * envCrest + 0.30 * envLip);
   float crestGateOn = smoothstep(0.06, 0.16, max(envCrest, envLip * 0.9));
-  float crestTotal = clamp(crestWhite * crestGateOn * (1.0 - foamAlpha * 0.9), 0.0, 0.95);
+  float crestTotal = clamp(crestWhite * crestGateOn * (1.0 - foamAlpha * 0.9), 0.0, mix(0.95, 0.86, lowSunAmt));
   // Subtle froth grain in the white: blue-grey only in the troughs between
   // froth cells that are actually resolvable.
   float crestGrain = clamp(0.5 + (cf3 - 0.5) * 1.0 + (cf4 - 0.5) * 0.9, 0.0, 1.0);
@@ -372,7 +382,7 @@ void main() {
   float ringNoise = noise2(vWorld.xz * 30.0 + vec2(uTime * 0.6, -uTime * 0.8)) * 0.65 +
     noise2(vWorld.xz * 58.0 - vec2(uTime * 0.9, uTime * 0.5)) * 0.35;
   float ringPatches = smoothstep(0.50, 0.58, ringNoise);
-  float waterlineFoam = ringBand * ringPatches * 0.72 * (1.0 - foamAlpha);
+  float waterlineFoam = ringBand * ringPatches * mix(0.72, 0.88, nightAmt) * (1.0 - foamAlpha);
   col = mix(col, uFoam, waterlineFoam);
 
   // Hand waterline contact foam and pull wake: irregular flat-colour froth patches
@@ -395,9 +405,17 @@ void main() {
     }
   }
 
+  // Warm low-sun sheen / broad moonlit sheen on open water (kept broad and
+  // restrained so the wave silhouette and whitewater structure stay readable).
+  vec3 sunDir = normalize(uSunDir);
+  float sheenN = max(dot(reflect(-viewDir, n), sunDir), 0.0);
+  float sunsetPath = pow(sheenN, 6.0) * lowSunAmt * 0.34;
+  col = mix(col, vec3(0.48, 0.27, 0.09), clamp(sunsetPath * (1.0 - faceBlend * 0.9) * (1.0 - foamAlpha) * (1.0 - waterlineFoam), 0.0, 0.26));
+  float moonSpec = pow(max(dot(reflect(-viewDir, n), sunDir), 0.0), 14.0) * nightAmt;
+  col += vec3(0.14, 0.23, 0.34) * moonSpec * 0.36 * (1.0 - faceBlend * 0.75) * (1.0 - foamAlpha);
+
   // Sun glitter: sparse irregular sparkles in warped noise fields instead
   // of a regular cell lattice of white dots (which read as tiling noise).
-  vec3 sunDir = normalize(uSunDir);
   float ndh = max(dot(n, normalize(sunDir + viewDir)), 0.0);
   float tightSpec = pow(ndh, 320.0) * 0.65;
   float sunReflSmooth = max(dot(reflect(-viewDir, n), sunDir), 0.0);
@@ -463,24 +481,46 @@ float starHash(vec3 p) {
 void main() {
   vec3 d = normalize(vDir);
   float h = clamp(d.y, 0.0, 1.0);
-  float gradient = pow(h, 0.58);
-  vec3 col = mix(uSkyHorizon, uSkyTop, gradient);
-
-  float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-  float glow = pow(sunDot, 28.0) * 0.16 + pow(sunDot, 220.0) * 0.32;
-  float disc = smoothstep(0.99935, 0.99965, sunDot);
+  vec3 col = mix(uSkyHorizon, uSkyTop, pow(h, 0.58));
+  vec3 sunDir = normalize(uSunDir);
+  float sunDot = max(dot(d, sunDir), 0.0);
   float sunVisible = smoothstep(-0.06, 0.08, uSunElevation);
-  col += uGlitter * glow * sunVisible;
-  col = mix(col, uGlitter, disc * sunVisible);
+  float lowSun = 1.0 - smoothstep(0.02, 0.42, uSunElevation);
 
-  if (uStarAlpha > 0.001 && d.y > 0.015) {
-    vec3 cell = floor(d * 420.0);
+  // Warm low sun: broad horizon glow, no hard disc (the sun itself is not drawn).
+  float glow = pow(sunDot, 6.0) * 0.10 * lowSun +
+    pow(sunDot, 22.0) * 0.14 + pow(sunDot, 180.0) * 0.22;
+  col += uGlitter * glow * sunVisible;
+  vec2 sunAz = normalize(vec2(sunDir.x, sunDir.z) + vec2(1e-5));
+  vec2 dAz = normalize(vec2(d.x, d.z) + vec2(1e-5));
+  float azimuthDot = max(dot(sunAz, dAz), 0.0);
+  float horizonBand = exp(-pow(d.y / 0.13, 2.0)) * pow(azimuthDot, 3.0);
+  col = mix(col, uSkyHorizon * 1.08, horizonBand * lowSun * 0.34 * sunVisible);
+
+  // Moonlight: soft blue halo plus small disc when stars are out.
+  float night = smoothstep(0.12, 0.65, uStarAlpha);
+  float moonDot = max(dot(d, sunDir), 0.0);
+  float moon = pow(moonDot, 18.0) * 0.16 + pow(moonDot, 120.0) * 0.26 +
+    smoothstep(0.99955, 0.99985, moonDot) * 0.72;
+  col += vec3(0.60, 0.76, 0.96) * moon * night;
+
+  // Stars: sparse soft points on a jitter-free spherical hash, denser near zenith.
+  if (night > 0.001 && d.y > 0.015) {
+    vec3 cell = floor(d * 300.0);
+    vec3 local = fract(d * 300.0) - 0.5;
     float r = starHash(cell);
-    vec3 local = fract(d * 420.0) - 0.5;
-    float point = smoothstep(0.16, 0.02, length(local));
-    float star = step(0.994, r) * point;
-    float twinkle = 0.78 + 0.22 * sin(uTime * 1.4 + r * 90.0);
-    col += uGlitter * star * uStarAlpha * twinkle * smoothstep(0.015, 0.18, d.y);
+    float point = smoothstep(0.32, 0.05, length(local));
+    float bright = step(0.9885, r) * point;
+    float twinkle = 0.72 + 0.28 * sin(uTime * 1.1 + r * 90.0);
+    vec3 tint = mix(vec3(0.72, 0.82, 1.0), uGlitter * 1.15, starHash(cell + vec3(7.0, 3.0, 5.0)));
+    col += tint * bright * night * twinkle * smoothstep(0.015, 0.20, d.y) * 1.25;
+
+    vec3 cell2 = floor(d * 190.0);
+    vec3 local2 = fract(d * 190.0) - 0.5;
+    float r2 = starHash(cell2 + vec3(17.0, 9.0, 4.0));
+    float bright2 = step(0.994, r2) * smoothstep(0.24, 0.04, length(local2));
+    col += vec3(0.86, 0.92, 1.0) * bright2 * night *
+      (0.8 + 0.2 * sin(uTime * 1.7 + r2 * 80.0)) * smoothstep(0.03, 0.22, d.y) * 1.1;
   }
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
@@ -538,7 +578,15 @@ function makeDeckTexture(): THREE.CanvasTexture {
 
 // Locomotion modes reserved for P02's state machine; arms consume actual
 // movement state (speed, acceleration, turn rate, effort), never raw input.
-export type SurferMovementMode = "LINEUP" | "POSITIONING" | "TURNING" | "PADDLE" | "TAKEOFF" | "RIDING";
+export type SurferMovementMode =
+  | "LINEUP"
+  | "POSITIONING"
+  | "TURNING"
+  | "PADDLE"
+  | "TAKEOFF"
+  | "RIDING"
+  | "PUSH_OVER"
+  | "TURTLE_ROLL";
 
 export interface SurferMovementState {
   mode: SurferMovementMode;
@@ -563,6 +611,7 @@ export interface SurferViewState {
   gazePitch: number;
   bodyYaw: number;
   popUp: number;
+  roll: number;
   mode: SurferMovementMode;
 }
 
@@ -642,6 +691,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     uSkyHorizon: { value: new THREE.Color(0x4c9da4) },
     uSunDir: { value: new THREE.Vector3(0.3, 0.6, -0.7).normalize() },
     uGlitterStrength: { value: params.glitterStrength },
+    uStarAlpha: { value: 0 },
     uBoardPos: { value: new THREE.Vector2(0, 0) },
     uBoardYaw: { value: 0 },
   };
@@ -725,6 +775,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     map: makeDeckTexture(),
     roughness: 0.42,
     metalness: 0,
+    emissive: new THREE.Color(0, 0, 0),
   });
   const boardMesh = new THREE.Mesh(boardGeometry, boardMaterial);
   // Small deck clearance above boardGroup origin (camera also parents to
@@ -870,13 +921,13 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     waterRefY: number;
   }
   const mov: MovementDynamics = {
-    mode: "PADDLE",
-    speed: 0.9,
+    mode: "LINEUP",
+    speed: 0,
     acceleration: 0,
     turnRate: 0,
-    effort: 0.5,
+    effort: 0.02,
     popUp: 0,
-    paddleBlend: 1,
+    paddleBlend: 0,
     strokePhase: 0.12,
     armOffset: 0.48,
     waterRefY: 0.02,
@@ -937,11 +988,13 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   let board: BoardState = initialBoardState();
   let lastT: number | null = null;
   let smoothedT = 0;
+  let qualityScale = 1;
 
   function resize(): void {
     const width = Math.max(1, canvas.clientWidth || window.innerWidth);
     const height = Math.max(1, canvas.clientHeight || window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, params.dprCap));
+    const dpr = Math.min(window.devicePixelRatio || 1, Math.max(0.75, params.dprCap)) * qualityScale;
+    renderer.setPixelRatio(Math.max(0.5, dpr));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     if (camera.userData.baseFov === undefined) camera.userData.baseFov = camera.fov;
@@ -961,7 +1014,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     getStrokePhase(): number {
       return mov.strokePhase;
     },
-    update(t: number, palette: Palette, field: WaveField, currentParams: Params, waveFade: number, skipRender = false, simDt = 0): void {
+    setQualityScale(scale: number): void {
+      qualityScale = THREE.MathUtils.clamp(scale, 0.5, 1);
+      resize();
+    },
+    update(t: number, palette: Palette, field: WaveField, currentParams: Params, waveFade: number, skipRender = false, simDt = -1): void {
       if (canvas.width !== Math.floor(canvas.clientWidth * renderer.getPixelRatio()) ||
           canvas.height !== Math.floor(canvas.clientHeight * renderer.getPixelRatio())) {
         resize();
@@ -974,14 +1031,15 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       smoothedT += (t - smoothedT) * (firstFrame ? 1 : Math.min(1, dt * 4));
 
       const sunElevation = palette.sunElevation;
-      const sunAzimuth = 0.52;
+      const sunLow = Math.max(0, 1 - Math.abs(sunElevation - 0.025) / 0.4);
+      const sunAzimuth = 0.52 - sunLow * 0.72;
       const horizontal = Math.cos(sunElevation);
       const sunDir = tmpA.set(
         Math.sin(sunAzimuth) * horizontal,
         Math.sin(sunElevation),
         -Math.cos(sunAzimuth) * horizontal,
       ).normalize();
-      if (sunDir.y < -0.1) sunDir.set(0.2, 0.45, -0.85).normalize();
+      if (sunDir.y < -0.1) sunDir.set(0.24, 0.20, -0.95).normalize();
 
       skyUniforms.uSkyTop.value.copy(colorFromRgb(palette.skyTop));
       skyUniforms.uSkyHorizon.value.copy(colorFromRgb(palette.skyHorizon));
@@ -1002,6 +1060,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       seaUniforms.uGlitter.value.copy(colorFromRgb(palette.glitter));
       seaUniforms.uSkyHorizon.value.copy(colorFromRgb(palette.skyHorizon));
       seaUniforms.uSunDir.value.copy(sunDir);
+      seaUniforms.uStarAlpha.value = palette.starAlpha;
 
       // Upload the same active wave list the CPU surface queries sample, so
       // the rendered surface and CPU queries stay identical.
@@ -1046,7 +1105,8 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         }
       }
       boardGroup.position.set(px, board.heave, pz);
-      boardGroup.rotation.set(board.pitch + popUp * 0.07, -yaw, board.roll + poseLean, "YXZ");
+      const turtleRoll = view ? view.roll : 0;
+      boardGroup.rotation.set(board.pitch + popUp * 0.07, -yaw, board.roll + poseLean + turtleRoll, "YXZ");
       contactShadow.position.set(px, heightAt(px, pz) + 0.008, pz);
       contactShadow.rotation.y = -yaw;
 
@@ -1071,7 +1131,17 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         proneY + (standY - proneY) * popUp + headBob + trimShift * 0.02 * popUp,
         (portrait ? 0.70 : 0.55) + popUp * (portrait ? 0.10 : 0.08) - trimShift * 0.08 * popUp,
       );
-      camera.position.copy(boardGroup.localToWorld(camLocal));
+      // Head position follows the board's heading and heave, but not its roll:
+      // the horizon stays level and calm even while a turtle-roll spins the
+      // board 360° underneath the rider (a fully inverted first-person horizon
+      // reads as a broken frame, not as a roll).
+      const camCos = Math.cos(yaw);
+      const camSin = Math.sin(yaw);
+      camera.position.set(
+        boardGroup.position.x + camLocal.x * camCos - camLocal.z * camSin,
+        boardGroup.position.y + camLocal.y,
+        boardGroup.position.z + camLocal.x * camSin + camLocal.z * camCos,
+      );
       // Gaze leads the body and board: the camera looks where the eyes look
       // (pose.gazeYaw / gazePitch), so a turning board visibly swings into
       // frame and looking down in RIDING shows the board and feet.
@@ -1090,11 +1160,15 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         camera.position.y + lookDir.y,
         camera.position.z + lookDir.z,
       );
-      // Lean/roll tilts the horizon into turns and cutbacks.
-      camera.rotateZ(-board.roll * 0.30 - poseLean * 0.42);
+      // Lean/roll tilts the horizon into turns and cutbacks. The turtle-roll
+      // contributes only a smooth, bounded sway (sin of the roll angle) so the
+      // view rocks with the roll without ever flipping upside down.
+      camera.rotateZ(-board.roll * 0.30 - poseLean * 0.42 - Math.sin(turtleRoll) * 0.22);
       camera.updateMatrixWorld(true);
 
-      const animDt = simDt > 0 ? simDt : dt;
+      // simDt < 0 means "caller did not supply one": fall back to frame dt.
+      // An explicit 0 freezes pose / stroke animation (review still captures).
+      const animDt = simDt >= 0 ? simDt : dt;
       stepMovement(animDt, t);
 
       // Hands disappear from view as the pop-up rises to standing height;
@@ -1143,24 +1217,24 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
             const tipDepth = waterAt(tip.x, tip.z) - tip.y;
             // Foam sits exactly where each finger shaft pierces the water surface.
             if (tipDepth > 0.004 && fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
-              const radius = 0.042 + (k % 2) * 0.005 + Math.min(0.014, tipDepth * 0.14);
+              const radius = 0.058 + (k % 2) * 0.006 + Math.min(0.018, tipDepth * 0.16);
               const alpha = THREE.MathUtils.clamp(0.94 + tipDepth * 2, 0.94, 1.0);
               slot.set(crossTmp.x, crossTmp.z, radius, alpha);
             } else if (fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
               // Just-exiting fingertip leaves a small residual froth ring on the meniscus.
-              slot.set(crossTmp.x, crossTmp.z, 0.034, 0.6);
+              slot.set(crossTmp.x, crossTmp.z, 0.046, 0.68);
             } else {
               slot.set(0, 0, 0.01, 0);
             }
           }
           // Palm boil at the waterline under the heel of the hand.
-          handSplashUniform[base + 4]!.set(rig.palmFoam.x, rig.palmFoam.z, 0.064, rig.palmFoam.strength * 0.46);
+          handSplashUniform[base + 4]!.set(rig.palmFoam.x, rig.palmFoam.z, 0.078, rig.palmFoam.strength * 0.76);
           for (let j = 0; j < 5; j++) {
             const tr = rig.trail[j]!;
             const slot = handSplashUniform[base + 5 + j]!;
             if (tr.age < 1.3 && tr.strength > 0.01) {
               const alpha = tr.strength * 0.5 * Math.exp(-tr.age * 2.6);
-              slot.set(tr.x, tr.z, 0.048 + tr.age * 0.045, alpha);
+              slot.set(tr.x, tr.z, 0.052 + tr.age * 0.046, alpha);
             } else {
               slot.set(0, 0, 0.01, 0);
             }
@@ -1171,12 +1245,24 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       }
 
       sky.position.copy(camera.position);
+      const nightAmt = THREE.MathUtils.smoothstep(palette.starAlpha, 0.25, 0.85);
+      const lowSunAmt = (1 - THREE.MathUtils.smoothstep(sunElevation, 0.05, 0.42)) * (1 - nightAmt);
       sunLight.position.copy(camera.position).addScaledVector(sunDir, 60);
-      sunLight.intensity = 0.35 + Math.max(0, Math.sin(sunElevation)) * 1.9;
+      sunLight.intensity = 0.42 + Math.max(0, Math.sin(sunElevation)) * 1.65 + lowSunAmt * 0.58 + nightAmt * 0.42;
       sunLight.color.copy(colorFromRgb(palette.glitter));
+      sunLight.color.lerp(WARM_LIGHT, lowSunAmt * 0.68);
+      sunLight.color.lerp(MOON_LIGHT, nightAmt * 0.95);
       hemiLight.color.copy(colorFromRgb(palette.skyHorizon));
+      hemiLight.color.lerp(WARM_LIGHT, lowSunAmt * 0.78);
+      hemiLight.color.lerp(MOON_AMBIENT, nightAmt * 0.9);
       hemiLight.groundColor.copy(colorFromRgb(palette.seaDeep));
-      hemiLight.intensity = palette.starAlpha > 0.3 ? 1.05 : 1.45;
+      hemiLight.groundColor.lerp(MOON_LIGHT, nightAmt * 0.25);
+      hemiLight.intensity = 1.38 + lowSunAmt * 0.18 + nightAmt * 0.34;
+      boardMaterial.emissive.setRGB(
+        0.012 * nightAmt + 0.020 * lowSunAmt,
+        0.020 * nightAmt + 0.013 * lowSunAmt,
+        0.034 * nightAmt + 0.006 * lowSunAmt,
+      );
 
       if (!skipRender) renderer.render(scene, camera);
     },

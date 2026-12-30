@@ -30,117 +30,10 @@ import { intRange, range, rngFromSeed, type Rng } from "./rng.ts";
 export { DEFAULT_PARAMS };
 export type { Params };
 
-export type Rgb = readonly [number, number, number];
-
-export interface Palette {
-  skyTop: Rgb;
-  skyHorizon: Rgb;
-  seaDeep: Rgb;
-  seaShallow: Rgb;
-  faceDark: Rgb;
-  foam: Rgb;
-  glitter: Rgb;
-  sunElevation: number;
-  starAlpha: number;
-}
-
-interface PaletteAnchor {
-  hour: number;
-  palette: Palette;
-}
-
-const NIGHT: Palette = {
-  skyTop: [0.012, 0.035, 0.065],
-  skyHorizon: [0.035, 0.11, 0.15],
-  seaDeep: [0.014, 0.065, 0.09],
-  seaShallow: [0.025, 0.14, 0.17],
-  faceDark: [0.01, 0.045, 0.065],
-  foam: [0.2, 0.29, 0.32],
-  glitter: [0.48, 0.62, 0.68],
-  sunElevation: -0.45,
-  starAlpha: 0.95,
-};
-
-const DAWN: Palette = {
-  skyTop: [0.09, 0.2, 0.29],
-  skyHorizon: [0.72, 0.49, 0.34],
-  seaDeep: [0.016, 0.11, 0.19],
-  seaShallow: [0.032, 0.205, 0.285],
-  faceDark: [0.012, 0.07, 0.12],
-  foam: [0.78, 0.78, 0.73],
-  glitter: [1, 0.68, 0.36],
-  sunElevation: 0.03,
-  starAlpha: 0,
-};
-
-const MORNING: Palette = {
-  skyTop: [0.12, 0.42, 0.62],
-  skyHorizon: [0.58, 0.79, 0.83],
-  seaDeep: [0.012, 0.125, 0.22],
-  seaShallow: [0.028, 0.275, 0.38],
-  faceDark: [0.01, 0.09, 0.155],
-  foam: [0.91, 0.93, 0.89],
-  glitter: [1, 0.94, 0.78],
-  sunElevation: 0.42,
-  starAlpha: 0,
-};
-
-const NOON: Palette = {
-  skyTop: [0.1, 0.43, 0.67],
-  skyHorizon: [0.62, 0.83, 0.87],
-  seaDeep: [0.01, 0.135, 0.255],
-  seaShallow: [0.024, 0.32, 0.45],
-  faceDark: [0.008, 0.095, 0.18],
-  foam: [0.93, 0.95, 0.91],
-  glitter: [1, 0.98, 0.88],
-  sunElevation: 0.95,
-  starAlpha: 0,
-};
-
-const DUSK: Palette = {
-  skyTop: [0.11, 0.17, 0.28],
-  skyHorizon: [0.96, 0.53, 0.22],
-  seaDeep: [0.01, 0.068, 0.12],
-  seaShallow: [0.022, 0.14, 0.19],
-  faceDark: [0.009, 0.05, 0.088],
-  foam: [0.86, 0.75, 0.64],
-  glitter: [1, 0.61, 0.24],
-  sunElevation: 0.025,
-  starAlpha: 0.04,
-};
-
-const ANCHORS: readonly PaletteAnchor[] = [
-  { hour: 0, palette: NIGHT },
-  { hour: 4.8, palette: NIGHT },
-  { hour: 6.4, palette: DAWN },
-  { hour: 8, palette: MORNING },
-  { hour: 12, palette: NOON },
-  { hour: 16.2, palette: NOON },
-  { hour: 18.2, palette: DUSK },
-  { hour: 19.7, palette: NIGHT },
-  { hour: 24, palette: NIGHT },
-];
-
-function mix(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
-  return [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
-}
-
-function mixPalette(a: Palette, b: Palette, t: number): Palette {
-  return {
-    skyTop: mixRgb(a.skyTop, b.skyTop, t),
-    skyHorizon: mixRgb(a.skyHorizon, b.skyHorizon, t),
-    seaDeep: mixRgb(a.seaDeep, b.seaDeep, t),
-    seaShallow: mixRgb(a.seaShallow, b.seaShallow, t),
-    faceDark: mixRgb(a.faceDark, b.faceDark, t),
-    foam: mixRgb(a.foam, b.foam, t),
-    glitter: mixRgb(a.glitter, b.glitter, t),
-    sunElevation: mix(a.sunElevation, b.sunElevation, t),
-    starAlpha: mix(a.starAlpha, b.starAlpha, t),
-  };
+export { paletteAtHour, paletteAt } from "./time-color.ts";
+export type { Palette, Rgb, PaletteTuning } from "./time-color.ts";
+function clamp(x: number, lo: number, hi: number): number {
+  return x < lo ? lo : x > hi ? hi : x;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -148,36 +41,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function clamp(x: number, lo: number, hi: number): number {
-  return x < lo ? lo : x > hi ? hi : x;
-}
-
-export function paletteAtHour(hour: number): Palette {
-  const h = ((hour % 24) + 24) % 24;
-  for (let i = 0; i < ANCHORS.length - 1; i++) {
-    const a = ANCHORS[i]!;
-    const b = ANCHORS[i + 1]!;
-    if (h >= a.hour && h <= b.hour) {
-      const span = b.hour - a.hour;
-      const raw = span > 0 ? (h - a.hour) / span : 0;
-      const t = raw * raw * (3 - 2 * raw);
-      return mixPalette(a.palette, b.palette, t);
-    }
-  }
-  return NIGHT;
-}
-
-export function paletteAt(date: Date, hourOverride?: number): Palette {
-  const hour =
-    hourOverride === undefined
-      ? date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600
-      : hourOverride;
-  return paletteAtHour(hour);
-}
-
-// ---------------------------------------------------------------------------
-// Shared geometry / lifecycle / foam constants (CPU and GLSL read these)
-// ---------------------------------------------------------------------------
 
 export const WAVE_SHAPE = {
   backRatio: 0.26,

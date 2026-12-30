@@ -39,6 +39,12 @@ export interface Params {
   catchGenerosity: number; // multiplier on catch windows
   gazeYawRange: number; // radians
   gazePitchRange: number; // radians
+  pushOverHeight: number; // metres; larger oncoming waves trigger turtle-roll
+  // Sound
+  soundVolume: number; // procedural ocean sound level 0..1
+  // Atmosphere readability (live-tunable; defaults neutral 1)
+  nightLift: number; // night sea/face/foam brightness multiplier
+  sunsetWarmth: number; // dusk warmth multiplier
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -73,6 +79,10 @@ export const DEFAULT_PARAMS: Params = {
   catchGenerosity: 1,
   gazeYawRange: 0.9,
   gazePitchRange: 0.55,
+  pushOverHeight: 1.05,
+  soundVolume: 0.35,
+  nightLift: 1,
+  sunsetWarmth: 1,
 };
 
 export function cloneParams(p: Params = DEFAULT_PARAMS): Params {

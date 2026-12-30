@@ -211,17 +211,17 @@ function catmull(p0: number, p1: number, p2: number, p3: number, t: number): num
 // wristFlex is palmar wrist flexion relative to the forearm axis (keeps hand flat as a paddle).
 // u = 0 catch (fingertips pierce), 0.04..0.30 underwater pull, ~0.375 release, 0.45..0.85 aerial recovery.
 const ARM_KEYS: readonly (readonly number[])[] = [
-  [0.48, -0.33, 0.108, 48.0, -14.0, 0.7, 0.18, -0.02, 0.03, 0.05], // 0 catch: fingers dive into water ahead
-  [0.49, -0.3, 0.098, 52.0, -20.0, 0.64, 0.17, 0.0, 0.04, 0.06], // 1 early pull: open fingers knifing in
-  [0.5, -0.26, 0.098, 56.0, -20.0, 0.62, 0.14, 0.02, 0.04, 0.06], // 2 mid pull: hand driving underwater
-  [0.49, -0.21, 0.11, 60.0, -8.0, 0.6, 0.1, 0.01, 0.06, 0.09], // 3 release: palm lifts, tips exit last
-  [0.5, -0.22, 0.24, 64.0, 20.0, 0.04, -0.1, -0.14, 0.16, 0.25], // 4 recovery lift: high elbow, relaxed hand
-  [0.47, -0.28, 0.26, 58.0, 18.0, 0.0, -0.1, -0.12, 0.15, 0.23], // 5 aerial swing forward, open relaxed hand
-  [0.45, -0.3, 0.2, 52.0, 8.0, 0.08, -0.06, -0.06, 0.1, 0.17], // 6 reach forward relaxed above surface
-  [0.46, -0.3, 0.13, 50.0, -6.0, 0.32, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
+  [0.44, -0.30, 0.095, 48.0, -14.0, 0.94, 0.16, -0.02, 0.04, 0.07], // 0 catch: fingers knife down ahead of the rail
+  [0.455, -0.275, 0.084, 52.0, -20.0, 0.92, 0.14, 0.0, 0.05, 0.08], // 1 early pull: open hand buried to the knuckles
+  [0.47, -0.20, 0.088, 56.0, -20.0, 0.88, 0.12, 0.02, 0.05, 0.08], // 2 mid pull: hand drives back underwater
+  [0.47, -0.155, 0.105, 60.0, -8.0, 0.70, 0.08, 0.01, 0.07, 0.11], // 3 release: palm lifts, fingertips exit last
+  [0.45, -0.17, 0.30, 64.0, 20.0, 0.10, -0.10, -0.16, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
+  [0.43, -0.21, 0.33, 58.0, 18.0, 0.08, -0.14, -0.20, 0.04, 0.08], // 5 aerial swing forward, open relaxed hand
+  [0.42, -0.27, 0.27, 52.0, 8.0, 0.14, -0.07, -0.08, 0.05, 0.09], // 6 reach forward relaxed above surface
+  [0.43, -0.29, 0.17, 50.0, -6.0, 0.42, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
 ];
 
-const REST_VALUES = [0.46, -0.29, 0.12, 50.0, -10.0, 0.36, 0.08, 0.0, 0.1, 0.16];
+const REST_VALUES = [0.45, -0.28, 0.105, 50.0, -10.0, 0.16, 0.08, 0.0, 0.03, 0.05];
 
 export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
   const n = ARM_KEYS.length;
@@ -314,7 +314,7 @@ function computeCanonicalBoneMatrices(paramsArr: readonly number[], turnRate: nu
 
   // Shoulder sits just below the bottom frame edge, slightly inboard of the board rail.
   const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
-  vS.set(0.21 * widthScale + turnSpread * 0.3, 0.085, 0.18);
+  vS.set(0.21 * widthScale + turnSpread * 0.3, 0.10, 0.12);
 
   vW.set(
     wx * widthScale + turnSpread * 0.5 - popUp * 0.05,

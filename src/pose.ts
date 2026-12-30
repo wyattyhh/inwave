@@ -9,6 +9,10 @@ import type { CatchPhase } from "./catch-window.ts";
 export interface PoseState {
   /** Leading look direction (rad, world yaw). Fastest of the lag chain. */
   gazeYaw: number;
+  /** Vertical look angle (rad, + looks down toward the deck). */
+  gazePitch: number;
+  /** Smoothed trim / weight shift target from riding (-1 low .. +1 high). */
+  trim: number;
   /** Delayed body/shoulder direction (rad, world yaw). */
   bodyYaw: number;
   /** Board heading actually reached by locomotion (follows by inertia). */
@@ -27,6 +31,8 @@ export interface PoseState {
   turnRate: number;
   /** 0..1 automatic pop-up blended from current pose. */
   popUp: number;
+  /** Long-axis roll (rad); 0 normally, sweeps 0..2PI during a turtle-roll. */
+  roll: number;
   /** 0..1 head lift during pop-up. */
   lift: number;
 }
@@ -42,9 +48,14 @@ export interface PoseStepInput {
   acceleration: number;
   effort: number;
   maxTurnRate: number;
+  /** Optional standing look-down target and trim target (P03). */
+  gazePitchTarget?: number;
+  trimTarget?: number;
 }
 
 export const GAZE_TAU = 0.1;
+export const GAZE_PITCH_TAU = 0.16;
+export const BASE_GAZE_PITCH = 0.135;
 export const BODY_TAU = 0.34;
 export const LEAN_TAU = 0.4;
 export const POPUP_RISE_TAU = 0.55;
@@ -53,6 +64,8 @@ export const POPUP_FALL_TAU = 0.9;
 export function createPose(): PoseState {
   return {
     gazeYaw: 0,
+    gazePitch: BASE_GAZE_PITCH,
+    trim: 0,
     bodyYaw: 0,
     boardYaw: 0,
     lean: 0,
@@ -62,6 +75,7 @@ export function createPose(): PoseState {
     strokePhase: 0.12,
     turnRate: 0,
     popUp: 0,
+    roll: 0,
     lift: 0,
   };
 }
@@ -78,14 +92,18 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
 
   // Gaze leads the desired direction; body follows gaze with delay.
   const gazeYaw = prev.gazeYaw + (input.desiredYaw - prev.gazeYaw) * kGaze;
+  const gazePitchTarget = input.gazePitchTarget ?? BASE_GAZE_PITCH;
+  const gazePitch = prev.gazePitch + (gazePitchTarget - prev.gazePitch) * (1 - Math.exp(-dt / GAZE_PITCH_TAU));
   const bodyYaw = prev.bodyYaw + (gazeYaw - prev.bodyYaw) * kBody;
   // Board heading is the locomotion output (already rate-limited by inertia).
 
   const leanTarget = clamp(input.yawRate / Math.max(0.1, input.maxTurnRate), -1, 1) * 0.7;
   const lean = prev.lean + (leanTarget - prev.lean) * (1 - Math.exp(-dt / LEAN_TAU));
 
-  const weightTarget = clamp(input.acceleration * 0.32, -1, 1);
-  const weightShift = prev.weightShift + (weightTarget - prev.weightShift) * (1 - Math.exp(-dt / 0.45));
+  const trimTarget = clamp(input.trimTarget ?? 0, -1, 1);
+  const trim = prev.trim + (trimTarget - prev.trim) * (1 - Math.exp(-dt / 0.3));
+  const weightTarget = input.trimTarget !== undefined ? trim : clamp(input.acceleration * 0.32, -1, 1);
+  const weightShift = prev.weightShift + (weightTarget - prev.weightShift) * (1 - Math.exp(-dt / (input.trimTarget !== undefined ? 0.3 : 0.45)));
 
   const effortTarget = clamp(input.effort, 0, 1.5);
   const effort = prev.effort + (effortTarget - prev.effort) * (1 - Math.exp(-dt / 0.35));
@@ -105,6 +123,8 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
 
   return {
     gazeYaw,
+    gazePitch,
+    trim,
     bodyYaw,
     boardYaw: input.boardYaw,
     lean,
@@ -114,6 +134,7 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     strokePhase,
     turnRate,
     popUp,
+    roll: prev.roll,
     lift: popUp,
   };
 }

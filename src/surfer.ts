@@ -38,7 +38,7 @@ import {
   type RideState,
 } from "./riding.ts";
 import type { Params } from "./params.ts";
-import { sampleWave, waveSpeed, type Wave } from "./wave.ts";
+import { sampleWave, waveCrestZ, waveSpeed, type Wave } from "./wave.ts";
 
 export interface WaveFieldLike {
   activeWavesAt(t: number): readonly Wave[];
@@ -71,6 +71,24 @@ export interface SurferState {
   lineupZ: number;
   riding: RideState | null;
   paddleBack: PaddleBackState | null;
+  /** Oncoming-wave handling (M4): push over small, turtle-roll big. */
+  encounter: WaveEncounter | null;
+  /** Last wave already handled so it cannot trigger twice. */
+  lastHandledWaveId: string | null;
+}
+
+export type WaveEncounterKind = "push-over" | "turtle-roll";
+
+export interface WaveEncounter {
+  waveId: string;
+  kind: WaveEncounterKind;
+  elapsed: number;
+  duration: number;
+  startX: number;
+  startZ: number;
+  endX: number;
+  endZ: number;
+  foamAtHit: number;
 }
 
 export interface SurferStepResult {
@@ -97,6 +115,8 @@ export function createSurfer(): SurferState {
     lineupZ: 0,
     riding: null,
     paddleBack: null,
+    encounter: null,
+    lastHandledWaveId: null,
   };
 }
 
@@ -171,10 +191,11 @@ function stepPaddleBack(
   if (stroking) {
     const base = clamp(dist / Math.max(0.45, remainingStrokes), 0.25, 5.5);
     targetSpeed = base * (0.55 + 0.75 * pull);
-  } else if (dist > 0.12) {
-    targetSpeed = clamp(dist / 1.4, 0.2, 3.2);
+  } else if (dist > 0.32) {
+    // Ease off into the anchor instead of shooting past it.
+    targetSpeed = clamp(dist * 1.1, 0.2, 3.2);
   }
-  if (dist <= 0.25) targetSpeed = 0;
+  if (dist <= 0.32) targetSpeed = 0;
 
   const desiredYaw = dist > 0.06 ? yawToward(dx, dz) : prev.locomotion.yaw;
   const headingDot = Math.cos(wrapAngle(desiredYaw - prev.locomotion.yaw));
@@ -185,7 +206,7 @@ function stepPaddleBack(
     maxYawRate: params.turnRate * 1.6,
     effort: stroking ? 0.35 + 0.7 * pull : 0.04,
     speedTauUp: 0.55,
-    speedTauDown: 1.2,
+    speedTauDown: 0.55,
     yawTau: 0.35,
   };
   let locomotion = stepLocomotion(prev.locomotion, {
@@ -206,15 +227,17 @@ function stepPaddleBack(
     anchorZ: pb.anchorZ,
     coasting,
   };
-  if (!stroking && dist <= 0.22 && locomotion.speed <= 0.65) {
+  if (!stroking && dist <= 0.32 && locomotion.speed <= 0.75) {
     // Settled back at the lineup anchor: hold position exactly (idle anchor).
     locomotion = {
       ...locomotion,
       x: pb.anchorX,
       z: pb.anchorZ,
+      yaw: 0,
       speed: 0,
       acceleration: 0,
       yawRate: 0,
+      effort: 0,
       turnCompleted: false,
     };
     mode = "LINEUP";
@@ -251,6 +274,8 @@ function stepPaddleBack(
       lineupZ: pb.anchorZ,
       riding: null,
       paddleBack: nextPaddleBack,
+      encounter: null,
+      lastHandledWaveId: prev.lastHandledWaveId,
     },
     takeoff: false,
   };
@@ -375,6 +400,8 @@ function stepRidingSurfer(
       lineupZ: prev.lineupZ,
       riding: ride,
       paddleBack: null,
+      encounter: null,
+      lastHandledWaveId: prev.lastHandledWaveId,
     },
     takeoff: false,
   };
@@ -382,6 +409,226 @@ function stepRidingSurfer(
 
 function clamp(x: number, lo: number, hi: number): number {
   return x < lo ? lo : x > hi ? hi : x;
+}
+
+const ENCOUNTER = {
+  pushOverDuration: 1.15,
+  turtleDuration: 2.4,
+  triggerAhead: 5.5,
+  triggerPast: 0.9,
+} as const;
+
+interface OncomingHit {
+  wave: Wave;
+  sample: ReturnType<typeof sampleWave>;
+  kind: WaveEncounterKind;
+}
+
+/** Find an unhandled oncoming wave crest about to reach a paddling-out surfer. */
+function findOncomingWave(
+  field: WaveFieldLike,
+  prev: SurferState,
+  t: number,
+  params: Params,
+): OncomingHit | null {
+  const waves = field.activeWavesAt(t);
+  const x = prev.locomotion.x;
+  const z = prev.locomotion.z;
+  let best: OncomingHit | null = null;
+  let bestDist = Infinity;
+  for (const wave of waves) {
+    if (wave.id === prev.lastHandledWaveId) continue;
+    if (t > wave.endTime) continue;
+    const gap = waveCrestZ(wave, t) - z;
+    if (gap < -ENCOUNTER.triggerAhead || gap > ENCOUNTER.triggerPast) continue;
+    const sample = sampleWave(wave, x, z, t);
+    if (sample.height < 0.1 && Math.abs(gap) > 0.6) continue;
+    const dist = Math.abs(gap + 1.4);
+    if (dist >= bestDist) continue;
+    bestDist = dist;
+    best = {
+      wave,
+      sample,
+      kind: wave.height > params.pushOverHeight ? "turtle-roll" : "push-over",
+    };
+  }
+  return best;
+}
+
+function stepEncounter(
+  prev: SurferState,
+  input: DragFrame,
+  step: number,
+  t: number,
+  params: Params,
+  intent: IntentState,
+  turnDisconnected: boolean,
+  enc: WaveEncounter,
+): SurferStepResult {
+  const elapsed = enc.elapsed + step;
+  const duration = Math.max(0.1, enc.duration);
+  const k = clamp(elapsed / duration, 0, 1);
+  const ease = k * k * (3 - 2 * k);
+  const x = enc.startX + (enc.endX - enc.startX) * ease;
+  const z = enc.startZ + (enc.endZ - enc.startZ) * ease;
+  const yaw = prev.locomotion.yaw;
+  const turtle = enc.kind === "turtle-roll";
+  const locomotion: LocomotionState = {
+    ...prev.locomotion,
+    x,
+    z,
+    yaw,
+    yawRate: 0,
+    speed: 0,
+    acceleration: 0,
+    effort: turtle ? 0.12 : 0.34,
+    turnCompleted: false,
+  };
+  const poseRaw = stepPose(prev.pose, {
+    dt: step,
+    mode: prev.mode,
+    catchPhase: "none",
+    boardYaw: yaw,
+    desiredYaw: yaw,
+    yawRate: 0,
+    speed: 0,
+    acceleration: 0,
+    effort: turtle ? 0.12 : 0.34,
+    maxTurnRate: params.turnRate,
+    gazePitchTarget: BASE_GAZE_PITCH,
+    trimTarget: 0,
+  });
+  // Turtle-roll sweeps one clean 360-degree roll under the wave; push-over
+  // stays upright and just bobs over the crest.
+  const roll = turtle ? ease * Math.PI * 2 : 0;
+  const pose = { ...poseRaw, roll, popUp: 0 };
+
+  if (k < 1) {
+    return {
+      state: {
+        mode: prev.mode,
+        intent,
+        locomotion,
+        pose,
+        catch: createCatchState(),
+        turnDisconnected,
+        activeWaveId: null,
+        rideWave: null,
+        elapsed: prev.elapsed + step,
+        lineupX: prev.lineupX,
+        lineupZ: prev.lineupZ,
+        riding: null,
+        paddleBack: null,
+        encounter: { ...enc, elapsed },
+        lastHandledWaveId: enc.waveId,
+      },
+      takeoff: false,
+    };
+  }
+
+  // Encounter finished: prone again. If the wave shoved us off the anchor,
+  // automatic two-stroke repositioning paddles back out to the lineup.
+  const displaced = Math.hypot(x - prev.lineupX, z - prev.lineupZ);
+  const nextPose = { ...pose, roll: 0, popUp: 0 };
+  if (displaced > 0.12) {
+    const pb: PaddleBackState = {
+      active: true,
+      strokesDone: 0,
+      strokePhase: 0,
+      anchorX: prev.lineupX,
+      anchorZ: prev.lineupZ,
+      coasting: false,
+    };
+    const recovered: SurferState = {
+      mode: "PADDLE",
+      intent,
+      locomotion: { ...locomotion, speed: 0.1, effort: 0.1 },
+      pose: nextPose,
+      catch: createCatchState(),
+      turnDisconnected,
+      activeWaveId: null,
+      rideWave: null,
+      elapsed: prev.elapsed + step,
+      lineupX: prev.lineupX,
+      lineupZ: prev.lineupZ,
+      riding: null,
+      paddleBack: pb,
+      encounter: null,
+      lastHandledWaveId: enc.waveId,
+    };
+    return { state: recovered, takeoff: false };
+  }
+  return {
+    state: {
+      mode: "LINEUP",
+      intent,
+      locomotion: {
+        ...locomotion,
+        x: prev.lineupX,
+        z: prev.lineupZ,
+        yaw,
+        speed: 0,
+        acceleration: 0,
+        yawRate: 0,
+        effort: 0,
+      },
+      pose: nextPose,
+      catch: createCatchState(),
+      turnDisconnected,
+      activeWaveId: null,
+      rideWave: null,
+      elapsed: prev.elapsed + step,
+      lineupX: prev.lineupX,
+      lineupZ: prev.lineupZ,
+      riding: null,
+      paddleBack: null,
+      encounter: null,
+      lastHandledWaveId: enc.waveId,
+    },
+    takeoff: false,
+  };
+}
+
+function beginEncounter(
+  prev: SurferState,
+  input: DragFrame,
+  step: number,
+  t: number,
+  params: Params,
+  intent: IntentState,
+  turnDisconnected: boolean,
+  hit: OncomingHit,
+): SurferStepResult {
+  const turtle = hit.kind === "turtle-roll";
+  const x = prev.locomotion.x;
+  const z = prev.locomotion.z;
+  const foamBoost = 1 + 0.35 * clamp(hit.sample.foam, 0, 1);
+  const push = (turtle
+    ? clamp(hit.wave.height * 1.35, 0.9, 2.8)
+    : clamp(hit.wave.height * 0.55, 0.15, 0.95)) * foamBoost;
+  const encounter: WaveEncounter = {
+    waveId: hit.wave.id,
+    kind: hit.kind,
+    elapsed: 0,
+    duration: turtle ? ENCOUNTER.turtleDuration : ENCOUNTER.pushOverDuration,
+    startX: x,
+    startZ: z,
+    endX: x,
+    endZ: z + push, // wave travel is +z (shoreward): pushes the paddler back
+    foamAtHit: clamp(hit.sample.foam, 0, 1),
+  };
+  const base: SurferState = {
+    ...prev,
+    mode: turtle ? "TURTLE_ROLL" : "PUSH_OVER",
+    catch: createCatchState(),
+    activeWaveId: null,
+    rideWave: null,
+    riding: null,
+    paddleBack: null,
+    encounter,
+    lastHandledWaveId: hit.wave.id,
+  };
+  return stepEncounter(base, input, step, t, params, intent, turnDisconnected, encounter);
 }
 
 export function stepSurfer(
@@ -401,23 +648,48 @@ export function stepSurfer(
   // the pointer leaves the down sector (release or fresh up/diagonal drag).
   let turnDisconnected = input.action === "turn" ? prev.turnDisconnected : false;
 
+  // Automatic oncoming-wave handling owns the board until it finishes.
+  if (
+    (prev.mode === "PUSH_OVER" || prev.mode === "TURTLE_ROLL") &&
+    prev.encounter
+  ) {
+    return stepEncounter(prev, input, step, t, params, intent, turnDisconnected, prev.encounter);
+  }
+
   if (prev.mode === "RIDING") {
     return stepRidingSurfer(prev, input, step, t, field, params, intent, turnDisconnected);
   }
 
+  // Oncoming waves are handled mid-length style while paddling back out
+  // (board pointing seaward, or the automatic return in progress). Waiting
+  // idle in LINEUP never triggers this, so idling stays drift-free.
+  const paddlingOut = Boolean(prev.paddleBack?.active) ||
+    ((prev.mode === "PADDLE" || prev.mode === "POSITIONING") &&
+      input.active &&
+      Math.cos(prev.locomotion.yaw) > 0.25);
+  if (paddlingOut && field) {
+    const hit = findOncomingWave(field, prev, t, params);
+    if (hit) {
+      return beginEncounter(prev, input, step, t, params, intent, turnDisconnected, hit);
+    }
+  }
+
   // Automatic paddle-back runs on idle input; any fresh drag lets the player
-  // take over again immediately.
+  // take over again immediately (no lock-out, seamless loop).
   if (prev.mode === "PADDLE" && prev.paddleBack?.active) {
-    return stepPaddleBack(
-      prev,
-      input,
-      step,
-      t,
-      params,
-      intent,
-      turnDisconnected,
-      prev.paddleBack,
-    );
+    if (!input.active) {
+      return stepPaddleBack(
+        prev,
+        input,
+        step,
+        t,
+        params,
+        intent,
+        turnDisconnected,
+        prev.paddleBack,
+      );
+    }
+    prev = { ...prev, paddleBack: null };
   }
 
   // Ride release after the caught wave dissipates: no failure, just float.
@@ -517,7 +789,11 @@ export function stepSurfer(
   // Pose layer: gaze leads, body delays, board follows by inertia.
   let desiredYaw = locomotion.yaw;
   if (mode === "TURNING") {
-    desiredYaw = shoreTargetYaw(locomotion.yaw);
+    // Gaze leads the board by a readable, bounded angle so the board visibly
+    // sweeps its heading through frame instead of the camera snapping away.
+    const target = shoreTargetYaw(locomotion.yaw);
+    const diff = wrapAngle(target - locomotion.yaw);
+    desiredYaw = wrapAngle(locomotion.yaw + Math.sign(diff) * Math.min(Math.abs(diff), 0.62));
   } else if (mode === "POSITIONING") {
     desiredYaw = locomotion.yaw + intent.lateral * 0.55;
   }
@@ -567,6 +843,8 @@ export function stepSurfer(
       lineupZ,
       riding: mode === "RIDING" ? nextRiding : null,
       paddleBack: null,
+      encounter: null,
+      lastHandledWaveId: prev.lastHandledWaveId,
     },
     takeoff: takeoffNow,
   };

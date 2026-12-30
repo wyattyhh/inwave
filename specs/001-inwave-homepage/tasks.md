@@ -135,6 +135,7 @@ wave readable after P01 visual follow-up) deploys to inwave.cc root.
 - Depends: M3 gate
 - Deliverable: paddle-back to the lineup, oncoming-wave handling by height threshold (push over small, turtle-roll big, mid-length style), whitewater interaction, auto repositioning, seamless loop back to waiting.
 - Verify: full-loop soak — 15 minutes unattended idling plus repeated catch/ride/paddle-back cycles with no stuck states; state-machine tests cover the new transitions.
+- Status 2026-12-31: landed locally (patch `/workspace/inwave-m45.patch`), tests green; M4 gate not yet played by Wyatt.
 
 **M4 gate**: Wyatt plays the full loop and nods.
 
@@ -146,21 +147,25 @@ wave readable after P01 visual follow-up) deploys to inwave.cc root.
 - Role: audio model proposes, Lucy lands
 - Deliverable: `src/audio.ts` — filtered-noise ocean with slow swell LFO, intensity following set proximity, corner toggle, default off, created only after the toggle click.
 - Verify: toggle on/off on desktop + iPhone; no audio before first click; no clicks/pops on toggle.
+- Status 2026-12-31: landed locally (patch `/workspace/inwave-m45.patch`); default off + lazy chunk verified in browser, iPhone check pending Wyatt.
 
 ### 5.2 Tune panel complete, defaults frozen
 - Role: Lucy with Wyatt tuning
 - Deliverable: every parameter from spec 001 exposed in `?tune`, FPS meter, copy-parameters-to-clipboard for committing tuned defaults; final tuning session; defaults frozen in `params.ts`.
 - Verify: panel absent without `?tune`; normal bundle still ≤ 300KB gzip; frozen defaults reproduce Wyatt's tuned feel on a fresh load.
+- Status 2026-12-31: panel complete locally (all 35 params, 5 groups, Reset/Copy, fps/ms), defaults NOT yet frozen — Wyatt tuning session pending.
 
 ### 5.3 Corner identity and first-visit hint
 - Role: visual model proposes, Lucy lands
 - Deliverable: bottom-left small semi-transparent `inwave · GitHub · Wyatt` (proposed default), GitHub link, one-line first-visit hint fading after the first paddle.
 - Verify: links tappable without triggering drag; hint shows once, never returns; composition holds on phone portrait/landscape.
+- Status 2026-12-31: landed locally; hint lifecycle verified in browser, portrait composition verified at 390x844, landscape phone pending Wyatt.
 
 ### 5.4 Final QA and production polish
 - Role: Lucy; Wyatt approves the switch explicitly
 - Deliverable: device pass (Wyatt's iPhone + desktop), performance pass (bundle, first frame, FPS), reduced-motion respect check, final production polish on inwave.cc (live since the M1 gate), rollback note (each milestone is a git tag; rollback is redeploying the previous tag).
 - Verify: inwave.cc opens into the sea within budget on 4G; Wyatt plays production and nods.
+- Status 2026-12-31: local QA done (typecheck, 56/56 tests, build 192.6KB gzip, software-GL frame-time + adaptive-DPR check, mobile portrait/touch smoke); real-device performance and production deploy pending Wyatt.
 
 **M5 gate**: inwave.cc is the game. Done means Wyatt leaves it open as a screensaver.
 

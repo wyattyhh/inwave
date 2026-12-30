@@ -19,15 +19,16 @@ Each milestone is done only when Wyatt has played it and nodded.
 - [ ] Ride ends back into prone, no wipeout punishment
 
 ## Milestone 4 — Paddle back out
-- [ ] Paddle back to the lineup
-- [ ] Push over small waves, turtle-roll big ones (mid-length board)
-- [ ] Auto paddle-back to position after being pushed; no drift when idle
+- [x] Paddle back to the lineup
+- [x] Push over small waves, turtle-roll big ones (mid-length board)
+- [x] Auto paddle-back to position after being pushed; no drift when idle
+- [ ] Wyatt gate: plays the full loop and nods
 
 ## Milestone 5 — Finish
-- [ ] Procedural ocean sound, click toggle, default off
-- [ ] `?tune` parameter panel; defaults frozen from Wyatt's tuning
-- [ ] Corner identity: inwave, GitHub link, Wyatt
-- [ ] Final production polish on inwave.cc (live on the root homepage since the M1 gate; each passed milestone deploys there)
+- [x] Procedural ocean sound, click toggle, default off
+- [ ] `?tune` parameter panel complete; defaults frozen from Wyatt's tuning (panel done, freeze pending)
+- [x] Corner identity: inwave, GitHub link, Wyatt
+- [ ] Final production polish on inwave.cc (device pass, performance pass on real GPU, deploy switch pending)
 
 ## Later / parking lot
 - Left-hand wave / direction switch (parameter hook left in place)

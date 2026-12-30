@@ -1,6 +1,10 @@
 // Real-time atmosphere: sky/sea palette from the browser's local clock.
-// Always sunny, no sun disc, no clouds. Night is moonlight with a
-// brightness floor so waves stay readable. Pure function, unit-tested.
+// Always sunny, no clouds, no sun disc. Noon is bright teal, dusk warms the
+// low sun on the same teal axis, night is moonlit blue with a brightness
+// floor so the wave face, board and whitewater stay readable. Pure function.
+//
+// Palette RGB values are linear scene colours (Three.js working space), not
+// display hex. The readability floors and ceilings are asserted in tests.
 
 export type Rgb = readonly [number, number, number];
 
@@ -16,89 +20,181 @@ export interface Palette {
   starAlpha: number; // 0 day .. 1 deep night
 }
 
-function hex(h: string): Rgb {
-  const n = parseInt(h.slice(1), 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+/** Live tune modifiers from Params (defaults are neutral 1). */
+export interface PaletteTuning {
+  nightLift?: number;
+  sunsetWarmth?: number;
 }
 
-interface Anchor extends Palette {
+interface Anchor {
   hour: number;
+  palette: Palette;
 }
 
-// Palette stays on the current homepage teal axis (#062a3a -> #0e7a8a),
-// moving along it with the hour; dusk warms toward gold, night cools
-// toward moonlit blue with a floor under sea brightness.
-const ANCHORS: Anchor[] = [
-  {
-    hour: 0, // deep night, moonlight
-    skyTop: hex("#04121f"), skyHorizon: hex("#0d2c3d"),
-    seaDeep: hex("#07222f"), seaShallow: hex("#11404f"),
-    faceDark: hex("#0a2e3d"), foam: hex("#cfe3e8"), glitter: hex("#d9e8f2"),
-    sunElevation: -1, starAlpha: 1,
-  },
-  {
-    hour: 6, // sunrise
-    skyTop: hex("#2c5a74"), skyHorizon: hex("#e8b48a"),
-    seaDeep: hex("#0a3d52"), seaShallow: hex("#1a6a7d"),
-    faceDark: hex("#0d4a5e"), foam: hex("#f4ece2"), glitter: hex("#ffd9a8"),
-    sunElevation: 0, starAlpha: 0.15,
-  },
-  {
-    hour: 12, // noon, glittering
-    skyTop: hex("#3d8fb5"), skyHorizon: hex("#bfe3ec"),
-    seaDeep: hex("#0a4a63"), seaShallow: hex("#1590a3"),
-    faceDark: hex("#0b5a70"), foam: hex("#f2f8f8"), glitter: hex("#ffffff"),
-    sunElevation: 1, starAlpha: 0,
-  },
-  {
-    hour: 18, // sunset, golden sea
-    skyTop: hex("#33566e"), skyHorizon: hex("#f0a868"),
-    seaDeep: hex("#0b3a4a"), seaShallow: hex("#7d7a52"),
-    faceDark: hex("#11424f"), foam: hex("#f7ead8"), glitter: hex("#ffcf8f"),
-    sunElevation: 0, starAlpha: 0.1,
-  },
-  {
-    hour: 24, // back to deep night
-    skyTop: hex("#04121f"), skyHorizon: hex("#0d2c3d"),
-    seaDeep: hex("#07222f"), seaShallow: hex("#11404f"),
-    faceDark: hex("#0a2e3d"), foam: hex("#cfe3e8"), glitter: hex("#d9e8f2"),
-    sunElevation: -1, starAlpha: 1,
-  },
+const NIGHT: Palette = {
+  skyTop: [0.010, 0.032, 0.064],
+  skyHorizon: [0.032, 0.100, 0.148],
+  // Moonlit brightness floor: deep but never black; shallow water carries
+  // the shoulder silhouette, foam is bright enough to read without glare.
+  seaDeep: [0.024, 0.086, 0.116],
+  seaShallow: [0.048, 0.182, 0.222],
+  faceDark: [0.016, 0.056, 0.078],
+  foam: [0.34, 0.44, 0.50],
+  glitter: [0.62, 0.76, 0.86],
+  sunElevation: -1,
+  starAlpha: 1,
+};
+
+const DAWN: Palette = {
+  skyTop: [0.09, 0.21, 0.31],
+  skyHorizon: [0.74, 0.48, 0.31],
+  seaDeep: [0.02, 0.10, 0.14],
+  seaShallow: [0.10, 0.20, 0.20],
+  faceDark: [0.03, 0.055, 0.065],
+  foam: [0.78, 0.75, 0.68],
+  glitter: [1.0, 0.68, 0.36],
+  sunElevation: 0.03,
+  starAlpha: 0.12,
+};
+
+const MORNING: Palette = {
+  skyTop: [0.11, 0.40, 0.60],
+  skyHorizon: [0.58, 0.79, 0.83],
+  seaDeep: [0.012, 0.125, 0.22],
+  seaShallow: [0.028, 0.275, 0.385],
+  faceDark: [0.01, 0.09, 0.16],
+  foam: [0.91, 0.93, 0.89],
+  glitter: [1.0, 0.94, 0.78],
+  sunElevation: 0.42,
+  starAlpha: 0,
+};
+
+const NOON: Palette = {
+  skyTop: [0.10, 0.43, 0.67],
+  skyHorizon: [0.62, 0.83, 0.87],
+  seaDeep: [0.01, 0.135, 0.255],
+  seaShallow: [0.024, 0.32, 0.45],
+  faceDark: [0.008, 0.095, 0.18],
+  foam: [0.93, 0.95, 0.91],
+  glitter: [1.0, 0.98, 0.88],
+  sunElevation: 1,
+  starAlpha: 0,
+};
+
+const DUSK: Palette = {
+  skyTop: [0.095, 0.16, 0.25],
+  skyHorizon: [0.95, 0.49, 0.18],
+  // Warm low sun: deep teal stays, shallow water carries bronze/gold, wave
+  // shoulder is a warm dark silhouette with a readable lip, foam is warm
+  // cream (capped below blown white) instead of a glare sheet.
+  seaDeep: [0.032, 0.072, 0.088],
+  seaShallow: [0.25, 0.175, 0.085],
+  faceDark: [0.036, 0.029, 0.032],
+  foam: [0.78, 0.66, 0.50],
+  glitter: [1.0, 0.62, 0.26],
+  sunElevation: 0.025,
+  starAlpha: 0.05,
+};
+
+const ANCHORS: readonly Anchor[] = [
+  { hour: 0, palette: NIGHT },
+  { hour: 4.8, palette: NIGHT },
+  { hour: 6.4, palette: DAWN },
+  { hour: 8, palette: MORNING },
+  { hour: 12, palette: NOON },
+  { hour: 16.2, palette: NOON },
+  { hour: 18.2, palette: DUSK },
+  { hour: 19.7, palette: NIGHT },
+  { hour: 24, palette: NIGHT },
 ];
 
-function lerp(a: number, b: number, t: number): number {
+function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
-function lerpRgb(a: Rgb, b: Rgb, t: number): Rgb {
-  return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  return [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
+}
+function mixPalette(a: Palette, b: Palette, t: number): Palette {
+  return {
+    skyTop: mixRgb(a.skyTop, b.skyTop, t),
+    skyHorizon: mixRgb(a.skyHorizon, b.skyHorizon, t),
+    seaDeep: mixRgb(a.seaDeep, b.seaDeep, t),
+    seaShallow: mixRgb(a.seaShallow, b.seaShallow, t),
+    faceDark: mixRgb(a.faceDark, b.faceDark, t),
+    foam: mixRgb(a.foam, b.foam, t),
+    glitter: mixRgb(a.glitter, b.glitter, t),
+    sunElevation: mix(a.sunElevation, b.sunElevation, t),
+    starAlpha: mix(a.starAlpha, b.starAlpha, t),
+  };
 }
 function smooth(t: number): number {
   return t * t * (3 - 2 * t);
 }
+function clamp01(x: number): number {
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+function scaleRgb(rgb: Rgb, s: number, max = 1): Rgb {
+  return [Math.min(max, rgb[0] * s), Math.min(max, rgb[1] * s), Math.min(max, rgb[2] * s)];
+}
+function warmRgb(rgb: Rgb, amount: number, max = 1): Rgb {
+  // amount 1 is neutral; >1 pushes red/yellow, <1 cools toward blue.
+  const r = rgb[0] * (1 + (amount - 1) * 0.22);
+  const g = rgb[1] * (1 + (amount - 1) * 0.08);
+  const b = rgb[2] * (1 - (amount - 1) * 0.18);
+  return [Math.min(max, Math.max(0, r)), Math.min(max, Math.max(0, g)), Math.min(max, Math.max(0, b))];
+}
+
+function applyTuning(base: Palette, hour: number, tuning?: PaletteTuning): Palette {
+  const nightLift = tuning?.nightLift ?? 1;
+  const sunsetWarmth = tuning?.sunsetWarmth ?? 1;
+  let out = base;
+  if (Math.abs(nightLift - 1) > 1e-6) {
+    const nightFactor = clamp01(out.starAlpha);
+    const lift = 1 + (nightLift - 1) * nightFactor;
+    out = {
+      ...out,
+      seaDeep: scaleRgb(out.seaDeep, lift),
+      seaShallow: scaleRgb(out.seaShallow, lift),
+      faceDark: scaleRgb(out.faceDark, lift),
+      // Keep foam below glare even if nightLift is pushed high.
+      foam: scaleRgb(out.foam, lift, 0.78),
+    };
+  }
+  if (Math.abs(sunsetWarmth - 1) > 1e-6) {
+    // Dusk bell around 18:12, zero in full day or deep night.
+    const dist = Math.min(Math.abs(hour - 18.2), 24 - Math.abs(hour - 18.2));
+    const dusk = clamp01(1 - dist / 2.4);
+    const w = 1 + (sunsetWarmth - 1) * dusk;
+    out = {
+      ...out,
+      skyHorizon: warmRgb(out.skyHorizon, w),
+      seaShallow: warmRgb(out.seaShallow, w),
+      faceDark: warmRgb(out.faceDark, w),
+      foam: warmRgb(out.foam, 1 + (sunsetWarmth - 1) * dusk * 0.7, 0.84),
+      glitter: warmRgb(out.glitter, w),
+    };
+  }
+  return out;
+}
+
+export function luminance(rgb: Rgb): number {
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
 
 /** Palette for a local hour in [0, 24). */
-export function paletteAtHour(hour: number): Palette {
+export function paletteAtHour(hour: number, tuning?: PaletteTuning): Palette {
   const h = ((hour % 24) + 24) % 24;
   let i = 0;
   while (i < ANCHORS.length - 2 && h >= (ANCHORS[i + 1]?.hour ?? 24)) i++;
   const a = ANCHORS[i]!;
   const b = ANCHORS[i + 1]!;
-  const t = smooth((h - a.hour) / (b.hour - a.hour));
-  return {
-    skyTop: lerpRgb(a.skyTop, b.skyTop, t),
-    skyHorizon: lerpRgb(a.skyHorizon, b.skyHorizon, t),
-    seaDeep: lerpRgb(a.seaDeep, b.seaDeep, t),
-    seaShallow: lerpRgb(a.seaShallow, b.seaShallow, t),
-    faceDark: lerpRgb(a.faceDark, b.faceDark, t),
-    foam: lerpRgb(a.foam, b.foam, t),
-    glitter: lerpRgb(a.glitter, b.glitter, t),
-    sunElevation: lerp(a.sunElevation, b.sunElevation, t),
-    starAlpha: lerp(a.starAlpha, b.starAlpha, t),
-  };
+  const t = smooth(clamp01((h - a.hour) / (b.hour - a.hour)));
+  const base = mixPalette(a.palette, b.palette, t);
+  return applyTuning(base, h, tuning);
 }
 
 /** Palette for a Date, using local time. `hourOverride` is the ?time= review hook. */
-export function paletteAt(date: Date, hourOverride?: number): Palette {
+export function paletteAt(date: Date, hourOverride?: number, tuning?: PaletteTuning): Palette {
   const hour = hourOverride ?? date.getHours() + date.getMinutes() / 60 + date.getSeconds() / 3600;
-  return paletteAtHour(hour);
+  return paletteAtHour(hour, tuning);
 }

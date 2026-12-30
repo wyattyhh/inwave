@@ -6,7 +6,7 @@
 
 import type { DragAction } from "./input.ts";
 
-export const SURFER_STATES = ["LINEUP", "POSITIONING", "TURNING", "PADDLE", "TAKEOFF"] as const;
+export const SURFER_STATES = ["LINEUP", "POSITIONING", "TURNING", "PADDLE", "TAKEOFF", "RIDING", "PUSH_OVER", "TURTLE_ROLL"] as const;
 export type SurferState = (typeof SURFER_STATES)[number];
 
 export const SHORE_YAW = Math.PI;
@@ -44,6 +44,8 @@ export interface StateContext {
  * continuous input sector and turn edge flags to a physical state.
  */
 export function resolveState(prev: SurferState, ctx: StateContext): SurferState {
+  if (prev === "RIDING") return "RIDING";
+  if (prev === "PUSH_OVER" || prev === "TURTLE_ROLL") return prev;
   if (prev === "TAKEOFF" || ctx.takeoff) return "TAKEOFF";
   if (ctx.action === "turn" && !ctx.turnDisconnected && !ctx.turnAtShore) {
     return "TURNING";

@@ -51,37 +51,39 @@ float analyticHeight(vec2 p, out float face, out float foam, out float crest) {
     float env = exp(-pow(dz / max(wavelength * 0.29, 3.0), 2.0));
     float peel = sin(radians(max(w.w, 12.0)));
     float age = uTime - (w.x - 7.0);
-    float frontX = m.x + m.z * (age > 0.0 ? speed / peel : 0.0);
+    float frontX = m.x + m.z * max(age, 0.0) * (speed / peel);
     float behind = (frontX - p.x) * m.z;
     float broken = smoothstep(-2.0, 5.0, behind) * step(0.0, age);
     float endFade = smoothstep(48.0, 12.0, abs(p.x - m.x));
     float localBreak = broken * endFade;
     float shoulder = smoothstep(85.0, 18.0, abs(p.x - m.x));
-    float breaking = smoothstep(-7.0, -1.0, uTime - w.x + 7.0);
-    float heightScale = mix(0.72, 1.0, localBreak) * breaking + (1.0 - breaking) * 0.55;
+    float breaking = smoothstep(-22.0, -8.0, uTime - w.x + 7.0);
+    float heightScale = mix(1.45, 2.25, localBreak) * breaking + (1.0 - breaking) * 1.05;
     float phase = dz / max(wavelength, 1.0) * 6.2831853;
-    float prof = cos(phase) * 0.72 + cos(phase * 2.0) * 0.13;
+    float prof = cos(phase) * 0.78 + cos(phase * 2.0 - 0.9) * 0.3 - sin(phase) * 0.24;
     float wh = w.y * heightScale * env * shoulder * prof;
     h += wh;
 
-    float faceBand = exp(-pow((dz - w.y * 0.35) / max(w.y * 1.25 + 0.8, 1.0), 2.0));
-    float localFace = faceBand * shoulder * (1.0 - localBreak * 0.72) * breaking * env;
-    face = max(face, localFace);
+    float faceBand = exp(-pow((dz - w.y * 0.42) / max(w.y * 1.9 + 1.2, 1.4), 2.0));
+    float localFace = faceBand * shoulder * (1.0 - localBreak * 0.42) * breaking * env;
+    face = max(face, clamp(localFace * 1.65, 0.0, 1.0));
 
-    float laceZone = smoothstep(0.0, 8.0, behind) * exp(-max(behind, 0.0) / 42.0);
-    float crestBand = exp(-pow(dz / max(w.y * 0.55 + 0.7, 0.8), 2.0));
-    float f = (laceZone * 0.85 + crestBand * localBreak * 0.9) * endFade * env * breaking;
+    float laceZone = smoothstep(-1.0, 5.0, behind) * exp(-max(behind, 0.0) / 68.0);
+    float crestBand = exp(-pow(dz / max(w.y * 0.85 + 1.0, 1.2), 2.0));
+    float f = (laceZone * 1.15 + crestBand * 1.25) * localBreak * endFade * env * breaking;
     foam = max(foam, clamp(f, 0.0, 1.0));
-    crest = max(crest, exp(-pow(dz / 0.34, 2.0)) * env * shoulder * breaking);
+    crest = max(crest, exp(-pow(dz / 0.62, 2.0)) * env * shoulder * breaking * 1.35);
   }
   return h;
 }
 
 float baseHeight(vec2 p, float t) {
-  float h = sin(p.x * 0.075 + p.y * 0.11 + t * 0.42) * 0.16;
-  h += sin(p.x * -0.11 + p.y * 0.065 + t * 0.31) * 0.11;
-  h += sin(p.x * 0.19 + p.y * -0.16 + t * 0.67) * 0.055;
-  h += sin(p.x * 0.035 + p.y * 0.24 - t * 0.24) * 0.045;
+  float h = sin(p.x * 0.11 + p.y * 0.16 + t * 0.62) * 0.34;
+  h += sin(p.x * -0.17 + p.y * 0.095 + t * 0.47) * 0.24;
+  h += sin(p.x * 0.31 + p.y * -0.26 + t * 0.95) * 0.12;
+  h += sin(p.x * 0.065 + p.y * 0.37 - t * 0.38) * 0.1;
+  h += sin(p.x * -0.48 + p.y * -0.41 + t * 1.31) * 0.055;
+  h += sin(p.x * 0.62 + p.y * 0.53 + t * 1.57) * 0.035;
   return h * uHeave;
 }
 
@@ -154,30 +156,34 @@ float noise2(vec2 p) {
 void main() {
   vec3 n = normalize(vNormalW);
   vec3 viewDir = normalize(cameraPosition - vWorld);
-  vec2 chopUv = vWorld.xz * vec2(2.6, 4.8) + vec2(uTime * 0.9, -uTime * 1.3);
-  float chopX = noise2(chopUv + vec2(0.12, 0.0)) - noise2(chopUv - vec2(0.12, 0.0));
-  float chopZ = noise2(chopUv + vec2(0.0, 0.12)) - noise2(chopUv - vec2(0.0, 0.12));
-  float chopFade = 1.0 - smoothstep(35.0, 170.0, vViewDist);
-  n = normalize(n + vec3(chopX, 0.0, chopZ) * 0.55 * chopFade);
-  float shallow = smoothstep(-0.45, 0.9, vHeight);
-  vec3 deepTone = uSeaDeep * vec3(0.76, 0.87, 1.04);
-  vec3 shallowTone = uSeaShallow * vec3(0.88, 0.97, 1.03);
-  vec3 col = mix(deepTone, shallowTone, shallow * 0.58);
-  float troughDepth = 1.0 - smoothstep(-0.8, 0.35, vHeight);
-  col = mix(col, deepTone, troughDepth * 0.18);
+  vec2 chopUv = vWorld.xz * vec2(1.35, 2.15) + vec2(uTime * 1.15, -uTime * 1.65);
+  vec2 chopUv2 = vWorld.xz * vec2(4.7, 6.3) + vec2(-uTime * 2.1, uTime * 2.6);
+  float chopX = noise2(chopUv) - noise2(chopUv + vec2(0.16, 0.0));
+  float chopZ = noise2(chopUv) - noise2(chopUv + vec2(0.0, 0.16));
+  float chopX2 = noise2(chopUv2) - noise2(chopUv2 + vec2(0.09, 0.0));
+  float chopZ2 = noise2(chopUv2) - noise2(chopUv2 + vec2(0.0, 0.09));
+  float chopFade = 1.0 - smoothstep(60.0, 240.0, vViewDist);
+  n = normalize(n + vec3(chopX * 3.1 + chopX2 * 2.2, 0.0, chopZ * 3.1 + chopZ2 * 2.2) * 1.75 * chopFade);
+  float shallow = smoothstep(-0.3, 1.6, vHeight);
+  vec3 deepTone = uSeaDeep * vec3(0.78, 0.94, 1.0);
+  vec3 shallowTone = mix(uSeaShallow, uSeaDeep, 0.3) * 0.9;
+  vec3 col = mix(deepTone, shallowTone, shallow * 0.38);
+  float troughDepth = 1.0 - smoothstep(-1.1, 0.3, vHeight);
+  col = mix(col, deepTone, troughDepth * 0.38);
 
   float band = floor((vHeight + 1.5) * 5.0) / 5.0;
-  col = mix(col, shallowTone, clamp(band * 0.16, 0.0, 0.18));
-  float steepFace = clamp(vFace * 1.85 + max(0.0, -n.z) * 0.45, 0.0, 1.0);
-  col = mix(col, uFaceDark * vec3(0.86, 0.95, 1.04), smoothstep(0.08, 0.58, steepFace) * 0.97);
-  float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 4.0);
-  float grazingReflection = fresnel * (0.3 + 0.25 * smoothstep(45.0, 220.0, vViewDist));
-  col = mix(col, uSkyHorizon, clamp(grazingReflection * (1.0 - steepFace * 0.65), 0.0, 0.32));
+  col = mix(col, shallowTone, clamp(band * 0.07, 0.0, 0.08));
+  float steepFace = clamp(vFace * 3.4 + max(0.0, -n.z) * 0.85, 0.0, 1.0);
+  col = mix(col, uFaceDark * vec3(0.42, 0.72, 0.86), smoothstep(0.05, 0.46, steepFace) * 0.98);
+  float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 5.0);
+  float grazingReflection = min(fresnel, 0.42) * (0.22 + 0.2 * smoothstep(65.0, 260.0, vViewDist));
+  vec3 reflectionSky = min(uSkyHorizon * vec3(0.36, 0.52, 0.62), vec3(0.42, 0.56, 0.62));
+  col = mix(col, reflectionSky, clamp(grazingReflection * (1.0 - steepFace * 0.75), 0.0, 0.12));
 
   float laceNoise = noise2(vWorld.xz * vec2(0.85, 1.7) + vec2(uTime * 0.22, -uTime * 0.5));
   float fineNoise = noise2(vWorld.xz * 4.2 - vec2(uTime * 0.7, uTime * 1.1));
-  float lace = smoothstep(0.43, 0.59, vFoam * (0.68 + laceNoise * 0.82) + fineNoise * 0.16 * vFoam);
-  float solidFoam = smoothstep(0.7, 0.8, vFoam);
+  float lace = smoothstep(0.3, 0.5, vFoam * (0.82 + laceNoise * 0.9) + fineNoise * 0.2 * vFoam);
+  float solidFoam = smoothstep(0.58, 0.72, vFoam);
   col = mix(col, uFoam, clamp(lace * 0.9 + solidFoam * 0.95, 0.0, 1.0));
 
   float crestLine = smoothstep(0.42, 0.78, vCrest) * (0.78 + 0.22 * fineNoise);
@@ -185,17 +191,25 @@ void main() {
 
   vec3 halfVec = normalize(uSunDir + viewDir);
   float ndh = max(dot(n, halfVec), 0.0);
-  float spec = pow(ndh, 64.0);
-  float sheen = pow(ndh, 14.0);
-  float glitterNoise = noise2(vWorld.xz * vec2(5.0, 11.0) + vec2(uTime * 1.4, -uTime * 1.8));
-  float glitterPatch = noise2(vWorld.xz * vec2(0.55, 1.1) + vec2(uTime * 0.3, -uTime * 0.45));
-  float glitter = smoothstep(0.28, 0.78, spec * (0.65 + glitterNoise * 0.9));
-  glitter *= smoothstep(0.3, 0.72, glitterPatch) * (0.45 + 0.55 * glitterNoise);
-  glitter *= uGlitterStrength * (1.0 - clamp(vFace * 1.8 + vFoam, 0.0, 1.0));
-  col = mix(col, uGlitter, clamp(sheen * 0.09 * uGlitterStrength + glitter * 0.85, 0.0, 0.9));
+  float spec = pow(ndh, 48.0);
+  float tightSpec = pow(ndh, 150.0);
+  float sheen = pow(ndh, 12.0);
+  float glitterNoise = noise2(vWorld.xz * vec2(8.0, 15.0) + vec2(uTime * 2.1, -uTime * 2.7));
+  float glitterFine = noise2(vWorld.xz * vec2(19.0, 27.0) - vec2(uTime * 2.8, uTime * 1.9));
+  float glitterPatch = noise2(vWorld.xz * vec2(0.7, 1.35) + vec2(uTime * 0.35, -uTime * 0.5));
+  float sparkle = pow(ndh, 90.0) * smoothstep(0.48, 0.78, glitterNoise) * 2.4;
+  float glitter = smoothstep(0.08, 0.52, spec * (0.85 + glitterNoise * 1.3) + tightSpec * 0.85 + sparkle);
+  glitter *= (0.5 + 0.5 * smoothstep(0.2, 0.68, glitterPatch)) * (0.55 + 0.45 * glitterFine);
+  float nearFade = smoothstep(8.0, 24.0, vViewDist);
+  float sparkleMask = smoothstep(0.72, 0.94, glitterNoise) * smoothstep(0.68, 0.96, glitterFine);
+  float glint = (pow(ndh, 90.0) * 1.2 * smoothstep(0.58, 0.85, glitterNoise) + pow(ndh, 1400.0) * 40.0 * sparkleMask) * nearFade * uGlitterStrength;
+  float sheenCap = min(sheen * 0.025 * uGlitterStrength * nearFade, 0.035);
+  col = mix(col, min(uGlitter, vec3(1.0, 0.88, 0.72)), clamp(sheenCap + glint, 0.0, 0.28) * (1.0 - clamp(vFace * 1.4 + vFoam, 0.0, 0.9)));
 
-  float fog = smoothstep(95.0, 285.0, vViewDist);
-  col = mix(col, uSkyHorizon, fog);
+  float fog = smoothstep(165.0, 460.0, vViewDist) * 0.42;
+  vec3 fogTone = mix(uSkyHorizon, vec3(0.2, 0.36, 0.4), 0.48) * vec3(0.62, 0.68, 0.72);
+  col = mix(col, min(fogTone, vec3(0.52, 0.58, 0.6)), fog);
+  col = min(col, mix(uSeaShallow, vec3(0.92, 0.88, 0.82), 0.65));
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -233,7 +247,7 @@ void main() {
   vec3 col = mix(uSkyHorizon, uSkyTop, gradient);
 
   float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-  float glow = pow(sunDot, 18.0) * 0.28 + pow(sunDot, 160.0) * 0.45;
+  float glow = pow(sunDot, 28.0) * 0.16 + pow(sunDot, 220.0) * 0.32;
   float disc = smoothstep(0.99935, 0.99965, sunDot);
   float sunVisible = smoothstep(-0.06, 0.08, uSunElevation);
   col += uGlitter * glow * sunVisible;
@@ -504,7 +518,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
 
   const contactShadow = new THREE.Mesh(
     new THREE.PlaneGeometry(0.95, 2.7),
-    new THREE.MeshBasicMaterial({ color: 0x021820, transparent: true, opacity: 0.26, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: 0x021820, transparent: true, opacity: 0.11, depthWrite: false }),
   );
   contactShadow.geometry.rotateX(-Math.PI / 2);
   contactShadow.renderOrder = 1;
@@ -561,6 +575,8 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, params.dprCap));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
+    if (camera.userData.baseFov === undefined) camera.userData.baseFov = camera.fov;
+    camera.fov = camera.aspect < 1 ? 80 : camera.userData.baseFov;
     camera.updateProjectionMatrix();
   }
 
@@ -631,17 +647,18 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         const recovery = Math.max(0, Math.cos(cycle));
         const pull = Math.max(0, -stroke);
         const target = new THREE.Vector3(
-          rig.side * (0.36 + recovery * 0.08),
-          0.06 + recovery * 0.2 - pull * 0.2,
-          -0.78 + (stroke * 0.5 + 0.5) * 0.82,
+          rig.side * (camera.aspect < 1 ? 0.26 : 0.32),
+          0.12 + (recovery - pull) * 0.1,
+          -0.85 + (stroke * 0.5 + 0.5) * 0.8,
         );
         solveArm(rig, target);
       }
 
       boardGroup.updateMatrixWorld(true);
-      const camLocal = new THREE.Vector3(0, 0.49 + Math.sin(t * 0.7) * 0.012, -0.12);
+      const portrait = camera.aspect < 1;
+      const camLocal = new THREE.Vector3(0, (portrait ? 0.72 : 0.58) + Math.sin(t * 0.7) * 0.012, portrait ? 0.7 : 0.55);
       camera.position.copy(boardGroup.localToWorld(camLocal));
-      const lookLocal = new THREE.Vector3(Math.sin(t * 0.09) * 0.4, 0.12, -14);
+      const lookLocal = new THREE.Vector3(Math.sin(t * 0.09) * 0.4, portrait ? -2.2 : -1.4, -14);
       const lookAt = boardGroup.localToWorld(lookLocal);
       camera.up.set(0, 1, 0);
       camera.lookAt(lookAt);

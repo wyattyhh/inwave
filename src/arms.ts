@@ -1,0 +1,505 @@
+import * as THREE from "three";
+import {
+  ARM_BONE_COUNT,
+  ARM_HAND_X,
+  ARM_HAND_Y,
+  ARM_HAND_Z,
+  ARM_HEADS,
+  ARM_IDX_B64,
+  ARM_INDEX_COUNT,
+  ARM_ORIGIN,
+  ARM_POS_B64,
+  ARM_SI_B64,
+  ARM_SW_B64,
+  ARM_TAILS,
+  ARM_VERTEX_COUNT,
+} from "./arm-mesh-data.ts";
+
+// Real MakeHuman CC0 arm + hand mesh on a 18-bone articulated rig. All limb and
+// hand surfaces come from the skinned MakeHuman geometry; code only computes bone
+// transforms and water contact state. No procedural capsules, spheres, or palms.
+
+interface TrailPoint {
+  x: number;
+  z: number;
+  age: number;
+  strength: number;
+}
+
+export interface ArmRig {
+  side: number; // -1 left, +1 right
+  group: THREE.Group;
+  mesh: THREE.SkinnedMesh;
+  bones: THREE.Bone[];
+  fingerBaseLocal: THREE.Vector3[]; // 4 non-thumb fingers, board-local
+  fingerTipLocal: THREE.Vector3[];
+  fingerBaseWorld: THREE.Vector3[];
+  fingerTipWorld: THREE.Vector3[];
+  palmCenterWorld: THREE.Vector3;
+  wristWorld: THREE.Vector3;
+  trail: TrailPoint[];
+  trailClock: number;
+  entrySplash: number;
+  prevTipAbove: number;
+  palmFoam: { x: number; z: number; strength: number };
+}
+
+function decodeBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function vecFromFlat(flat: readonly number[], index: number): THREE.Vector3 {
+  const o = index * 3;
+  return new THREE.Vector3(flat[o]!, flat[o + 1]!, flat[o + 2]!);
+}
+
+interface DecodedAsset {
+  positions: Float32Array; // canonical right-arm rest positions, board-local meters
+  indices: Uint16Array;
+  skinIndices: Uint8Array;
+  skinWeights: Uint8Array;
+}
+
+let cachedAsset: DecodedAsset | null = null;
+
+function getAsset(): DecodedAsset {
+  if (cachedAsset) return cachedAsset;
+  const pq = new Int16Array(decodeBytes(ARM_POS_B64).slice().buffer);
+  const pos = new Float32Array(pq.length);
+  const ox = ARM_ORIGIN[0]!, oy = ARM_ORIGIN[1]!, oz = ARM_ORIGIN[2]!;
+  for (let i = 0; i < pq.length; i += 3) {
+    pos[i] = ox + pq[i]! * 0.0001;
+    pos[i + 1] = oy + pq[i + 1]! * 0.0001;
+    pos[i + 2] = oz + pq[i + 2]! * 0.0001;
+  }
+  const indices = new Uint16Array(decodeBytes(ARM_IDX_B64).slice().buffer);
+  const skinIndices = decodeBytes(ARM_SI_B64);
+  const skinWeights = decodeBytes(ARM_SW_B64);
+  if (pos.length !== ARM_VERTEX_COUNT * 3 || indices.length !== ARM_INDEX_COUNT) {
+    throw new Error("Corrupt embedded MakeHuman arm asset");
+  }
+  cachedAsset = { positions: pos, indices, skinIndices, skinWeights };
+  return cachedAsset;
+}
+
+function buildGeometry(side: number): THREE.BufferGeometry {
+  const asset = getAsset();
+  const geo = new THREE.BufferGeometry();
+  if (side > 0) {
+    geo.setAttribute("position", new THREE.BufferAttribute(asset.positions.slice(), 3));
+    geo.setIndex(new THREE.BufferAttribute(asset.indices.slice(), 1));
+  } else {
+    // Mirror canonical right arm to board -x with reversed winding (proper outward faces).
+    const mirrored = new Float32Array(asset.positions.length);
+    for (let i = 0; i < asset.positions.length; i += 3) {
+      mirrored[i] = -asset.positions[i]!;
+      mirrored[i + 1] = asset.positions[i + 1]!;
+      mirrored[i + 2] = asset.positions[i + 2]!;
+    }
+    const indices = new Uint16Array(asset.indices.length);
+    for (let i = 0; i < asset.indices.length; i += 3) {
+      indices[i] = asset.indices[i]!;
+      indices[i + 1] = asset.indices[i + 2]!;
+      indices[i + 2] = asset.indices[i + 1]!;
+    }
+    geo.setAttribute("position", new THREE.BufferAttribute(mirrored, 3));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  }
+  // Each geometry owns its typed-array views so left/right never alias mutably.
+  const si = asset.skinIndices.slice();
+  const sw = asset.skinWeights.slice();
+  geo.setAttribute("skinIndex", new THREE.BufferAttribute(si, 4));
+  const swAttr = new THREE.BufferAttribute(sw, 4);
+  swAttr.normalized = true;
+  geo.setAttribute("skinWeight", swAttr);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const REST_HEADS = Array.from({ length: ARM_BONE_COUNT }, (_, i) => vecFromFlat(ARM_HEADS, i));
+const REST_TAILS = Array.from({ length: ARM_BONE_COUNT }, (_, i) => vecFromFlat(ARM_TAILS, i));
+const REST_UPPER_DIR = REST_HEADS[1]!.clone().sub(REST_HEADS[0]!).normalize();
+const REST_FORE_DIR = REST_HEADS[2]!.clone().sub(REST_HEADS[1]!).normalize();
+const L_UPPER = REST_HEADS[0]!.distanceTo(REST_HEADS[1]!);
+const L_FORE = REST_HEADS[1]!.distanceTo(REST_HEADS[2]!);
+const W0_REST = REST_HEADS[2]!;
+// Palm centre rest point in canonical board space (62% from wrist toward knuckle midpoint).
+const PALM_CENTER_REST = (() => {
+  const knuckles = [6, 9, 12, 15].map((i) => REST_HEADS[i]!);
+  const avg = new THREE.Vector3();
+  for (const k of knuckles) avg.add(k);
+  avg.multiplyScalar(0.25);
+  return avg.sub(W0_REST).multiplyScalar(0.62).add(W0_REST);
+})();
+
+function mLocalBasisInv(x: THREE.Vector3, y: THREE.Vector3, z: THREE.Vector3): THREE.Matrix4 {
+  return new THREE.Matrix4().makeBasis(x, y, z).invert();
+}
+
+const HAND_X = new THREE.Vector3(ARM_HAND_X[0]!, ARM_HAND_X[1]!, ARM_HAND_X[2]!).normalize();
+const HAND_Y = new THREE.Vector3(ARM_HAND_Y[0]!, ARM_HAND_Y[1]!, ARM_HAND_Y[2]!).normalize();
+const HAND_Z = new THREE.Vector3(ARM_HAND_Z[0]!, ARM_HAND_Z[1]!, ARM_HAND_Z[2]!).normalize();
+const Q_HREST = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(HAND_X, HAND_Y, HAND_Z));
+const Q_HREST_INV = Q_HREST.clone().invert();
+const M_HAND_REST_INV = new THREE.Matrix4().makeBasis(HAND_X, HAND_Y, HAND_Z).invert();
+
+// Knuckle hinge axes in board-rest space: perpendicular to each proximal phalanx and
+// parallel to the palm plane so positive angles curl straight toward the palm (-Z local).
+const PALM_BASIS = new THREE.Matrix4().makeBasis(HAND_X, HAND_Y, HAND_Z);
+const FINGER_AXES = Array.from({ length: 5 }, (_, f) => {
+  const bi = 3 + f * 3;
+  const dirBoard = REST_TAILS[bi]!.clone().sub(REST_HEADS[bi]!).normalize();
+  const dirLocal = dirBoard.clone().applyMatrix4(mLocalBasisInv(HAND_X, HAND_Y, HAND_Z)).normalize();
+  const axisLocal = new THREE.Vector3().crossVectors(dirLocal, new THREE.Vector3(0, 0, -1)).normalize();
+  return axisLocal.applyMatrix4(PALM_BASIS).normalize();
+});
+// Rotation around local dorsal Z (+angle moves fingertip toward -X local = index/thumb side).
+const FINGER_SPLAY = [0, 0.05, 0.01, -0.04, -0.08] as const;
+const qThumbAdd = new THREE.Quaternion();
+const qThumbTilt = new THREE.Quaternion();
+const AXIS_X_LOCAL = new THREE.Vector3(1, 0, 0);
+const AXIS_Z_LOCAL = new THREE.Vector3(0, 0, 1);
+const qSplayArr = Array.from({ length: 5 }, () => new THREE.Quaternion());
+const qLocalTotal = new THREE.Quaternion();
+
+const UP = new THREE.Vector3(0, 1, 0);
+const ONE_SCALE = new THREE.Vector3(1, 1, 1);
+const MIRROR_X = new THREE.Matrix4().makeScale(-1, 1, 1);
+
+// Reusable scratch (all pose functions are synchronous and non-reentrant).
+const mPoseBasis = new THREE.Matrix4();
+const mHandRot = new THREE.Matrix4();
+const mBoneLocal = new THREE.Matrix4();
+const mMirrorTmp = new THREE.Matrix4();
+const canonMats = Array.from({ length: ARM_BONE_COUNT }, () => new THREE.Matrix4());
+const qU = new THREE.Quaternion();
+const qDelta = new THREE.Quaternion();
+const qF = new THREE.Quaternion();
+const qHand = new THREE.Quaternion();
+const qCum = new THREE.Quaternion();
+const qSeg = new THREE.Quaternion();
+const qBw = new THREE.Quaternion();
+const qTmp = new THREE.Quaternion();
+const vS = new THREE.Vector3();
+const vW = new THREE.Vector3();
+const vE = new THREE.Vector3();
+const vPole = new THREE.Vector3();
+const vForeRotated = new THREE.Vector3();
+const vForeDir = new THREE.Vector3();
+const vFwd = new THREE.Vector3();
+const vDorsal = new THREE.Vector3();
+const vX = new THREE.Vector3();
+const vBonePos = new THREE.Vector3();
+const vPHead = new THREE.Vector3();
+const vPTail = new THREE.Vector3();
+const vTmp = new THREE.Vector3();
+const canonTips = Array.from({ length: 4 }, () => new THREE.Vector3());
+const canonBases = Array.from({ length: 4 }, () => new THREE.Vector3());
+const canonPalm = new THREE.Vector3();
+
+function catmull(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+}
+
+// Closed stroke cycle knots for one arm (canonical right side, board-local):
+// [wx, wz, wAbove, poleAzDeg, poleElDeg, wristFlex, yawOutRad, roll, mcpCurl, pipCurl]
+// wristFlex is palmar wrist flexion relative to the forearm axis (keeps hand flat as a paddle).
+// u = 0 catch (fingertips pierce), 0.04..0.30 underwater pull, ~0.375 release, 0.45..0.85 aerial recovery.
+const ARM_KEYS: readonly (readonly number[])[] = [
+  [0.48, -0.33, 0.108, 48.0, -14.0, 0.7, 0.18, -0.02, 0.03, 0.05], // 0 catch: fingers dive into water ahead
+  [0.49, -0.3, 0.098, 52.0, -20.0, 0.64, 0.17, 0.0, 0.04, 0.06], // 1 early pull: open fingers knifing in
+  [0.5, -0.26, 0.098, 56.0, -20.0, 0.62, 0.14, 0.02, 0.04, 0.06], // 2 mid pull: hand driving underwater
+  [0.49, -0.21, 0.11, 60.0, -8.0, 0.6, 0.1, 0.01, 0.06, 0.09], // 3 release: palm lifts, tips exit last
+  [0.5, -0.22, 0.24, 64.0, 20.0, 0.04, -0.1, -0.14, 0.16, 0.25], // 4 recovery lift: high elbow, relaxed hand
+  [0.47, -0.28, 0.26, 58.0, 18.0, 0.0, -0.1, -0.12, 0.15, 0.23], // 5 aerial swing forward, open relaxed hand
+  [0.45, -0.3, 0.2, 52.0, 8.0, 0.08, -0.06, -0.06, 0.1, 0.17], // 6 reach forward relaxed above surface
+  [0.46, -0.3, 0.13, 50.0, -6.0, 0.32, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
+];
+
+const REST_VALUES = [0.46, -0.29, 0.12, 50.0, -10.0, 0.36, 0.08, 0.0, 0.1, 0.16];
+
+export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
+  const n = ARM_KEYS.length;
+  const f = (((u % 1) + 1) % 1) * n;
+  const i1 = Math.floor(f) % n;
+  const t = f - Math.floor(f);
+  const k0 = ARM_KEYS[(i1 - 1 + n) % n]!;
+  const k1 = ARM_KEYS[i1]!;
+  const k2 = ARM_KEYS[(i1 + 1) % n]!;
+  const k3 = ARM_KEYS[(i1 + 2) % n]!;
+  for (let k = 0; k < 10; k++) {
+    const v = catmull(k0[k]!, k1[k]!, k2[k]!, k3[k]!, t);
+    out[k] = REST_VALUES[k]! + (v - REST_VALUES[k]!) * paddleBlend;
+  }
+}
+
+function solveElbow(S: THREE.Vector3, W: THREE.Vector3, pole: THREE.Vector3, l1: number, l2: number, out: THREE.Vector3): THREE.Vector3 {
+  const dir = vTmp.copy(W).sub(S);
+  const rawLen = dir.length();
+  const d = THREE.MathUtils.clamp(rawLen, Math.abs(l1 - l2) + 0.01, l1 + l2 - 0.004);
+  dir.multiplyScalar(1 / Math.max(rawLen, 1e-6));
+  const cosA = THREE.MathUtils.clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  vPole.copy(pole).sub(S);
+  vPole.addScaledVector(dir, -vPole.dot(dir));
+  if (vPole.lengthSq() < 1e-8) vPole.set(0, 1, 0).addScaledVector(dir, -dir.y);
+  vPole.normalize();
+  return out.copy(S).addScaledVector(dir, l1 * cosA).addScaledVector(vPole, l1 * sinA);
+}
+
+export function createArm(side: number, material: THREE.Material): ArmRig {
+  const group = new THREE.Group();
+  const bones: THREE.Bone[] = [];
+  for (let i = 0; i < ARM_BONE_COUNT; i++) {
+    const bone = new THREE.Bone();
+    bone.matrixAutoUpdate = false;
+    bone.matrix.identity();
+    group.add(bone);
+    bones.push(bone);
+  }
+  const mesh = new THREE.SkinnedMesh(buildGeometry(side), material);
+  mesh.frustumCulled = false;
+  group.add(mesh);
+
+  const trail: TrailPoint[] = Array.from({ length: 5 }, () => ({ x: 0, z: 0, age: 99, strength: 0 }));
+  const rig: ArmRig = {
+    side,
+    group,
+    mesh,
+    bones,
+    fingerBaseLocal: Array.from({ length: 4 }, () => new THREE.Vector3()),
+    fingerTipLocal: Array.from({ length: 4 }, () => new THREE.Vector3()),
+    fingerBaseWorld: Array.from({ length: 4 }, () => new THREE.Vector3()),
+    fingerTipWorld: Array.from({ length: 4 }, () => new THREE.Vector3()),
+    palmCenterWorld: new THREE.Vector3(),
+    wristWorld: new THREE.Vector3(),
+    trail,
+    trailClock: 0,
+    entrySplash: 0,
+    prevTipAbove: 0.1,
+    palmFoam: { x: 0, z: 0, strength: 0 },
+  };
+  return rig;
+}
+
+// Bind with bones and mesh at rest identity inside boardGroup (identity local transforms
+// yield identity boneInverses; canonical bone matrices map rest -> posed board-local space).
+export function bindArm(rig: ArmRig, boardGroup: THREE.Object3D): void {
+  boardGroup.updateMatrixWorld(true);
+  rig.group.updateMatrixWorld(true);
+  for (const bone of rig.bones) {
+    bone.matrix.identity();
+    bone.matrixWorld.identity();
+  }
+  const skeleton = new THREE.Skeleton(rig.bones);
+  rig.mesh.bind(skeleton);
+}
+
+function computeCanonicalBoneMatrices(paramsArr: readonly number[], turnRate: number, widthScale: number, popUp: number, waterRefLocalY: number): void {
+  const wx = paramsArr[0]!;
+  const wz = paramsArr[1]!;
+  const wa = paramsArr[2]!;
+  const paz = (paramsArr[3]! * Math.PI) / 180;
+  const pel = (paramsArr[4]! * Math.PI) / 180;
+  const wristFlex = paramsArr[5]!;
+  const yawOut = paramsArr[6]!;
+  const roll = paramsArr[7]!;
+  const mcp = paramsArr[8]!;
+  const pip = paramsArr[9]!;
+
+  // Shoulder sits just below the bottom frame edge, slightly inboard of the board rail.
+  const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
+  vS.set(0.21 * widthScale + turnSpread * 0.3, 0.085, 0.18);
+
+  vW.set(
+    wx * widthScale + turnSpread * 0.5 - popUp * 0.05,
+    waterRefLocalY + wa + popUp * 0.12,
+    wz + popUp * 0.07,
+  );
+  vPole.set(
+    vS.x + Math.sin(paz) * Math.cos(pel) * 0.55,
+    vS.y + Math.sin(pel) * 0.55,
+    vS.z - Math.cos(paz) * Math.cos(pel) * 0.55,
+  );
+
+  const maxReach = L_UPPER + L_FORE - 0.012;
+  const sw = vTmp.copy(vW).sub(vS);
+  const swLen = sw.length();
+  if (swLen > maxReach) vW.copy(vS).addScaledVector(sw, maxReach / swLen);
+
+  solveElbow(vS, vW, vPole, L_UPPER, L_FORE, vE);
+
+  // Bone 0: upper arm from rest shoulder head to posed shoulder/elbow segment.
+  vTmp.copy(vE).sub(vS).normalize();
+  qU.setFromUnitVectors(REST_UPPER_DIR, vTmp);
+  vBonePos.copy(REST_HEADS[0]!).applyQuaternion(qU).multiplyScalar(-1).add(vS);
+  canonMats[0]!.compose(vBonePos, qU, ONE_SCALE);
+
+  // Bone 1: forearm orientation relative to upper arm (zero twist drift at neutral bend).
+  vForeDir.copy(vW).sub(vE).normalize();
+  vForeRotated.copy(REST_FORE_DIR).applyQuaternion(qU);
+  qDelta.setFromUnitVectors(vForeRotated, vForeDir);
+  qF.multiplyQuaternions(qDelta, qU);
+  vBonePos.copy(REST_HEADS[1]!).applyQuaternion(qF).multiplyScalar(-1).add(vE);
+  canonMats[1]!.compose(vBonePos, qF, ONE_SCALE);
+
+  // Bone 2: hand pitch kept mostly independent of forearm slope so an open paddle
+  // hand stays readable from the steep first-person view (no foreshortened dive).
+  const forePitch = Math.asin(THREE.MathUtils.clamp(-vForeDir.y, -1, 1));
+  const pitch = THREE.MathUtils.clamp(wristFlex + forePitch * 0.2, -0.25, 1.1);
+  vFwd.set(Math.sin(yawOut) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yawOut) * Math.cos(pitch)).normalize();
+  vDorsal.copy(UP).addScaledVector(vFwd, -UP.dot(vFwd)).normalize().applyAxisAngle(vFwd, roll);
+  vX.crossVectors(vFwd, vDorsal).normalize();
+  vDorsal.crossVectors(vX, vFwd).normalize();
+  mPoseBasis.makeBasis(vX, vFwd, vDorsal);
+  mHandRot.multiplyMatrices(mPoseBasis, M_HAND_REST_INV);
+  qHand.setFromRotationMatrix(mHandRot).normalize();
+  vBonePos.copy(W0_REST).applyQuaternion(qHand).multiplyScalar(-1).add(vW);
+  canonMats[2]!.compose(vBonePos, qHand, ONE_SCALE);
+
+  // Palm centre sits mid-metacarpal (rest board offset rotated by hand pose quaternion).
+  canonPalm.copy(PALM_CENTER_REST).sub(W0_REST).applyQuaternion(qHand).add(vW);
+
+  // Finger chains in hand-local coordinates, cumulative flexion around each finger axis.
+  const mcpScale = [0.85, 1.0, 1.06, 1.16, 1.12];
+  const pipScale = [0.75, 1.0, 1.05, 1.15, 1.1];
+  const splayFactor = 0.7 + mcp * 1.4;
+  for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
+  for (let f = 0; f < 5; f++) {
+    const bi0 = 3 + f * 3;
+    vPHead.copy(REST_HEADS[bi0]!).sub(W0_REST).applyQuaternion(qHand).add(vW);
+    if (f >= 1) canonBases[f - 1]!.copy(vPHead);
+    qCum.identity();
+    const angles = f === 0
+      ? [mcp * 0.85 + 0.18, pip * 0.8 + 0.16, pip * 0.5 + 0.1]
+      : [mcp * mcpScale[f]!, pip * pipScale[f]!, pip * 0.55];
+    for (let j = 0; j < 3; j++) {
+      const bi = bi0 + j;
+      qSeg.setFromAxisAngle(FINGER_AXES[f]!, angles[j]!);
+      qCum.multiply(qSeg);
+      if (f === 0) {
+        // Thumb tuck: adduct toward index and lift out of the palmar plane so the
+        // silhouette reads as a relaxed hand alongside the fingers, never a C-pincer.
+        qThumbTilt.setFromAxisAngle(AXIS_X_LOCAL, 0.35);
+        qThumbAdd.setFromAxisAngle(AXIS_Z_LOCAL, -0.52 - mcp * 0.2);
+        qThumbTilt.multiply(qThumbAdd);
+        qLocalTotal.multiplyQuaternions(qThumbTilt, qCum);
+      } else {
+        qLocalTotal.multiplyQuaternions(qSplayArr[f]!, qCum);
+      }
+      qBw.multiplyQuaternions(qHand, Q_HREST).multiply(qLocalTotal).multiply(Q_HREST_INV).normalize();
+      vBonePos.copy(REST_HEADS[bi]!).applyQuaternion(qBw).multiplyScalar(-1).add(vPHead);
+      canonMats[bi]!.compose(vBonePos, qBw, ONE_SCALE);
+      vPTail.copy(REST_TAILS[bi]!).sub(REST_HEADS[bi]!).applyQuaternion(qBw).add(vPHead);
+      vPHead.copy(vPTail);
+    }
+    if (f >= 1) canonTips[f - 1]!.copy(vPTail);
+  }
+}
+
+function crossingWorld(a: THREE.Vector3, b: THREE.Vector3, waterY: (x: number, z: number) => number, out: THREE.Vector3): boolean {
+  const ay = a.y - waterY(a.x, a.z);
+  const by = b.y - waterY(b.x, b.z);
+  if (ay > 0 && by > 0) return false;
+  if (ay <= 0 && by <= 0) {
+    out.copy(a).lerp(b, 0.7);
+    out.y = waterY(out.x, out.z);
+    return true;
+  }
+  let lo = 0;
+  let hi = 1;
+  for (let k = 0; k < 8; k++) {
+    const m = (lo + hi) * 0.5;
+    const mx = a.x + (b.x - a.x) * m;
+    const mz = a.z + (b.z - a.z) * m;
+    const my = a.y + (b.y - a.y) * m - waterY(mx, mz);
+    if (my > 0) lo = m;
+    else hi = m;
+  }
+  const s = (lo + hi) * 0.5;
+  out.set(a.x + (b.x - a.x) * s, 0, a.z + (b.z - a.z) * s);
+  out.y = waterY(out.x, out.z);
+  return true;
+}
+
+const crossTmp = new THREE.Vector3();
+
+export function poseArmAndHand(
+  rig: ArmRig,
+  paramsArr: readonly number[],
+  turnRate: number,
+  widthScale: number,
+  popUp: number,
+  waterRefLocalY: number,
+  waterY: (x: number, z: number) => number,
+  dt: number,
+  boardGroup: THREE.Object3D,
+): void {
+  computeCanonicalBoneMatrices(paramsArr, turnRate * rig.side, widthScale, popUp, waterRefLocalY);
+
+  if (rig.side > 0) {
+    for (let i = 0; i < ARM_BONE_COUNT; i++) rig.bones[i]!.matrix.copy(canonMats[i]!);
+  } else {
+    // Conjugation S * M * S is a proper rigid transform mapping mirrored rest verts to mirrored pose.
+    for (let i = 0; i < ARM_BONE_COUNT; i++) {
+      mMirrorTmp.multiplyMatrices(MIRROR_X, canonMats[i]!).multiply(MIRROR_X);
+      rig.bones[i]!.matrix.copy(mMirrorTmp);
+    }
+  }
+  for (const bone of rig.bones) bone.matrixWorldNeedsUpdate = true;
+
+  const side = rig.side;
+  for (let k = 0; k < 4; k++) {
+    const base = canonBases[k]!;
+    const tip = canonTips[k]!;
+    rig.fingerBaseLocal[k]!.set(base.x * side, base.y, base.z);
+    rig.fingerTipLocal[k]!.set(tip.x * side, tip.y, tip.z);
+    rig.fingerBaseWorld[k]!.copy(rig.fingerBaseLocal[k]!).applyMatrix4(boardGroup.matrixWorld);
+    rig.fingerTipWorld[k]!.copy(rig.fingerTipLocal[k]!).applyMatrix4(boardGroup.matrixWorld);
+  }
+  vTmp.set(canonPalm.x * side, canonPalm.y, canonPalm.z).applyMatrix4(boardGroup.matrixWorld);
+  rig.palmCenterWorld.copy(vTmp);
+  rig.wristWorld.set(vW.x * side, vW.y, vW.z).applyMatrix4(boardGroup.matrixWorld);
+
+  for (const tr of rig.trail) tr.age += dt;
+  const palmAboveWorld = rig.palmCenterWorld.y - waterY(rig.palmCenterWorld.x, rig.palmCenterWorld.z);
+  let tipDepthSum = 0;
+  let minTipAbove = Infinity;
+  for (const tip of rig.fingerTipWorld) {
+    const depth = waterY(tip.x, tip.z) - tip.y;
+    tipDepthSum += Math.max(0, depth);
+    minTipAbove = Math.min(minTipAbove, -depth);
+  }
+  const churn = THREE.MathUtils.clamp(tipDepthSum / 0.2, 0, 1);
+  const submersion = THREE.MathUtils.clamp(Math.max((-palmAboveWorld + 0.025) / 0.06, churn), 0, 1);
+
+  if (dt > 0 && rig.prevTipAbove > 0 && minTipAbove <= 0) {
+    rig.entrySplash = Math.min(1, rig.entrySplash + 0.95);
+  }
+  rig.entrySplash *= Math.exp(-dt * 4.5);
+  rig.prevTipAbove = minTipAbove;
+
+  rig.trailClock += dt;
+  if (submersion > 0.25 && rig.trailClock > 0.085) {
+    rig.trailClock = 0;
+    let oldest = rig.trail[0]!;
+    for (const tr of rig.trail) if (tr.age > oldest.age) oldest = tr;
+    // Spawn wake at the index/middle finger waterline crossing.
+    const hasCross = crossingWorld(rig.fingerBaseWorld[1]!, rig.fingerTipWorld[1]!, waterY, crossTmp);
+    oldest.x = hasCross ? crossTmp.x : rig.palmCenterWorld.x;
+    oldest.z = hasCross ? crossTmp.z : rig.palmCenterWorld.z;
+    oldest.age = 0;
+    oldest.strength = submersion;
+  }
+
+  rig.palmFoam.x = rig.palmCenterWorld.x;
+  rig.palmFoam.z = rig.palmCenterWorld.z;
+  rig.palmFoam.strength = THREE.MathUtils.clamp(submersion * 0.9 + rig.entrySplash * 0.85, 0, 1);
+}
+
+export { crossingWorld as fingerCrossingWorld };

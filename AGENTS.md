@@ -71,3 +71,8 @@ own and became the base.
 - **Reference-first dispatch** (Wyatt, 2026-12-30): when a brief depends on an external reference repo, Lucy personally reads the key source files first, forms her own distilled design and acceptance criteria, and only then assigns the specialist job with an accurate brief. Never merely forward repo references or rely solely on a delegated research summary.
 
 - **Reuse before rebuild** (Wyatt, 2026-12-30): before building any subsystem, check whether a mature project/library already solves that basic layer. Lucy personally reads key source/API, then adopts it if licence, bundle size, phone performance and architecture fit. Build custom only with the mismatch documented. Current verdicts stand: Three.js adopted; cannon-es/Rapier reference-only (one board on analytic wave needs custom buoyancy/inertia reading the same equation); surf projects are references, not drop-in libraries (surf-js no licence/monolith, ShoreBreak heavy FFT/shore, Ultra-Water FFT/photoreal). Core product logic — wave geometry/quality judgement, catch window, movement inertia, board buoyancy tuning — is self-built because that is the game itself, not generic basic code.
+
+
+## Model policy update (2026-12-30, Wyatt)
+
+All WorkBuddy tasks use DeepSeek-V4.1-Flash only. Do not use Kimi until Wyatt says otherwise (Kimi credit consumption too high: arms rounds 143.78 + 178.54 credits vs DeepSeek 39.48 for comparable work). Arms work paused; resume with P02 paddle gameplay.

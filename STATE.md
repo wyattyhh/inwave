@@ -26,4 +26,5 @@
 - Spec proposed defaults remain working assumptions in the tunable parameter set until Wyatt tunes/freezes them (set rhythm, palette, board look, sun curve, sound toggle placement, corner identity, first-visit hint).
 
 ## Recently done
+- 2026-12-30 (local WorkBuddy session, UNCOMMITTED, not pushed): Replaced procedural tube/ball arms with CC0 MakeHuman-derived SkinnedMesh arms + hands (`src/arms.ts`, `src/arm-mesh-data.ts`; 1500 tris / 752 verts, 18 bones/arm, embedded ~15.6KB gzip). Three-band toon skin material; stroke cycle driven by existing movement dynamics + `setMovementState`; pull knifes open hands into the surface with lacy fingertip waterline foam. Verified typecheck, 23/23 tests, build 175.34KB gzip (+17.43KB over base `d84cbb4` 157.91KB). Noon `time=12` review captures and harsh self-judge notes live outside repo in `/workspace/arm-review/` and `/workspace/inwave-makehuman-arms.patch`. Local DeepSeek arms fix noted by Wyatt was absent from remote base `d84cbb4`.
 - 2026-12-30 — Project defined point by point with Wyatt; repo created; constitution, spec, plan approved; task slices written. Three.js accepted, budget 300KB gzip / 2s first frame.

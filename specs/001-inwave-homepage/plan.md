@@ -88,7 +88,7 @@ Set generator: explicit scheduling (not interference simulation) for rhythm cont
 - **Parity test**: CPU wave height vs GPU shader height at sampled points.
 - **Deterministic visual review**: `?seed=` + `?time=` freeze conditions for screenshots at each milestone; Wyatt reviews the actual page on preview URLs, not screenshots alone.
 - **Budget checks**: bundle size script; FPS meter inside the tune panel.
-- **Milestone gates**: M1–M5 as in spec 001; each ends with Wyatt playing the preview and nodding. No milestone starts before the previous gate passes.
+- **Milestone gates**: M1–M5 as in spec 001; each ends with Wyatt playing the preview and nodding, and each passed milestone is then deployed to the inwave.cc root homepage (owner decision, 2026-12-30). No milestone starts before the previous gate passes.
 
 ## Division of labour in execution
 

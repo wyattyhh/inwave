@@ -19,4 +19,4 @@ Spec-driven, agent-operated, owner-decided:
 
 ## Deployment
 
-Cloudflare Pages from this repo. Preview URLs during development; replaces the inwave.cc homepage only at the final milestone.
+Cloudflare Pages from this repo. Preview URLs for work in progress; every passed milestone deploys to the inwave.cc root homepage.

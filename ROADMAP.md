@@ -27,7 +27,7 @@ Each milestone is done only when Wyatt has played it and nodded.
 - [ ] Procedural ocean sound, click toggle, default off
 - [ ] `?tune` parameter panel; defaults frozen from Wyatt's tuning
 - [ ] Corner identity: inwave, GitHub link, Wyatt
-- [ ] Deploy to inwave.cc root, replacing the current homepage
+- [ ] Final production polish on inwave.cc (live on the root homepage since the M1 gate; each passed milestone deploys there)
 
 ## Later / parking lot
 - Left-hand wave / direction switch (parameter hook left in place)

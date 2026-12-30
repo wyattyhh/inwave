@@ -113,7 +113,7 @@ Desktop: hold the left mouse button and drag. Mobile: touch drag. No other input
 ## Deployment
 
 - Repo: public GitHub repo `inwave` (wyattyhh/inwave).
-- Cloudflare Pages auto-deploy. Preview URLs for acceptance during development; the inwave.cc root homepage is replaced only at the final milestone.
+- Cloudflare Pages auto-deploy. After every milestone passes Wyatt's playtest gate, that milestone is deployed to the inwave.cc root homepage (owner decision, 2026-12-30). Between milestones, work in progress stays on preview URLs.
 
 ## Milestones and acceptance gates
 
@@ -123,7 +123,7 @@ Each milestone proceeds only after Wyatt has played it and nodded.
 - **M2 Wave selection**: reading cues, interruptible turn, catch judgement. Verifies timing feel.
 - **M3 Riding**: pop-up, gaze steering, shoulder travel, cutback. Verifies glide feel.
 - **M4 Paddle back**: return to the lineup, push-over, turtle-roll, auto repositioning. Verifies the full loop.
-- **M5 Finish**: sound, `?tune` panel, corner identity, deploy over the homepage.
+- **M5 Finish**: sound, `?tune` panel, corner identity, final production polish on the homepage.
 
 ## Division of labour
 

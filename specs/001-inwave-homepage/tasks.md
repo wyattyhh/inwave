@@ -3,7 +3,7 @@
 > Status: Gate 4. Plan approved by Wyatt on 2026-12-30 (Three.js accepted; budget gzip ≤ 300KB, first frame ≤ 2s).
 > Spec proposed defaults remain working assumptions inside the tunable parameter set until Wyatt tunes/freezes them.
 > Slices are ordered and independently verifiable. One slice at a time; a slice is done only when its verification passes.
-> Milestone gates: Wyatt plays the preview and nods before the next milestone starts.
+> Milestone gates: Wyatt plays the preview and nods before the next milestone starts; each passed milestone is then deployed to the inwave.cc root homepage (owner decision, 2026-12-30).
 
 ## Conventions
 
@@ -54,10 +54,10 @@
 ### 1.7 Boot sequence, tune panel (basic), preview deploy
 - Role: Lucy
 - Depends: 1.4–1.6
-- Deliverable: progressive boot (calm sea + surfer first frame, wave system fades in), `?tune` panel as a dynamically imported chunk (set rhythm, good-wave share, height range, peel distribution, FPS meter), Cloudflare Pages preview deployment from GitHub.
+- Deliverable: progressive boot (calm sea + surfer first frame, wave system fades in), `?tune` panel as a dynamically imported chunk (set rhythm, good-wave share, height range, peel distribution, FPS meter), Cloudflare Pages deployment from GitHub (preview for work in progress; production root inwave.cc updated at each passed milestone gate).
 - Verify: first frame ≤ 2s on throttled 4G profile; normal-visitor bundle excludes the tune chunk and stays ≤ 300KB gzip; preview URL opens on Wyatt's iPhone.
 
-**M1 gate**: Wyatt opens the preview, lies prone watching sets roll in at the real time of day, and nods — or sends it back with tuning notes.
+**M1 gate**: Wyatt opens the preview, lies prone watching sets roll in at the real time of day, and nods — or sends it back with tuning notes. On the nod, M1 deploys to the inwave.cc root homepage, replacing the current wave page.
 
 ---
 
@@ -137,10 +137,10 @@
 - Deliverable: bottom-left small semi-transparent `inwave · GitHub · Wyatt` (proposed default), GitHub link, one-line first-visit hint fading after the first paddle.
 - Verify: links tappable without triggering drag; hint shows once, never returns; composition holds on phone portrait/landscape.
 
-### 5.4 Final QA and production deploy
+### 5.4 Final QA and production polish
 - Role: Lucy; Wyatt approves the switch explicitly
-- Deliverable: device pass (Wyatt's iPhone + desktop), performance pass (bundle, first frame, FPS), reduced-motion respect check, Cloudflare Pages production deploy replacing the inwave.cc root homepage, rollback note (previous homepage retained in git history of inwave-home).
-- Verify: inwave.cc opens into the sea within budget on 4G; Wyatt plays production and nods. **Replacing the homepage happens only on his explicit word.**
+- Deliverable: device pass (Wyatt's iPhone + desktop), performance pass (bundle, first frame, FPS), reduced-motion respect check, final production polish on inwave.cc (live since the M1 gate), rollback note (each milestone is a git tag; rollback is redeploying the previous tag).
+- Verify: inwave.cc opens into the sea within budget on 4G; Wyatt plays production and nods.
 
 **M5 gate**: inwave.cc is the game. Done means Wyatt leaves it open as a screensaver.
 

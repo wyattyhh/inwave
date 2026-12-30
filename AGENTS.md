@@ -8,7 +8,7 @@
 - What it is: a first-person surf-selection game that is the inwave.cc homepage. Prone on a mid-length board at an offshore reef break; judge waves by glitter and shape, turn, paddle, catch, ride the shoulder with gaze steering, paddle back out. No score, no failure; doubles as a screensaver.
 - Positioning: purely for fun, run with professional project management as deliberate practice. The owner (Wyatt) makes every product decision; agents propose, research, and execute.
 - Stack: no framework, zero external assets. Three.js (WebGL2 renderer) flat-colour rendering with custom shaders; analytic parametric reef wave field + a few Gerstner waves. Procedural audio.
-- Deploy target: Cloudflare Pages from GitHub; preview URLs during development, replaces inwave.cc root only at the final milestone.
+- Deploy target: Cloudflare Pages from GitHub; preview URLs for work in progress, and every passed milestone deploys to the inwave.cc root homepage.
 
 ## Cold start protocol
 1. Read `STATE.md` (where we are), `ROADMAP.md` (where we are going).
@@ -44,7 +44,7 @@ Every feature goes through four gates. Do not skip gates; do not write code befo
 - Dev: `npm run dev` (esbuild serve, from Gate 4)
 - Test: `npm test` (`node --test`, from Gate 4)
 - Build: `npm run build` (single bundle + size check, from Gate 4)
-- Deploy: Cloudflare Pages (preview per push; production only at final milestone)
+- Deploy: Cloudflare Pages (preview per push; production root updated at each passed milestone gate)
 
 ## Shutdown protocol (every session, no exceptions)
 1. Update `STATE.md`: what changed, what is verified, what is next, what is blocked.

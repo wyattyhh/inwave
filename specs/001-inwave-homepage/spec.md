@@ -5,7 +5,7 @@
 
 ## What this is
 
-The inwave.cc homepage is a first-person surfing game. The player lies prone on a mid-length board, drifting in the lineup of a reef break far from shore (reference: Baby Reef, Sanur, Bali), with only sea and horizon around. Waves arrive in sets from far away; the player judges by glitter and wave shape which one is good, turns at the right moment, paddles to catch it, stands up and rides along the shoulder, then paddles back out to the lineup.
+The inwave.cc homepage is a first-person surfing game. The player lies prone on a 7'8" funboard, drifting in the lineup of a reef break far from shore (reference: Baby Reef, Sanur, Bali), with only sea and horizon around. Waves arrive in sets from far away; the player judges by glitter and wave shape which one is good, turns at the right moment, paddles to catch it, stands up and rides along the shoulder, then paddles back out to the lineup.
 
 It is also a screensaver: do nothing and just lie there watching waves pass, zoning out. No start, no end, no score, no failure, no psychological pressure.
 

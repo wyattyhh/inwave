@@ -27,7 +27,23 @@ the same job, compare the result.
 | Unit tests | 19 passing | none written |
 | Files | 9 modules | 4 modules |
 
-## Visual comparison
+## Visual comparison (browser inspection, same seed, noon, 16s wait)
 
-Pending browser inspection (same seed, noon, 16s wait) and Wyatt's
-own playtest on his phone — his verdict decides.
+- **Sea**: Lucy wins narrowly — deeper teal, more contrast; Kimi's
+  lighter turquoise is cheerful but flatter. Both too textureless.
+- **Glitter**: Lucy wins decisively — dense sparkle path; Kimi's sea
+  is essentially glitter-free and lifeless.
+- **Board**: split — Kimi wins size/composition and curved outline;
+  Lucy wins surface detail (wax speckle, stripe). Lucy's board reads
+  oversized and plank-like in frame.
+- **Arms/hands**: Lucy wins clearly — smooth and organic; Kimi's hand
+  is blocky, plank-fingered, mannequin-like.
+- **Wave readability**: neither — at this timestamp both show flat
+  water with only a distant foam smear. Shared biggest problem:
+  a readable wave must be present far more of the time.
+- **Overall**: Lucy version ahead on depth and believability; Kimi
+  version cleaner and tidier but emptier and cruder.
+
+Wyatt's own playtest verdict still decides which base continues.
+Merge candidates either way: Kimi's board proportion/camera height
+into Lucy's scene; wave-presence/readability work before M2.

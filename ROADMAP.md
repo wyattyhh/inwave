@@ -1,0 +1,34 @@
+# Roadmap
+
+Each milestone is done only when Wyatt has played it and nodded.
+
+## Milestone 1 — Screensaver
+- [ ] Open the page and already be prone in the sea: calm sea + board tip + hands first frame, wave system fades in
+- [ ] Analytic reef wave field: sets, right-hand peel, random quality (peel angle)
+- [ ] Real-time sky/sea colour (noon glitter, sunset gold, moonlight + stars with brightness floor)
+- [ ] Seconds-fast load within budget
+
+## Milestone 2 — Wave selection
+- [ ] Wave-reading visual cues (shoulder shape, peak, face darkening, set rhythm, glitter break)
+- [ ] Turn-around animation, interruptible, stops at intermediate angle; push up again to paddle
+- [ ] Paddling and catch judgement; missing a wave does nothing
+
+## Milestone 3 — Riding
+- [ ] Auto pop-up on catch, viewpoint rises, feet and board visible looking down
+- [ ] Gaze steering: look at shoulder / shore / back; trim up and down the face; cutback
+- [ ] Ride ends back into prone, no wipeout punishment
+
+## Milestone 4 — Paddle back out
+- [ ] Paddle back to the lineup
+- [ ] Push over small waves, turtle-roll big ones (mid-length board)
+- [ ] Auto paddle-back to position after being pushed; no drift when idle
+
+## Milestone 5 — Finish
+- [ ] Procedural ocean sound, click toggle, default off
+- [ ] `?tune` parameter panel; defaults frozen from Wyatt's tuning
+- [ ] Corner identity: inwave, GitHub link, Wyatt
+- [ ] Deploy to inwave.cc root, replacing the current homepage
+
+## Later / parking lot
+- Left-hand wave / direction switch (parameter hook left in place)
+- Weather or real swell data (explicitly out for now)

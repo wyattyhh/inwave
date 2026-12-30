@@ -1,0 +1,53 @@
+# AGENTS.md — Agent Operating Contract
+
+> Any AI agent (Lucy/Muse, WorkBuddy models, OpenCode, others) working in this repo
+> follows this contract. Read this file, `STATE.md`, and the active spec before writing code.
+
+## Project
+- Name: inwave
+- What it is: a first-person surf-selection game that is the inwave.cc homepage. Prone on a mid-length board at an offshore reef break; judge waves by glitter and shape, turn, paddle, catch, ride the shoulder with gaze steering, paddle back out. No score, no failure; doubles as a screensaver.
+- Positioning: purely for fun, run with professional project management as deliberate practice. The owner (Wyatt) makes every product decision; agents propose, research, and execute.
+- Stack: no framework, zero external assets. WebGL2 flat-colour rendering; analytic parametric reef wave field + a few Gerstner waves. Procedural audio.
+- Deploy target: Cloudflare Pages from GitHub; preview URLs during development, replaces inwave.cc root only at the final milestone.
+
+## Cold start protocol
+1. Read `STATE.md` (where we are), `ROADMAP.md` (where we are going).
+2. Read the active feature spec under `specs/` named in STATE.md.
+3. Check `decisions/` before re-litigating a settled choice.
+4. Read `.specify/memory/constitution.md`. The north star outranks every feature idea.
+
+## Spec-driven workflow (Spec Kit)
+Every feature goes through four gates. Do not skip gates; do not write code before Gate 3.
+1. **Constitution** — `.specify/memory/constitution.md`: non-negotiable principles. Changes need owner approval.
+2. **Specify** — `specs/<nnn>-<feature>/spec.md`: user stories, acceptance criteria, out of scope. No tech choices here.
+3. **Plan** — `specs/<nnn>-<feature>/plan.md`: architecture, data model, contracts, risks, verification strategy.
+4. **Tasks** — `specs/<nnn>-<feature>/tasks.md`: ordered, independently verifiable slices. Implement one slice at a time.
+
+## Roles
+- **Wyatt (owner)**: all product decisions; milestone acceptance by playing it himself.
+- **Lucy (orchestrator)**: specs, plans, task briefs, integration, tests, commits, deployment, acceptance checks. Rejects work that misses the spec.
+- **WorkBuddy models** (called in parallel via the VM gateway): five specialist roles — wave-field algorithm, rendering/visual, input & state machine, audio, test/acceptance. Visual work: Kimi K3.2 Flash. Logic work: DeepSeek V4.1 Flash. Models produce proposals and code; Lucy lands files and verifies. Models never commit directly.
+
+## Working rules
+- Smallest usable slice first. Ship, verify, then extend.
+- Every slice ends with a runnable verification (test, script, or manual checklist in tasks.md). "Looks done" is not done.
+- The rendered wave and the gameplay wave are the same equation. Never fake wave quality visually or secretly correct the catch judgement.
+- One input only (mouse hold-drag / touch drag). Corner links and the sound toggle are the only exceptions.
+- Performance budget is a hard gate: gzip ≤ 200KB, first frame ≤ 1s, 60fps on a mid-range phone. First frame is calm sea + prone surfer; the wave system fades in after.
+- All feel parameters are tunable via `?tune`; defaults must be right out of the box. The panel never shows to normal visitors.
+- Consequential choices are recorded in `decisions/` before implementation.
+- Never commit secrets. `.env` stays local; `.env.example` documents required keys.
+- If a requirement is ambiguous and the choice is expensive to reverse, ask the owner. Otherwise propose a default, label it as a proposal, and record it in the spec's pending-defaults list.
+
+## Commands
+- Install: none (no framework, no dependencies planned)
+- Dev: TBD in plan (static file server)
+- Test: TBD in plan
+- Build: TBD in plan (single-file bundle target)
+- Deploy: Cloudflare Pages (preview per push; production only at final milestone)
+
+## Shutdown protocol (every session, no exceptions)
+1. Update `STATE.md`: what changed, what is verified, what is next, what is blocked.
+2. Append one entry to `journal/YYYY-MM-DD.md`: done, decisions, surprises, open questions.
+3. Tick completed items in `ROADMAP.md` and the active `tasks.md`.
+4. Commit with a message that says why, not just what. Leave the tree green or say exactly why not in STATE.md.

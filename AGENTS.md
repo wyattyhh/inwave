@@ -76,3 +76,6 @@ own and became the base.
 ## Model policy update (2026-12-30, Wyatt)
 
 All WorkBuddy tasks use DeepSeek-V4.1-Flash only. Do not use Kimi until Wyatt says otherwise (Kimi credit consumption too high: arms rounds 143.78 + 178.54 credits vs DeepSeek 39.48 for comparable work). Arms work paused; resume with P02 paddle gameplay.
+
+## Autonomous continuation (2026-12-30, Wyatt)
+Keep working through milestones without waiting to be told: dispatch next slice (DeepSeek only), harsh-verify, deploy preview, report at gates. Only stop for Wyatt playtest gate, paid-plan decisions, or blockers only he can clear.

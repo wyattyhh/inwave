@@ -154,13 +154,25 @@ float noise2(vec2 p) {
 void main() {
   vec3 n = normalize(vNormalW);
   vec3 viewDir = normalize(cameraPosition - vWorld);
+  vec2 chopUv = vWorld.xz * vec2(2.6, 4.8) + vec2(uTime * 0.9, -uTime * 1.3);
+  float chopX = noise2(chopUv + vec2(0.12, 0.0)) - noise2(chopUv - vec2(0.12, 0.0));
+  float chopZ = noise2(chopUv + vec2(0.0, 0.12)) - noise2(chopUv - vec2(0.0, 0.12));
+  float chopFade = 1.0 - smoothstep(35.0, 170.0, vViewDist);
+  n = normalize(n + vec3(chopX, 0.0, chopZ) * 0.55 * chopFade);
   float shallow = smoothstep(-0.45, 0.9, vHeight);
-  vec3 col = mix(uSeaDeep, uSeaShallow, shallow * 0.72);
+  vec3 deepTone = uSeaDeep * vec3(0.76, 0.87, 1.04);
+  vec3 shallowTone = uSeaShallow * vec3(0.88, 0.97, 1.03);
+  vec3 col = mix(deepTone, shallowTone, shallow * 0.58);
+  float troughDepth = 1.0 - smoothstep(-0.8, 0.35, vHeight);
+  col = mix(col, deepTone, troughDepth * 0.18);
 
   float band = floor((vHeight + 1.5) * 5.0) / 5.0;
-  col = mix(col, uSeaShallow, clamp(band * 0.22, 0.0, 0.25));
+  col = mix(col, shallowTone, clamp(band * 0.16, 0.0, 0.18));
   float steepFace = clamp(vFace * 1.85 + max(0.0, -n.z) * 0.45, 0.0, 1.0);
-  col = mix(col, uFaceDark, smoothstep(0.08, 0.58, steepFace) * 0.97);
+  col = mix(col, uFaceDark * vec3(0.86, 0.95, 1.04), smoothstep(0.08, 0.58, steepFace) * 0.97);
+  float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 4.0);
+  float grazingReflection = fresnel * (0.3 + 0.25 * smoothstep(45.0, 220.0, vViewDist));
+  col = mix(col, uSkyHorizon, clamp(grazingReflection * (1.0 - steepFace * 0.65), 0.0, 0.32));
 
   float laceNoise = noise2(vWorld.xz * vec2(0.85, 1.7) + vec2(uTime * 0.22, -uTime * 0.5));
   float fineNoise = noise2(vWorld.xz * 4.2 - vec2(uTime * 0.7, uTime * 1.1));
@@ -172,11 +184,15 @@ void main() {
   col = mix(col, uFoam, clamp(crestLine * 1.15, 0.0, 1.0));
 
   vec3 halfVec = normalize(uSunDir + viewDir);
-  float spec = max(dot(n, halfVec), 0.0);
-  float glitterNoise = noise2(vWorld.xz * 7.0 + vec2(uTime * 1.9, -uTime * 2.3));
-  float glitter = smoothstep(0.986, 0.998, spec + glitterNoise * 0.032 - 0.016);
+  float ndh = max(dot(n, halfVec), 0.0);
+  float spec = pow(ndh, 64.0);
+  float sheen = pow(ndh, 14.0);
+  float glitterNoise = noise2(vWorld.xz * vec2(5.0, 11.0) + vec2(uTime * 1.4, -uTime * 1.8));
+  float glitterPatch = noise2(vWorld.xz * vec2(0.55, 1.1) + vec2(uTime * 0.3, -uTime * 0.45));
+  float glitter = smoothstep(0.28, 0.78, spec * (0.65 + glitterNoise * 0.9));
+  glitter *= smoothstep(0.3, 0.72, glitterPatch) * (0.45 + 0.55 * glitterNoise);
   glitter *= uGlitterStrength * (1.0 - clamp(vFace * 1.8 + vFoam, 0.0, 1.0));
-  col = mix(col, uGlitter, glitter);
+  col = mix(col, uGlitter, clamp(sheen * 0.09 * uGlitterStrength + glitter * 0.85, 0.0, 0.9));
 
   float fog = smoothstep(95.0, 285.0, vViewDist);
   col = mix(col, uSkyHorizon, fog);

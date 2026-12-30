@@ -36,3 +36,7 @@ At the M1 gate, Wyatt and Lucy review this table and decide:
 3. **Drop** — Lucy does everything; credits saved for other uses.
 
 Criteria: acceptance rate, time saved vs cost across M1 slices, credits per landed slice, and whether the practice value (professional multi-agent management training) still justifies any overhead.
+
+| 2026-12-30 | M1 fixes | Kimi K3.2 Flash | Logo/water-contact/arms/face-contrast diff | 6.33 | edited | cost | Full-file rewrite truncated at token limit; diff retry malformed/truncated; hunks applied manually by Lucy. Lesson: small exact-replacement tasks only |
+| 2026-12-30 | M1 fixes | DeepSeek V4.1 Flash | Wave-presence logic fix | 2.2 | rejected | cost | Output truncated to a 48-char fragment (thinking budget). Re-dispatched to Kimi: scheduling fix landed cleanly (2.77 credits) |
+| 2026-12-30 | ocean | Kimi K3.2 Flash | Deeper/real ocean surface, exact-replacement JSON | 0.65 | edited | saved | 5/5 replacements applied cleanly; new dispatch format works |

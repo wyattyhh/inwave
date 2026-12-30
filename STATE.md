@@ -3,13 +3,13 @@
 > Updated at the end of every working session. This is the single source of truth for "where are we".
 
 ## Now
-- Phase: Gate 2 — Specify (spec 001 draft written, awaiting Wyatt's review)
+- Phase: Gate 3 — Plan (plan 001 draft written, awaiting Wyatt's review; spec proposed defaults still pending approval, treated as working assumptions)
 - Active spec: `specs/001-inwave-homepage/spec.md`
 - Last verified: WorkBuddy gateway in the VM answers parallel model calls (Kimi K3.2 Flash and DeepSeek V4.1 Flash both replied in <1s on 2026-12-30; credits 3092/3414). Wave-generation research done, in `docs/wave-research.md`.
 
 ## Next
-1. Wyatt reviews constitution + spec 001, approves or amends (especially the proposed-defaults list).
-2. Then Gate 3: write `plan.md`. Then Gate 4: `tasks.md`. No code before Gate 3.
+1. Wyatt reviews plan 001 and its five approval items, plus the spec's proposed defaults.
+2. Then Gate 4: write `tasks.md` as independently verifiable slices. No code before Gate 4.
 
 ## Blocked / open questions
 - Proposed defaults in spec 001 awaiting owner approval (set rhythm, palette, board look, sun curve, sound toggle placement, corner identity, first-visit hint, performance budget).

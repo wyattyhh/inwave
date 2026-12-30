@@ -68,7 +68,7 @@ Logic slices go to DeepSeek V4.1 Flash (night discount preferred),
 visual slices to Kimi K3.2 Flash. Repo is private: briefs ship a
 source snapshot; agents return unified diffs; Lucy lands/verifies.
 
-### P01 Wave geometry core — DeepSeek (logic)
+### P01 Wave geometry core — done 2026-12-30 (logic + scene integration; 24/24 tests, 179.3KB gzip / 300KB)
 - Deliverable: `src/wave.ts` refactor, zero Three.js dependency.
   Multi-parameter wave (peel angle, peel speed, height, steepness,
   shoulder length, consistency — independent, never one score);

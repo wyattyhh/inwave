@@ -11,9 +11,20 @@ export interface Params {
   lullMin: number; // seconds between sets
   lullMax: number;
   // Wave generation
-  goodWaveShare: number; // 0..1, peel angle in the comfortable band
+  goodWaveShare: number; // 0..1, waves in the good + exceptional classes
+  // Independent wave geometry parameters (never collapsed into one score).
+  peelAngleMin: number; // degrees, 0 closeout .. 66+ long wall
+  peelAngleMax: number;
+  peelSpeedMin: number; // m/s the breaking front advances along the wave
+  peelSpeedMax: number;
   heightMin: number; // metres
   heightMax: number;
+  steepnessMin: number; // 0..1 face steepness
+  steepnessMax: number;
+  shoulderLengthMin: number; // metres of unbroken rideable wall
+  shoulderLengthMax: number;
+  consistencyMin: number; // 0..1 along-crest regularity
+  consistencyMax: number;
   periodMin: number; // seconds
   periodMax: number;
   peakJitter: number; // metres either side of the reef peak band centre
@@ -38,8 +49,18 @@ export const DEFAULT_PARAMS: Params = {
   lullMin: 20,
   lullMax: 45,
   goodWaveShare: 0.35,
+  peelAngleMin: 2,
+  peelAngleMax: 70,
+  peelSpeedMin: 1.2,
+  peelSpeedMax: 3.6,
   heightMin: 0.6,
   heightMax: 1.6,
+  steepnessMin: 0.2,
+  steepnessMax: 1,
+  shoulderLengthMin: 14,
+  shoulderLengthMax: 52,
+  consistencyMin: 0.35,
+  consistencyMax: 1,
   periodMin: 9,
   periodMax: 14,
   peakJitter: 18,

@@ -21,6 +21,8 @@ const hourOverride = Number.isFinite(timeValue) ? timeValue : undefined;
 const tRaw = search.get("t");
 const tValue = tRaw === null ? NaN : Number(tRaw);
 const startOffset = Number.isFinite(tValue) ? tValue : 0;
+// ?still freezes time at ?t= for deterministic review screenshots.
+const still = search.has("still");
 
 const canvas = document.querySelector<HTMLCanvasElement>("#scene");
 if (!canvas) throw new Error("Canvas #scene not found");
@@ -43,8 +45,8 @@ let frames = 0;
 
 function frame(now: number) {
   const elapsed = (now - start) / 1000;
-  const t = elapsed + startOffset;
-  const waveFade = Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
+  const t = still ? startOffset : elapsed + startOffset;
+  const waveFade = still ? 1 : Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
   const palette = paletteAt(new Date(), hourOverride);
 
   scene.update(t, palette, field, params, waveFade);

@@ -9,11 +9,7 @@ import {
   type ArmRig,
 } from "./arms.ts";
 import {
-  BREAK_LEAD,
-  REEF_SHAPE,
-  peelFrontX,
   seaHeight,
-  waveSpeed as waveSpeedForShader,
   stepBoard,
   initialBoardState,
   type BoardState,
@@ -21,8 +17,10 @@ import {
   type Palette,
   type WaveField,
 } from "./wave.ts";
+import { MAX_WAVES, packWaves, seaHeightGlsl, waveFieldGlsl } from "./render/wave-glsl.ts";
 
-const MAX_WAVES = 16;
+const WAVE_GLSL = waveFieldGlsl();
+const SEA_GLSL = seaHeightGlsl();
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
@@ -30,69 +28,17 @@ const tmpC = new THREE.Vector3();
 const seaVertex = /* glsl */ `
 uniform float uTime;
 uniform float uWaveFade;
-uniform int uWaveCount;
-uniform vec4 uWaves[${MAX_WAVES}];
-uniform vec4 uWaveMeta[${MAX_WAVES}]; // peakX, frontX, peelDir(+/-1), waveSpeed
 uniform float uHeave;
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying float vHeight;
 varying float vViewDist;
 
-float waveSpeedGlsl(float period) {
-  return clamp(0.45 * period, 3.5, 6.5);
-}
-
-// Mirrors seaHeight() in wave.ts so the board floats on the rendered surface.
-float baseHeight(vec2 p, float t) {
-  float h = 0.115 * sin(0.071 * p.x + 0.113 * p.y - 0.56 * t);
-  h += 0.075 * sin(-0.094 * p.x + 0.079 * p.y - 0.47 * t + 1.7);
-  h += 0.043 * sin(0.19 * p.x + 0.21 * p.y - 1.08 * t + 3.1);
-  h += 0.024 * sin(-0.31 * p.x + 0.27 * p.y - 1.51 * t + 0.4);
-  return h * uHeave;
-}
-
-// Mirrors WaveField.sample() height in wave.ts from the shared uniforms.
-float analyticHeight(vec2 p) {
-  float h = 0.0;
-  for (int i = 0; i < ${MAX_WAVES}; i++) {
-    if (i >= uWaveCount) break;
-    vec4 w = uWaves[i];
-    vec4 m = uWaveMeta[i];
-    float speed = m.w;
-    float wavelength = speed * w.z;
-    float d = p.y - (uTime - w.x) * speed;
-    if (abs(d) > wavelength * 0.55) continue;
-
-    float behindFront = m.z * (m.y - p.x);
-    float aheadFront = -behindFront;
-    float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
-    float envelope = aheadFront >= 0.0
-      ? 1.0 - ${REEF_SHAPE.shoulderTaperDrop.toFixed(2)} * smoothstep(shoulderLen * ${REEF_SHAPE.shoulderTaperStart.toFixed(2)}, shoulderLen, aheadFront)
-      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -aheadFront);
-    if (envelope <= 0.01) continue;
-
-    float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
-    float heightBroken = smoothstep(-1.5, 4.5, behindFront) * smoothstep(0.0, 1.5, age);
-    float broken = heightBroken;
-    float widthBack = max(wavelength * ${REEF_SHAPE.backRatio.toFixed(2)}, ${REEF_SHAPE.backMin.toFixed(1)});
-    float widthFace = max(wavelength * ${REEF_SHAPE.faceRatio.toFixed(2)}, ${REEF_SHAPE.faceMin.toFixed(1)});
-    float width = d > 0.0 ? widthFace : widthBack;
-    float profile = exp(-(d * d) / (width * width));
-    float foamHalfWidth = max(${REEF_SHAPE.foamWidthMin.toFixed(1)}, wavelength * ${REEF_SHAPE.foamWidthRatio.toFixed(3)});
-    float ageInFront = max(behindFront, 0.0);
-    float billowDz = (d - ${REEF_SHAPE.foamCenter.toFixed(2)}) / (foamHalfWidth * 1.2);
-    float billow = ${REEF_SHAPE.billowHeight.toFixed(2)} * broken * envelope * exp(-ageInFront / ${REEF_SHAPE.billowDecay.toFixed(1)}) * exp(-billowDz * billowDz);
-    float spent = smoothstep(12.0, 28.0, ageInFront);
-    float collapse = heightBroken * (${REEF_SHAPE.pocketCollapse.toFixed(2)} + ${REEF_SHAPE.spentCollapse.toFixed(2)} * spent);
-    float shoal = 1.12 + 0.3 * smoothstep(w.x - 32.0, w.x - 5.0, uTime);
-    h += w.y * ${REEF_SHAPE.heightScale.toFixed(2)} * shoal * profile * envelope * (1.0 - collapse) + billow;
-  }
-  return h;
-}
+${WAVE_GLSL}
+${SEA_GLSL}
 
 float totalHeight(vec2 p) {
-  return baseHeight(p, uTime) + analyticHeight(p) * uWaveFade;
+  return baseHeight(p, uTime) * uHeave + sampleFieldGlsl(p, uTime).x * uWaveFade;
 }
 
 void main() {
@@ -123,14 +69,13 @@ uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uGlitterStrength;
 uniform float uWaveFade;
-uniform int uWaveCount;
-uniform vec4 uWaves[${MAX_WAVES}];
-uniform vec4 uWaveMeta[${MAX_WAVES}];
 uniform vec4 uHandSplash[20]; // per hand: 4 finger-entry puffs + 1 palm contact patch + 5 wake churn patches
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying float vHeight;
 varying float vViewDist;
+
+${WAVE_GLSL}
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -151,65 +96,33 @@ void main() {
   if (nGeo.y < 0.0) nGeo = -nGeo;
   vec3 viewDir = normalize(cameraPosition - vWorld);
 
-  // Per-pixel analytic wave masks from the exact equations in wave.ts, so the
-  // peel-front edge between clean face and whitewater stays razor sharp.
-  float foamField = 0.0;
-  float faceField = 0.0;
-  float cleanLipField = 0.0;
-  float fPx = 360.0 / 0.6745085; // 720p focal length at 68 deg vertical FOV
+  // Per-pixel analytic wave masks from the exact equations in wave.ts
+  // (generated GLSL mirror), so the peel-front edge between clean face and
+  // whitewater stays razor sharp and matches CPU queries.
+  vec4 surf = vec4(0.0);
+  float foamAge = 0.0;
+  float foamBehind = 0.0;
+  float crestField = 0.0;
   for (int i = 0; i < ${MAX_WAVES}; i++) {
     if (i >= uWaveCount) break;
-    vec4 w = uWaves[i];
-    vec4 m = uWaveMeta[i];
-    float zc = (uTime - w.x) * m.w;
-    float d = vWorld.z - zc;
-    float wavelength = m.w * w.z;
-    if (abs(d) > wavelength * 0.55) continue;
-    float behindFront = m.z * (m.y - vWorld.x);
-    float aheadFront = -behindFront;
-    float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
-    float envelope = aheadFront >= 0.0
-      ? 1.0 - ${REEF_SHAPE.shoulderTaperDrop.toFixed(2)} * smoothstep(shoulderLen * ${REEF_SHAPE.shoulderTaperStart.toFixed(2)}, shoulderLen, aheadFront)
-      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -aheadFront);
-    if (envelope <= 0.01) continue;
-    float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
-    float heightBroken = smoothstep(-1.5, 4.5, behindFront) * smoothstep(0.0, 1.5, age);
-    float broken = heightBroken;
-    float peelTurbulence = (noise2(vWorld.xz * 0.85) - 0.5) * 2.2;
-    float foamBroken = smoothstep(-0.5, 1.8, behindFront + peelTurbulence) * smoothstep(0.0, 1.5, age);
-    float unbroken = 1.0 - broken;
-
-    float widthFace = max(wavelength * ${REEF_SHAPE.faceRatio.toFixed(2)}, ${REEF_SHAPE.faceMin.toFixed(1)});
-    float faceBand = smoothstep(-0.2, 2.2, d) * (1.0 - smoothstep(widthFace * 1.05, widthFace * 2.0, d));
-    float approachGate = 0.7 + 0.3 * smoothstep(10.0, 26.0, -zc);
-    faceField = max(faceField, faceBand * envelope * unbroken * approachGate);
-
-    float foamWidth = max(${REEF_SHAPE.foamWidthMin.toFixed(1)}, wavelength * ${REEF_SHAPE.foamWidthRatio.toFixed(3)});
-    float foamDz = d - ${REEF_SHAPE.foamCenter.toFixed(2)};
-    float dzGate = exp(-(foamDz * foamDz) / (foamWidth * foamWidth));
-    float laceGate = smoothstep(0.0, 1.8, behindFront) *
-      exp(-max(behindFront, 0.0) / ${REEF_SHAPE.laceDecay.toFixed(1)}) *
-      (1.0 - smoothstep(15.0, 25.0, behindFront));
-    foamField = max(foamField, foamBroken * envelope * dzGate * laceGate * 1.85);
-
-    // Bright crest lip line on the clean unbroken face ahead of the peel front,
-    // placed a few pixels below the crest silhouette tangent so it sits backed
-    // by dark face water rather than anti-aliasing into the sky.
-    float shoal = 1.12 + 0.3 * smoothstep(w.x - 32.0, w.x - 5.0, uTime);
-    float hPeak = w.y * ${REEF_SHAPE.heightScale.toFixed(2)} * shoal * envelope;
-    float distCrest = max(cameraPosition.z - zc, 2.0);
-    float distFrag = max(cameraPosition.z - vWorld.z, 0.5);
-    float peakTan = (hPeak - cameraPosition.y) / distCrest;
-    float fragTan = (vWorld.y - cameraPosition.y) / distFrag;
-    float pxBelow = (peakTan - fragTan) * fPx;
-    float aaPx = max(fwidth(pxBelow), 0.4);
-    float lipBand = smoothstep(2.8 - aaPx, 2.8 + aaPx, pxBelow) * (1.0 - smoothstep(8.6 - aaPx, 8.6 + aaPx, pxBelow));
-    float shoreSide = smoothstep(0.0, 1.4, d);
-    float lipEnv = smoothstep(0.12, 0.4, envelope) * uWaveFade;
-    cleanLipField = max(cleanLipField, lipBand * shoreSide * unbroken * lipEnv);
+    vec4 core = uWaveCore[i];
+    vec4 peel = uWavePeel[i];
+    vec4 misc = uWaveMisc[i];
+    vec4 sw = sampleWaveGlsl(core, peel, misc, vWorld.xz, uTime);
+    vec4 inf = waveInfoGlsl(core, peel, misc, vWorld.xz, uTime);
+    surf.x += sw.x;
+    surf.y = max(surf.y, sw.y);
+    if (sw.z > surf.z) {
+      surf.z = sw.z;
+      foamAge = inf.x;
+      foamBehind = inf.y;
+    }
+    surf.w = max(surf.w, sw.w);
+    crestField = max(crestField, inf.w);
   }
-  foamField = clamp(foamField * uWaveFade, 0.0, 1.0);
-  faceField = clamp(faceField * uWaveFade, 0.0, 1.0);
+  float foamField = clamp(surf.z * uWaveFade, 0.0, 1.0);
+  float faceField = clamp(surf.w * uWaveFade, 0.0, 1.0);
+  crestField = clamp(crestField * uWaveFade, 0.0, 1.0);
 
   // Wind chop: analytic wave slopes plus one noise derivative layer.
   vec2 chopGrad = vec2(0.0);
@@ -255,25 +168,86 @@ void main() {
   vec3 reflectionSky = uSkyHorizon * vec3(0.24, 0.38, 0.44);
   col = mix(col, reflectionSky, clamp(reflectionAmt, 0.0, 0.045));
 
-  // Foam mass behind the peel front: dense aerated whitewater in the young core,
-  // eroding into open lace in the 15-25m outer decay. Zero ahead of the front.
-  vec2 foamUv = vWorld.xz * vec2(1.35, 2.3) + vec2(uTime * 0.25, uTime * 1.1);
-  float nA = noise2(foamUv);
-  float nB = noise2(foamUv * 2.7 + vec2(4.1, -2.3 - uTime * 0.5));
-  float pattern = clamp(((nA * 0.62 + nB * 0.38) - 0.5) * 3.2 + 0.5, 0.0, 1.0);
-  float fineN = clamp((noise2(vWorld.xz * 8.5 + vec2(uTime * 0.8, -uTime * 0.9)) - 0.5) * 2.8 + 0.5, 0.0, 1.0);
-  pattern = pattern * 0.78 + fineN * 0.22;
-  float coverage = clamp(foamField, 0.0, 1.0);
-  float edge = mix(0.82, 0.18, coverage);
-  float lace = smoothstep(edge - 0.08, edge + 0.08, pattern) * smoothstep(0.025, 0.08, foamField);
-  float dense = smoothstep(0.22, 0.5, foamField);
-  float foamAlpha = clamp(max(lace * 0.94, dense * 0.97) * (0.88 + 0.12 * pattern), 0.0, 0.97);
-  vec3 foamTone = mix(uFoam * vec3(0.78, 0.86, 0.89), uFoam, smoothstep(0.2, 0.75, pattern));
+  // ShoreBreak foam lifecycle (adapted from ShoreBreak by Christopher
+  // Canavan, MIT; see docs/shorebreak-foam-note.md): whitewater ages by
+  // time-since-breaking through blanket -> tearing -> lace -> veil in a
+  // local metric stretched along the shoreward flow. Fresh opaque whitewater
+  // sits at the breaking front and cascades down the face behind it.
+  float foamAlpha = 0.0;
+  vec3 foamTone = uFoam;
+  if (foamField > 0.004) {
+    vec2 flow = vec2(vWorld.x, vWorld.z - uTime * 0.9);
+    vec2 metric = vec2(flow.x * 1.15, flow.y * 0.62);
+    vec2 wp = metric * 0.55;
+    vec2 wc = floor(wp);
+    vec2 wl = fract(wp) - 0.5;
+    float f1 = 8.0;
+    float f2 = 8.0;
+    for (int gy = -1; gy <= 1; gy++) {
+      for (int gx = -1; gx <= 1; gx++) {
+        vec2 g = vec2(float(gx), float(gy));
+        vec2 o = vec2(hash21(wc + g), hash21(wc + g + vec2(17.0, 31.0)));
+        vec2 r = g + o - wl;
+        float dd = dot(r, r);
+        if (dd < f1) {
+          f2 = f1;
+          f1 = dd;
+        } else if (dd < f2) {
+          f2 = dd;
+        }
+      }
+    }
+    f1 = sqrt(f1);
+    f2 = sqrt(f2);
+    float lumpN = noise2(metric * 1.7 + vec2(uTime * 0.3, 0.0));
+    float detailN = noise2(metric * 3.1 + vec2(0.0, -uTime * 0.6));
+    // Large billows + fine churn so the cascade reads as clumped whitewater
+    // (not a uniform sheet) both from the lineup and up close.
+    float clump = noise2(vec2(vWorld.x * 0.42 + uTime * 0.25, vWorld.z * 0.9 - uTime * 0.8));
+    float cascadeN = noise2(vec2(vWorld.x * 2.2, (vWorld.z - uTime * 1.1) * 0.7));
+    float grain = noise2(metric * 7.5 + vec2(uTime * 0.9, -uTime * 0.7)) * 0.6 +
+      noise2(metric * 15.0 - vec2(uTime * 1.3, uTime * 0.5)) * 0.4;
+    // Foam lifecycle by time-since-breaking (ShoreBreak foam.js):
+    // opaque lumpy blanket -> holes nucleate at Voronoi feature points and
+    // grow -> lace net of F2-F1 walls with broken segments -> faint veil.
+    float holeR = mix(0.10, 0.50, smoothstep(0.6, 5.0, foamAge)) * (0.55 + 0.6 * clump + 0.35 * detailN);
+    float hole = 1.0 - smoothstep(holeR * 0.55, holeR, f1 + (grain - 0.5) * 0.08);
+    float fineHole = smoothstep(0.64, 0.80, grain * 0.55 + detailN * 0.45) * smoothstep(0.8, 2.6, foamAge);
+    float body = 0.97 * (1.0 - 0.9 * hole) * (1.0 - 0.8 * fineHole) * (0.86 + 0.14 * grain);
+    float wall = 1.0 - smoothstep(0.04, 0.14, f2 - f1);
+    float seg = smoothstep(0.30, 0.55, detailN);
+    float lace = wall * (0.55 + 0.45 * seg) * (0.6 + 0.4 * clump) * 0.92;
+    float cover = max(body, lace * smoothstep(2.5, 4.5, foamAge) * 0.85);
+    float veil = 0.34 * (0.55 + 0.45 * detailN) * (0.65 + 0.35 * clump);
+    cover = max(cover, veil * smoothstep(6.0, 9.0, foamAge));
+    cover *= 0.88 + 0.12 * cascadeN;
+    float footprint = fwidth(vWorld.x) + fwidth(vWorld.z);
+    float blur = smoothstep(0.5, 2.6, footprint);
+    // Mean-preserving detail fade: unresolved filaments keep a faint veil of
+    // cover instead of dimming to nothing (ShoreBreak foam.js lesson).
+    float meanCover = clamp(0.34 + 0.30 * smoothstep(2.5, 5.0, foamAge), 0.0, 0.7);
+    cover = mix(cover, meanCover, blur * 0.8);
+    float edgeGate = smoothstep(-1.0, 1.5, foamBehind);
+    // Tongues of whitewater stretching down the face (elongated along flow).
+    float tongue = noise2(vec2(flow.x * 1.3 + 3.0, flow.y * 0.38));
+    float tongueGate = 0.62 + 0.38 * smoothstep(0.28, 0.62, tongue);
+    foamAlpha = clamp(foamField * 2.4 * cover * edgeGate * tongueGate * (0.92 + 0.08 * grain), 0.0, 0.97);
+    // Lumpy billow shading with fine grain: bright white clump tops, blue-grey troughs.
+    float billow = clamp(0.55 * clump + 0.45 * lumpN, 0.0, 1.0);
+    vec3 foamLit = uFoam * mix(0.68, 1.0, smoothstep(0.15, 0.8, billow * 0.6 + grain * 0.4));
+    foamTone = mix(uFoam * vec3(0.70, 0.80, 0.86), foamLit, smoothstep(0.18, 0.5, cover));
+  }
   col = mix(col, foamTone, foamAlpha);
 
-  // Bright crest line on clean unbroken face (foam behind front has no fake line).
-  float lipNoise = 0.91 + 0.09 * fineNoise;
-  col = mix(col, uFoam, clamp(cleanLipField * lipNoise, 0.0, 0.97));
+  // Crest foam: only on the crest top (normal gate), noise-broken patches —
+  // never a straight stripe and never streaking down the steep face.
+  float crestNoise = noise2(vec2(vWorld.x * 3.1, vWorld.z * 4.2) + vec2(uTime * 0.4, -uTime * 0.6));
+  float crestNoise2 = noise2(vec2(vWorld.x * 8.0, vWorld.z * 9.5) - vec2(uTime * 0.8, uTime * 0.5));
+  float crestPatch = smoothstep(0.40, 0.58, crestNoise * 0.62 + crestNoise2 * 0.38);
+  crestPatch *= 1.0 - 0.8 * smoothstep(0.55, 0.75, crestNoise2);
+  float upness = smoothstep(0.45, 0.82, nGeo.y);
+  float crestFoam = crestField * upness * crestPatch * (1.0 - foamAlpha);
+  col = mix(col, uFoam, clamp(crestFoam * 0.95, 0.0, 0.92));
 
   // Intersection foam where the sea meets the board waterline: 2.34m long
   // along z, half-width 0.28m, broken into drifting patches (subtle, readable).
@@ -512,11 +486,13 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(68, 1, 0.05, 1100);
 
-  const waveVectors: THREE.Vector4[] = [];
-  const waveMeta: THREE.Vector4[] = [];
+  const waveCore: THREE.Vector4[] = [];
+  const wavePeel: THREE.Vector4[] = [];
+  const waveMisc: THREE.Vector4[] = [];
   for (let i = 0; i < MAX_WAVES; i++) {
-    waveVectors.push(new THREE.Vector4());
-    waveMeta.push(new THREE.Vector4());
+    waveCore.push(new THREE.Vector4());
+    wavePeel.push(new THREE.Vector4());
+    waveMisc.push(new THREE.Vector4());
   }
 
   const handSplashUniform = Array.from({ length: 20 }, () => new THREE.Vector4());
@@ -525,8 +501,9 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     uHandSplash: { value: handSplashUniform },
     uWaveFade: { value: 0 },
     uWaveCount: { value: 0 },
-    uWaves: { value: waveVectors },
-    uWaveMeta: { value: waveMeta },
+    uWaveCore: { value: waveCore },
+    uWavePeel: { value: wavePeel },
+    uWaveMisc: { value: waveMisc },
     uHeave: { value: params.seaHeave },
     uSeaDeep: { value: new THREE.Color(0x062a3a) },
     uSeaShallow: { value: new THREE.Color(0x0e7a8a) },
@@ -781,9 +758,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         resize();
       }
 
-      const dt = lastT === null ? 1 / 60 : Math.min(Math.max(t - lastT, 0), 0.5);
+      const prevT = lastT;
+      const firstFrame = prevT === null;
+      const dt = firstFrame ? 1 / 60 : Math.min(Math.max(t - prevT, 0), 0.5);
       lastT = t;
-      smoothedT += (t - smoothedT) * (lastT === null ? 1 : Math.min(1, dt * 4));
+      smoothedT += (t - smoothedT) * (firstFrame ? 1 : Math.min(1, dt * 4));
 
       const sunElevation = palette.sunElevation;
       const sunAzimuth = 0.52;
@@ -815,27 +794,32 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       seaUniforms.uSkyHorizon.value.copy(colorFromRgb(palette.skyHorizon));
       seaUniforms.uSunDir.value.copy(sunDir);
 
-      // Upload waves whose crests can contribute to visible water or near-board buoyancy.
-      const waves = field.wavesAt(t).filter((w) => {
-        const crestZ = waveSpeedForShader(w.period) * (t - w.arrival);
-        return crestZ >= -170 && crestZ <= 50;
-      }).slice(0, MAX_WAVES);
-      seaUniforms.uWaveCount.value = waves.length;
-      for (let i = 0; i < waves.length; i++) {
-        const w = waves[i]!;
-        waveVectors[i]!.set(w.arrival, w.height, w.period, w.peelAngle);
-        const peelSign = currentParams.peelDir >= 0 ? 1 : -1;
-        const frontX = peelFrontX(w, t, peelSign);
-        waveMeta[i]!.set(w.peakX, frontX, peelSign, waveSpeedForShader(w.period));
+      // Upload the same active wave list the CPU surface queries sample, so
+      // the rendered surface and CPU queries stay identical.
+      const waves = field.activeWavesAt(t).slice(0, MAX_WAVES);
+      const packed = packWaves(waves);
+      seaUniforms.uWaveCount.value = packed.count;
+      for (let i = 0; i < MAX_WAVES; i++) {
+        const o = i * 4;
+        waveCore[i]!.set(packed.core[o]!, packed.core[o + 1]!, packed.core[o + 2]!, packed.core[o + 3]!);
+        wavePeel[i]!.set(packed.peel[o]!, packed.peel[o + 1]!, packed.peel[o + 2]!, packed.peel[o + 3]!);
+        waveMisc[i]!.set(packed.misc[o]!, packed.misc[o + 1]!, packed.misc[o + 2]!, packed.misc[o + 3]!);
       }
 
       const heightAt = (x: number, z: number, atTime = t): number =>
         seaHeight(x, z, atTime, currentParams.seaHeave) + field.sample(x, z, atTime).height * waveFade;
-      if (dt > 0) {
-        const subSteps = Math.max(1, Math.ceil(dt * 60));
-        const subDt = dt / subSteps;
+      if (firstFrame) {
+        // Start with the board already settled on the surface (no first-frame drop).
+        for (let i = 0; i < 360; i++) board = stepBoard(board, (x, z) => heightAt(x, z, t), 1 / 60);
+      }
+      // When time is frozen (?still review hook), keep settling the board on
+      // the sampled surface instead of freezing it mid-fall.
+      const simDt = dt > 0 ? dt : 1 / 60;
+      {
+        const subSteps = Math.max(1, Math.ceil(simDt * 60));
+        const subDt = simDt / subSteps;
         for (let i = 0; i < subSteps; i++) {
-          const subTime = t - dt + subDt * (i + 1);
+          const subTime = dt > 0 ? t - dt + subDt * (i + 1) : t;
           board = stepBoard(board, (x, z) => heightAt(x, z, subTime), subDt);
         }
       }

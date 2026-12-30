@@ -1,26 +1,81 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { BREAK_LEAD } from "../src/wave-field.ts";
-import { GERSTNER_WAVES, seaHeight } from "../src/sea.ts";
-import { waveFieldGlsl, MAX_WAVES } from "../src/render/wave-glsl.ts";
+import {
+  DEFAULT_PARAMS,
+  WaveField,
+  seaHeight,
+} from "../src/wave.ts";
+import { rngFromSeed } from "../src/rng.ts";
+import {
+  MAX_WAVES,
+  packWaves,
+  seaHeightGlsl,
+  waveFieldGlsl,
+} from "../src/render/wave-glsl.ts";
+import { compileGlsl } from "./glsl-eval.mjs";
 
-test("GLSL wave field injects TS constants (picture/judgement parity)", () => {
-  const glsl = waveFieldGlsl();
-  assert.ok(glsl.includes(`arrival - ${BREAK_LEAD.toFixed(1)}`), "BREAK_LEAD injected");
-  assert.ok(glsl.includes("25.0 + peelAngle * 1.6"), "shoulder length formula matches TS");
-  assert.ok(glsl.includes("smoothstepGlsl(2.0, 10.0, behindFront)"), "broken band matches TS");
-  assert.ok(MAX_WAVES >= 6);
+function compileField(field, t) {
+  const waves = field.activeWavesAt(t);
+  const packed = packWaves(waves);
+  const core = [];
+  const peel = [];
+  const misc = [];
+  for (let i = 0; i < MAX_WAVES; i++) {
+    const o = i * 4;
+    core.push({ x: packed.core[o], y: packed.core[o + 1], z: packed.core[o + 2], w: packed.core[o + 3] });
+    peel.push({ x: packed.peel[o], y: packed.peel[o + 1], z: packed.peel[o + 2], w: packed.peel[o + 3] });
+    misc.push({ x: packed.misc[o], y: packed.misc[o + 1], z: packed.misc[o + 2], w: packed.misc[o + 3] });
+  }
+  const glsl = waveFieldGlsl() + "\n" + seaHeightGlsl();
+  return compileGlsl(glsl, { core, peel, misc, count: packed.count });
+}
+
+test("CPU surface queries match the generated GPU GLSL numerically", () => {
+  const field = new WaveField(DEFAULT_PARAMS, "parity");
+  const rng = rngFromSeed("parity-points");
+  let samples = 0;
+  let maxErr = 0;
+  for (const t of [0, 4, 12, 20, 26, 38, 60, 140, 420]) {
+    const gpu = compileField(field, t);
+    for (let k = 0; k < 300; k++) {
+      const x = -120 + rng() * 240;
+      const z = -180 + rng() * 240;
+      const cpu = field.sample(x, z, t);
+      const surf = gpu.sampleFieldGlsl({ x, y: z }, t);
+      const info = gpu.sampleFieldInfoGlsl({ x, y: z }, t);
+      const pairs = [
+        ["height", cpu.height, surf.x],
+        ["steepness", cpu.steepness, surf.y],
+        ["foam", cpu.foam, surf.z],
+        ["face", cpu.face, surf.w],
+        ["crest", cpu.crest, info.w],
+        ["foamAge", cpu.foamAge, info.y],
+        ["behindFront", cpu.behindFront, info.z],
+      ];
+      for (const [name, a, b] of pairs) {
+        const err = Math.abs(a - b) / (1 + Math.abs(a));
+        samples++;
+        if (err > maxErr) maxErr = err;
+        assert.ok(err < 1e-3, `${name} mismatch at t=${t} (${x.toFixed(2)}, ${z.toFixed(2)}): cpu=${a} gpu=${b}`);
+      }
+      // Base swell parity (CPU seaHeight vs generated GLSL baseHeight).
+      const baseCpu = seaHeight(x, z, t, 1);
+      const baseGpu = gpu.baseHeight({ x, y: z }, t);
+      assert.ok(Math.abs(baseCpu - baseGpu) < 1e-9, `baseHeight mismatch ${baseCpu} vs ${baseGpu}`);
+    }
+  }
+  assert.ok(samples > 10000);
+  assert.ok(maxErr < 1e-4, `max relative parity error ${maxErr}`);
 });
 
-test("Gerstner constants shared between CPU and GLSL", async () => {
-  const sea = await readFile("src/sea.ts", "utf8");
-  for (const w of GERSTNER_WAVES) {
-    assert.ok(sea.includes(`wavelength: ${w.wavelength}`));
-  }
-  // CPU height is bounded by total amplitude.
-  const totalAmp = GERSTNER_WAVES.reduce((s, w) => s + w.amplitude, 0);
-  for (let t = 0; t < 60; t += 0.37) {
-    assert.ok(Math.abs(seaHeight(3, -8, t)) <= totalAmp + 1e-9);
-  }
+test("scene consumes the generated GLSL and shared wave list (no divergent shader)", async () => {
+  const scene = await readFile("src/scene.ts", "utf8");
+  assert.match(scene, /waveFieldGlsl\(\)/);
+  assert.match(scene, /seaHeightGlsl\(\)/);
+  assert.match(scene, /packWaves\(/);
+  assert.match(scene, /activeWavesAt\(/);
+  assert.match(scene, /sampleWaveGlsl\(/);
+  assert.doesNotMatch(scene, /uWaveMeta/);
+  assert.equal(MAX_WAVES, 8);
 });

@@ -63,3 +63,5 @@ own and became the base.
 2. Append one entry to `journal/YYYY-MM-DD.md`: done, decisions, surprises, open questions.
 3. Tick completed items in `ROADMAP.md` and the active `tasks.md`.
 4. Commit with a message that says why, not just what. Leave the tree green or say exactly why not in STATE.md.
+
+- Character movement follows `docs/movement-inertia.md` (input -> target state -> movement -> animation). Arms/posture work must obey it.

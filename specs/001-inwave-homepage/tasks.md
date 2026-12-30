@@ -63,6 +63,11 @@
 
 ## M2 — Wave selection: judge, turn, chase
 
+Movement feel follows `docs/movement-inertia.md`: input drives target
+movement state, never animation directly; progressive acceleration,
+natural deceleration, interruptible transitions, action-physics
+consistency.
+
 ### 2.1 Pointer input
 - Role: input/state-machine model proposes, Lucy lands
 - Deliverable: `src/input.ts` — Pointer Events unified mouse/touch, drag vector from press point, dead zone, direction sectors (paddle / diagonal / turn), magnitude as effort, release semantics, corner elements isolated from drag.

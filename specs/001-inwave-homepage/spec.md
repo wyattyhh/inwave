@@ -101,8 +101,8 @@ Desktop: hold the left mouse button and drag. Mobile: touch drag. No other input
 
 - **Instant open**: the first frame renders calm sea and the prone surfer; the wave system fades in after. The first thing seen is already being in the sea — no loading screen, no menu, no start button.
 - No framework, zero external assets (no fonts, no images, no audio files; everything procedural).
-- Proposed defaults (hard budget): gzip ≤ 200KB; 60fps on a mid-range phone; first frame ≤ 1s on 4G.
-- Rendering route (settled, see decisions/): WebGL2 low-poly flat shading; analytic reef wave field as the skeleton, a few Gerstner waves for sea heave, glitter, and wind texture. Canvas 2D is a fallback option only; no dual implementation.
+- Budget (owner-approved 2026-12-30): gzip ≤ 300KB; 60fps on a mid-range phone; first frame ≤ 2s on 4G. A slightly bigger page is acceptable if the game looks better.
+- Rendering route (settled, see decisions/): Three.js (WebGL2 renderer) low-poly flat shading with custom shaders; analytic reef wave field as the skeleton, a few Gerstner waves for sea heave, glitter, and wind texture. Canvas 2D is a fallback option only; no dual implementation.
 
 ## Parameters and the tuning panel
 
@@ -148,7 +148,7 @@ Each milestone proceeds only after Wyatt has played it and nodded.
 4. Sound toggle as a small corner icon, default off.
 5. Corner identity bottom-left, small and semi-transparent: `inwave · GitHub · Wyatt`.
 6. First-visit hint: one small line, fades after the first paddle.
-7. Performance budget: gzip ≤ 200KB, first frame ≤ 1s, 60fps on a mid-range phone.
+7. Performance budget: gzip ≤ 300KB, first frame ≤ 2s, 60fps on a mid-range phone. (Owner-approved 2026-12-30, alongside accepting Three.js.)
 
 ## Success criterion
 

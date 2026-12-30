@@ -6,7 +6,7 @@
 
 ## Architecture in one paragraph
 
-A single static page, no framework, zero external assets. TypeScript compiled by esbuild into one small bundle. The analytic wave field is pure maths with no rendering dependency, so gameplay, rendering, and tests all read the same equations. WebGL2 draws the sea/sky/waves as low-poly flat-shaded colour blocks with outline accents; a 2D canvas overlay draws the foreground line art (board, hands, feet) and corner identity. Input is one pointer-drag state machine. Time-of-day colour is a pure function of the local clock. Sound is procedural WebAudio. The `?tune` panel is a dynamically imported chunk that normal visitors never download.
+A single static page, no framework, zero external assets. TypeScript compiled by esbuild into one small bundle. The analytic wave field is pure maths with no rendering dependency, so gameplay, rendering, and tests all read the same equations. Three.js (WebGL2 renderer) draws the sea/sky/waves as low-poly flat-shaded colour blocks with outline accents and custom shaders; a 2D canvas overlay draws the foreground line art (board, hands, feet) and corner identity. Input is one pointer-drag state machine. Time-of-day colour is a pure function of the local clock. Sound is procedural WebAudio. The `?tune` panel is a dynamically imported chunk that normal visitors never download.
 
 ## Modules
 
@@ -16,7 +16,7 @@ A single static page, no framework, zero external assets. TypeScript compiled by
 | `src/params.ts` | Every tunable parameter + defaults | Single source of truth; `?tune` panel edits a live copy; frozen defaults committed here |
 | `src/wave-field.ts` | Analytic reef wave field, set generator | Pure functions, seedable RNG, no DOM/GL. The core asset |
 | `src/sea.ts` | Gerstner sea layer constants | Shared by CPU (board bobbing) and GPU (vertex displacement) from one definition |
-| `src/render/` | WebGL2 scene: sky, sea mesh, wave faces, lip/foam lines, glitter, stars | Flat shading; outline via shader banding + line geometry |
+| `src/render/` | Three.js scene: sky, sea mesh, wave faces, lip/foam lines, glitter, stars | Custom ShaderMaterials; flat shading; outline via shader banding + line geometry |
 | `src/foreground.ts` | 2D overlay: board tip, hands, feet, corner identity, hint | Crisp line art, transform-driven animation |
 | `src/input.ts` | Unified pointer drag (mouse + touch) | Drag vector from press point, dead zone, edge-triggered turn disconnect |
 | `src/state-machine.ts` | Surfer states and transitions | Waiting, turning, paddling, chasing, riding, paddle-back, push-over, turtle-roll, whitewater dip |
@@ -66,7 +66,7 @@ Set generator: explicit scheduling (not interference simulation) for rhythm cont
 - **Glitter**: fragment-shader hash sparkle from normal·sun direction on the Gerstner layer; the analytic crest suppresses sparkle density ahead of the face, producing the dark band that is the far-off warning cue.
 - **Sky**: vertical gradient from `time-color.ts`; stars at night (hash points, fading with the brightness floor); no sun disc, no clouds, ever.
 - **Foreground**: 2D canvas line art — board tip and hands prone (alternating paddle strokes), board and feet standing, gaze offset shifting the foreground against the scene. Corner identity and the first-visit hint are DOM, pointer-events isolated from the drag input.
-- **Raw WebGL2, no Three.js**: the scene is one mesh, one sky, a few lines, and the wave shading is custom either way, so most of Three.js would go unused. A minimal tree-shaken Three.js scene measures about 135KB gzip (whole package about 181KB), which would consume most of the 200KB budget before any game code; raw WebGL2 keeps the whole bundle a fraction of it, at the cost of hand-written buffer/matrix boilerplate. (Plan-level choice, flagged for approval.)
+- **Three.js, owner-approved 2026-12-30**: Wyatt accepts the roughly 135KB gzip minimal Three.js bundle and a first frame up to 2s, in exchange for better-looking results and faster visual iteration (materials, tone mapping, fog, optional post-processing later if performance allows). The wave/sky/glitter shading remains custom ShaderMaterials; Three.js does not make it look better by itself — it buys tools and iteration speed. Raw WebGL2 remains the fallback if size ever matters more than looks.
 
 ## Input details
 
@@ -77,8 +77,8 @@ Set generator: explicit scheduling (not interference simulation) for rhythm cont
 
 ## Performance budget (hard gate)
 
-- Bundle gzip ≤ 200KB total for a normal visitor (tune panel excluded via dynamic import). A size-check script runs in verification; exceeding the budget fails the slice.
-- First frame ≤ 1s on 4G: inline critical CSS, deferred module script, calm-sea first frame before the wave system initialises.
+- Bundle gzip ≤ 300KB total for a normal visitor (tune panel excluded via dynamic import; Three.js minimal build is about 135KB of that). A size-check script runs in verification; exceeding the budget fails the slice.
+- First frame ≤ 2s on 4G (owner-approved): inline critical CSS, deferred module script, calm-sea first frame before the wave system initialises.
 - 60fps on a mid-range phone: a few thousand vertices, one scene shader, no post-processing, device-pixel-ratio capped (tunable).
 - No external requests at all: no fonts, images, audio, analytics.
 
@@ -98,13 +98,13 @@ Lucy writes task briefs per slice (Gate 4), assigns specialist roles to WorkBudd
 
 1. **The essence is tuning, not code.** Wave shape, reading cues, and timing feel need Wyatt's surfing judgement across several tuning rounds. Mitigation: parameters everywhere, `?tune` panel from M1 (not M5) if Wyatt agrees — flagged as a plan-level proposal.
 2. **First-person readability.** A flat-colour face must still read as steepening, peeling, dying. Mitigation: cues implemented in research-ranked order, reviewed at M1/M2 before riding exists.
-3. **Mobile Safari WebGL2 and pointer quirks.** Mitigation: test on Wyatt's iPhone from M1 preview; DPR cap; Pointer Events with touch fallback checks.
+3. **Mobile Safari WebGL and pointer quirks.** Mitigation: test on Wyatt's iPhone from M1 preview; DPR cap; Pointer Events with touch fallback checks.
 4. **Foreground line art quality.** Hands/feet/board as outline blocks can look wrong fast. Mitigation: visual role iterates against screenshots; keep shapes minimal per constitution.
 5. **Credit budget for model calls.** Parallel specialist calls are cheap so far (fractions of a credit per call in testing); if credits run out, fallback is buying DeepSeek tokens — Wyatt's call at that point.
 
 ## Decisions this plan asks Wyatt to approve
 
-1. Raw WebGL2 (no Three.js) to hold the size budget.
+1. ~~Raw WebGL2 (no Three.js)~~ — settled the other way on 2026-12-30: Three.js accepted, budget raised to 300KB gzip / 2s first frame (see decisions/2026-12-30-threejs.md).
 2. TypeScript + esbuild, single bundle, `node --test` for unit tests, no runtime dependencies.
 3. Foreground (board/hands/feet) as 2D canvas line art over the WebGL scene.
 4. `?tune` panel pulled forward to M1 for tuning rounds (spec had it in M5).

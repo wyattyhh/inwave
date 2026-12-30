@@ -1,5 +1,7 @@
 # Rendering and wave-field route
 
+> Note: the WebGL2-vs-Three.js part of this record was superseded on 2026-12-30 by decisions/2026-12-30-threejs.md (owner accepted Three.js). The wave-field decision stands.
+
 ## Context
 The game needs single readable peeling reef waves (shoulder, peak, random quality) in first person, outline + flat-colour style, low cost on phones, instant open. Research in `docs/wave-research.md`: FFT oceans and Gerstner waves cannot produce a single peeling wave; shallow-water physics cannot draw a folding lip and leaves quality uncontrolled; surfing games all use analytic parametric wave fields.
 

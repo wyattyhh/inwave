@@ -12,7 +12,7 @@
 2. Then Gate 4: write `tasks.md` as independently verifiable slices. No code before Gate 4.
 
 ## Blocked / open questions
-- Proposed defaults in spec 001 awaiting owner approval (set rhythm, palette, board look, sun curve, sound toggle placement, corner identity, first-visit hint, performance budget).
+- Proposed defaults in spec 001 awaiting owner approval (set rhythm, palette, board look, sun curve, sound toggle placement, corner identity, first-visit hint). Performance budget approved 2026-12-30: gzip ≤ 300KB, first frame ≤ 2s, Three.js accepted.
 
 ## Recently done
 - 2026-12-30 — Project defined through a point-by-point discussion with Wyatt; repo created from project-template; constitution and spec 001 drafted; all repo content in English per owner request.

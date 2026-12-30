@@ -7,7 +7,7 @@
 - Name: inwave
 - What it is: a first-person surf-selection game that is the inwave.cc homepage. Prone on a mid-length board at an offshore reef break; judge waves by glitter and shape, turn, paddle, catch, ride the shoulder with gaze steering, paddle back out. No score, no failure; doubles as a screensaver.
 - Positioning: purely for fun, run with professional project management as deliberate practice. The owner (Wyatt) makes every product decision; agents propose, research, and execute.
-- Stack: no framework, zero external assets. WebGL2 flat-colour rendering; analytic parametric reef wave field + a few Gerstner waves. Procedural audio.
+- Stack: no framework, zero external assets. Three.js (WebGL2 renderer) flat-colour rendering with custom shaders; analytic parametric reef wave field + a few Gerstner waves. Procedural audio.
 - Deploy target: Cloudflare Pages from GitHub; preview URLs during development, replaces inwave.cc root only at the final milestone.
 
 ## Cold start protocol
@@ -33,17 +33,17 @@ Every feature goes through four gates. Do not skip gates; do not write code befo
 - Every slice ends with a runnable verification (test, script, or manual checklist in tasks.md). "Looks done" is not done.
 - The rendered wave and the gameplay wave are the same equation. Never fake wave quality visually or secretly correct the catch judgement.
 - One input only (mouse hold-drag / touch drag). Corner links and the sound toggle are the only exceptions.
-- Performance budget is a hard gate: gzip ≤ 200KB, first frame ≤ 1s, 60fps on a mid-range phone. First frame is calm sea + prone surfer; the wave system fades in after.
+- Performance budget is a hard gate: gzip ≤ 300KB, first frame ≤ 2s, 60fps on a mid-range phone. First frame is calm sea + prone surfer; the wave system fades in after.
 - All feel parameters are tunable via `?tune`; defaults must be right out of the box. The panel never shows to normal visitors.
 - Consequential choices are recorded in `decisions/` before implementation.
 - Never commit secrets. `.env` stays local; `.env.example` documents required keys.
 - If a requirement is ambiguous and the choice is expensive to reverse, ask the owner. Otherwise propose a default, label it as a proposal, and record it in the spec's pending-defaults list.
 
 ## Commands
-- Install: none (no framework, no dependencies planned)
-- Dev: TBD in plan (static file server)
-- Test: TBD in plan
-- Build: TBD in plan (single-file bundle target)
+- Install: `npm install` (Three.js is the only runtime dependency; esbuild/TypeScript are dev dependencies)
+- Dev: `npm run dev` (esbuild serve, from Gate 4)
+- Test: `npm test` (`node --test`, from Gate 4)
+- Build: `npm run build` (single bundle + size check, from Gate 4)
 - Deploy: Cloudflare Pages (preview per push; production only at final milestone)
 
 ## Shutdown protocol (every session, no exceptions)

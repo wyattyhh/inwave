@@ -211,7 +211,7 @@ function makeRng(seed: string): () => number {
 }
 
 /** Seconds before lineup arrival that breaking starts at the peak. */
-export const BREAK_LEAD = 11.5;
+export const BREAK_LEAD = 16;
 
 /** Shared analytic reef profile constants (CPU sample + GLSL mirror). */
 export const REEF_SHAPE = {
@@ -219,11 +219,11 @@ export const REEF_SHAPE = {
   backMin: 11,
   faceRatio: 0.17,
   faceMin: 9,
-  shoulderBase: 34,
-  shoulderSlope: 0.42,
+  shoulderBase: 17,
+  shoulderSlope: 0.15,
   shoulderBack: 24,
-  shoulderTaperStart: 0.08,
-  shoulderTaperDrop: 0.72,
+  shoulderTaperStart: 0.1,
+  shoulderTaperDrop: 0.96,
   foamWidthRatio: 0.065,
   foamWidthMin: 5.8,
   foamCenter: 1.6,
@@ -240,8 +240,10 @@ export function waveSpeed(period: number): number {
 }
 
 export function peelFrontX(w: Wave, t: number, peelDir: number): number {
-  const angle = Math.max(3, w.peelAngle) * (Math.PI / 180);
-  const speed = waveSpeed(w.period) / Math.sin(angle);
+  // Slow peel rate (~2 m/s at default periods) keeps the peel front and its
+  // clean face/shoulder composition inside the lineup view for many seconds
+  // instead of racing off the left edge of the frame in 4-5s.
+  const speed = waveSpeed(w.period) * 0.43;
   const elapsed = Math.max(0, t - (w.arrival - BREAK_LEAD));
   return w.peakX + peelDir * elapsed * speed;
 }
@@ -271,12 +273,12 @@ export class WaveField {
     const peelSign = p.peelDir >= 0 ? 1 : -1;
     const periodLo = Math.max(4, p.periodMin);
     const periodHi = Math.max(periodLo + 0.4, p.periodMax - 3.6);
-    const peakOrigin = -peelSign * (17.5 + 0.25 * p.peakJitter);
-    const peakJitter = p.peakJitter * (4 / 18);
+    const peakOrigin = -peelSign * (22 + (p.peakJitter * 4) / 18);
+    const peakJitter = (p.peakJitter * 3.2) / 18;
     const topHeight = Math.max(p.heightMin + 0.2, p.heightMax);
-    const gapLo = Math.max(9.6, p.waveGapMin + 5.2);
-    const gapHi = Math.max(gapLo + 0.4, p.waveGapMax + 3.6);
-    const lullExtra = Math.min(2.5, (p.lullMin / 14) * 1.0);
+    const gapLo = Math.max(9.6, p.waveGapMin + 4.4);
+    const gapHi = Math.max(gapLo + 0.4, p.waveGapMax + 2.5);
+    const lullExtra = Math.min(0.8, (p.lullMin / 14) * 0.25);
     while (this.nextArrival < limit) {
       const count = 3 + Math.floor(this.rng() * 3);
       for (let i = 0; i < count; i++) {

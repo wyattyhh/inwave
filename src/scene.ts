@@ -119,7 +119,7 @@ uniform float uWaveFade;
 uniform int uWaveCount;
 uniform vec4 uWaves[${MAX_WAVES}];
 uniform vec4 uWaveMeta[${MAX_WAVES}];
-uniform vec4 uHandSplash[2]; // world x, world z, radius, strength
+uniform vec4 uHandSplash[10]; // per hand: 4 finger-entry puffs + 1 palm contact patch
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying float vHeight;
@@ -280,15 +280,19 @@ void main() {
   float waterlineFoam = ringBand * ringPatches * 0.42 * (1.0 - foamAlpha);
   col = mix(col, uFoam, waterlineFoam);
 
-  // Small churn ring where each paddling hand enters the water surface.
-  for (int hIdx = 0; hIdx < 2; hIdx++) {
+  // Per-finger waterline splash puffs and a small palm contact froth patch.
+  // Puffs peak at each finger's waterline cut and overlap softly into one
+  // irregular froth band so fingers plunge into churned water, not bare water.
+  for (int hIdx = 0; hIdx < 10; hIdx++) {
     vec4 hs = uHandSplash[hIdx];
     if (hs.w > 0.01) {
       float dHand = length(vWorld.xz - hs.xy);
-      float ring = smoothstep(0.0, hs.z * 0.5, dHand) * (1.0 - smoothstep(hs.z * 0.95, hs.z * 1.4, dHand));
-      float splashNoise = noise2(vWorld.xz * 52.0 + vec2(uTime * 1.7, -uTime * 1.3));
-      float splash = ring * smoothstep(0.38, 0.72, splashNoise) * hs.w * 0.38;
-      col = mix(col, uFoam, splash * (1.0 - foamAlpha));
+      float splashNoise = noise2(vWorld.xz * 38.0 + vec2(uTime * 1.8, -uTime * 1.4)) * 0.6 +
+        noise2(vWorld.xz * 82.0 - vec2(uTime * 2.4, uTime * 1.9)) * 0.4;
+      float falloff = 1.0 - smoothstep(0.0, hs.z * 1.35, dHand);
+      float tex = mix(0.35, 1.0, smoothstep(0.3, 0.72, splashNoise));
+      float alpha = falloff * falloff * tex * hs.w;
+      col = mix(col, uFoam, clamp(alpha, 0.0, 0.86) * (1.0 - foamAlpha));
     }
   }
 
@@ -479,10 +483,10 @@ function placeArm(rig: ArmRig, elbow: THREE.Vector3, wrist: THREE.Vector3): void
 }
 
 // Lay out palm and four fingers in screen space around the wrist, then place
-// each fingertip exactly on the local water surface by intersecting the
-// camera ray through its target pixel with heightAt(x, z). This guarantees
-// broadside, non-overlapping finger fans with tips piercing the water at every
-// stroke phase regardless of perspective foreshortening.
+// knuckle bases just above local water and fingertips several centimetres below
+// local water via camera-ray intersection with heightAt(x, z). Fingers descend
+// more steeply than the view ray so the opaque water surface cleanly clips them
+// mid-stem on the pull instead of leaving floating rounded tips above water.
 const FINGER_RADIUS = 0.0105;
 const THUMB_RADIUS = 0.0115;
 const handBasisMat = new THREE.Matrix4();
@@ -521,8 +525,10 @@ function placeHand(
   vpWidth: number,
   vpHeight: number,
   waterY: (x: number, z: number) => number,
+  knuckleAbove: number,
+  palmAbove: number,
   tipOffsetAboveWater: number,
-  outTipCenter: THREE.Vector3,
+  outCrossWorld: THREE.Vector3[],
 ): void {
   const parent = rig.hand.parent!;
   rig.hand.position.copy(parent.worldToLocal(wristWorld.clone()));
@@ -533,9 +539,10 @@ function placeHand(
   const projectedWrist = wristWorld.clone().project(camera);
   const wristPxX = (projectedWrist.x * 0.5 + 0.5) * vpWidth;
   const wristPxY = (-projectedWrist.y * 0.5 + 0.5) * vpHeight;
-  // Screen direction from wrist toward fingertips: outward and gently down.
-  const dirX = rig.side * 0.92;
-  const dirY = 0.32;
+  // Screen direction from wrist toward fingertips: outward and down so the
+  // hand descends away from the forearm into the water rather than lying flat.
+  const dirX = rig.side * 0.86;
+  const dirY = 0.5;
   const dirNorm = Math.hypot(dirX, dirY);
   const sDirX = dirX / dirNorm;
   const sDirY = dirY / dirNorm;
@@ -550,7 +557,7 @@ function placeHand(
       .sub(camera.position)
       .normalize();
     let s = (above - camera.position.y) / rayPoint.y;
-    for (let k = 0; k < 4; k++) {
+    for (let k = 0; k < 5; k++) {
       const wx = camera.position.x + rayPoint.x * s;
       const wz = camera.position.z + rayPoint.z * s;
       const targetY = waterY(wx, wz) + above;
@@ -565,37 +572,64 @@ function placeHand(
 
   const fingerGroups = rig.hand.userData.fingers as THREE.Group[];
   const knuckleMidWorld = new THREE.Vector3();
-  outTipCenter.set(0, 0, 0);
-  const crossFrac = THREE.MathUtils.clamp(0.027 / (0.027 - tipOffsetAboveWater), 0, 1);
+  const probePoint = new THREE.Vector3();
+  let firstBaseWorld: THREE.Vector3 | null = null;
+  let lastBaseWorld: THREE.Vector3 = wristWorld.clone();
   for (let i = 0; i < 4; i++) {
     const tIdx = i - 1.5;
-    const tipPxX = wristPxX + sDirX * 122 + sPerpX * tIdx * 26;
-    const tipPxY = wristPxY + sDirY * 122 + sPerpY * tIdx * 26;
-    // Knuckle base sits on the wrist-to-tip screen line so the rendered finger
-    // projects cleanly from inside the palm out to its water-entry pixel.
-    const basePxX = wristPxX + (tipPxX - wristPxX) * 0.44;
-    const basePxY = wristPxY + (tipPxY - wristPxY) * 0.44;
+    const basePxX = wristPxX + sDirX * 58 + sPerpX * tIdx * 15;
+    const basePxY = wristPxY + sDirY * 58 + sPerpY * tIdx * 15;
+    const tipPxX = wristPxX + sDirX * 130 + sPerpX * tIdx * 25;
+    const tipPxY = wristPxY + sDirY * 130 + sPerpY * tIdx * 25;
+    const baseWorld = rayAtWater(basePxX, basePxY, knuckleAbove);
     const tipWorld = rayAtWater(tipPxX, tipPxY, tipOffsetAboveWater);
-    const baseWorld = rayAtWater(basePxX, basePxY, 0.027);
+
+    // Find exact waterline crossing along the finger via bisection on waterY.
+    let lo = 0;
+    let hi = 1;
+    for (let k = 0; k < 10; k++) {
+      const mid = (lo + hi) * 0.5;
+      probePoint.copy(baseWorld).lerp(tipWorld, mid);
+      if (probePoint.y > waterY(probePoint.x, probePoint.z)) lo = mid;
+      else hi = mid;
+    }
+    const crossPoint = baseWorld.clone().lerp(tipWorld, (lo + hi) * 0.5);
+    outCrossWorld[i]!.copy(crossPoint);
+    knuckleMidWorld.add(baseWorld);
+    if (!firstBaseWorld) firstBaseWorld = baseWorld.clone();
+    lastBaseWorld = baseWorld.clone();
+
+    // Start stem at the knuckle on the palm rim; distal stem and rounded tip
+    // sit below the water surface on pull so the sea clips them cleanly.
     const aLocal = rig.hand.worldToLocal(baseWorld.clone());
     const bLocal = rig.hand.worldToLocal(tipWorld.clone());
     placeFingerSegment(fingerGroups[i]!, aLocal, bLocal, FINGER_RADIUS);
-    knuckleMidWorld.add(baseWorld);
-    // Froth sits where each finger crosses the waterline, not past its tip.
-    outTipCenter.add(baseWorld.clone().lerp(tipWorld, crossFrac));
   }
   knuckleMidWorld.multiplyScalar(0.25);
-  outTipCenter.multiplyScalar(0.25);
 
-  // Flat palm bridging wrist and knuckles, sized to cover all knuckle bases.
+  // Compact palm body stops right at the knuckle line so it never covers the
+  // visible finger stems, and its bottom rim sits below local water on pull.
   const palmMesh = rig.hand.userData.palm as THREE.Mesh;
-  const palmCenterWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.52);
-  palmCenterWorld.y = waterY(palmCenterWorld.x, palmCenterWorld.z) + 0.03;
+  const palmCenterWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.48);
+  palmCenterWorld.y = waterY(palmCenterWorld.x, palmCenterWorld.z) + palmAbove;
   palmMesh.position.copy(rig.hand.worldToLocal(palmCenterWorld));
   const palmDirX = knuckleMidWorld.x - wristWorld.x;
   const palmDirZ = knuckleMidWorld.z - wristWorld.z;
   const wristToKnuckle = Math.hypot(palmDirX, palmDirZ);
-  palmMesh.scale.set(1.18, 0.3, THREE.MathUtils.clamp((wristToKnuckle * 0.56 + 0.025) / 0.06, 0.8, 1.4));
+  const knuckleSpan = firstBaseWorld ? firstBaseWorld.distanceTo(lastBaseWorld) : 0.12;
+  const palmHalfWidth = knuckleSpan * 0.5 + 0.006;
+  palmMesh.scale.set(
+    THREE.MathUtils.clamp(palmHalfWidth / 0.06, 0.85, 1.7),
+    0.36,
+    THREE.MathUtils.clamp((wristToKnuckle * 0.52 + 0.01) / 0.06, 0.8, 1.5),
+  );
+  // Fifth splash slot sits on the water at the palm's leading edge contact.
+  outCrossWorld[4]!.set(
+    wristWorld.x + palmDirX * 0.64,
+    0,
+    wristWorld.z + palmDirZ * 0.64,
+  );
+  outCrossWorld[4]!.y = waterY(outCrossWorld[4]!.x, outCrossWorld[4]!.z);
   const palmHorizLen = wristToKnuckle || 1;
   const zAxis = new THREE.Vector3(-palmDirX / palmHorizLen, 0, -palmDirZ / palmHorizLen);
   zAxis.addScaledVector(palmUpHint, -zAxis.dot(palmUpHint)).normalize();
@@ -604,20 +638,20 @@ function placeHand(
   handBasisMat.makeBasis(xAxis, yAxis, zAxis);
   palmMesh.quaternion.setFromRotationMatrix(handBasisMat).premultiply(parentQuatInv);
 
-  // Thumb off the inboard edge of the palm, skimming just above the surface.
+  // Thumb off the inboard edge of the palm, skimming the surface on pull.
   const inboardX = -rig.side;
-  const thumbBaseWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.32);
-  thumbBaseWorld.x += inboardX * 0.055;
-  thumbBaseWorld.y = waterY(thumbBaseWorld.x, thumbBaseWorld.z) + 0.028;
+  const thumbBaseWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.42);
+  thumbBaseWorld.x += inboardX * palmHalfWidth * 0.85;
+  thumbBaseWorld.y = waterY(thumbBaseWorld.x, thumbBaseWorld.z) + palmAbove + 0.008;
   const thumbHorizX = palmDirX / palmHorizLen * 0.4 + inboardX * 0.85;
   const thumbHorizZ = palmDirZ / palmHorizLen * 0.4;
   const thumbHorizLen = Math.hypot(thumbHorizX, thumbHorizZ) || 1;
   const thumbTipWorld = new THREE.Vector3(
-    thumbBaseWorld.x + (thumbHorizX / thumbHorizLen) * 0.052,
+    thumbBaseWorld.x + (thumbHorizX / thumbHorizLen) * 0.05,
     0,
-    thumbBaseWorld.z + (thumbHorizZ / thumbHorizLen) * 0.052,
+    thumbBaseWorld.z + (thumbHorizZ / thumbHorizLen) * 0.05,
   );
-  thumbTipWorld.y = waterY(thumbTipWorld.x, thumbTipWorld.z) + 0.012;
+  thumbTipWorld.y = waterY(thumbTipWorld.x, thumbTipWorld.z) + Math.max(-0.01, palmAbove - 0.008);
   placeFingerSegment(
     rig.hand.userData.thumb as THREE.Group,
     rig.hand.worldToLocal(thumbBaseWorld.clone()),
@@ -648,6 +682,7 @@ function createArm(side: number, phase: number, material: THREE.Material): ArmRi
   const thumb = createFingerGroup(material);
   hand.add(thumb);
   hand.userData.thumb = thumb;
+  hand.userData.crossWorld = Array.from({ length: 5 }, () => new THREE.Vector3());
   hand.traverse((obj) => {
     if (obj instanceof THREE.Mesh) obj.frustumCulled = false;
   });
@@ -656,7 +691,7 @@ function createArm(side: number, phase: number, material: THREE.Material): ArmRi
     phase,
     // Shoulder root sits slightly inboard and submerged well below the bottom
     // edge of the frame so the upper arm rises diagonally beside the rail.
-    shoulder: new THREE.Vector3(side * 0.19, -0.03, 0.06),
+    shoulder: new THREE.Vector3(side * 0.27, -0.012, -0.02),
     upper,
     fore,
     shoulderJoint,
@@ -721,7 +756,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     waveMeta.push(new THREE.Vector4());
   }
 
-  const handSplashUniform = [new THREE.Vector4(), new THREE.Vector4()];
+  const handSplashUniform = Array.from({ length: 10 }, () => new THREE.Vector4());
   const seaUniforms = {
     uTime: { value: 0 },
     uHandSplash: { value: handSplashUniform },
@@ -964,7 +999,6 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       const strokePeriod = 4.75;
       const duty = 0.72;
       const armTempWorld = new THREE.Vector3();
-      const armTipWorld = new THREE.Vector3();
       const armVpSize = renderer.getSize(new THREE.Vector2());
       const localAboveWater = (xLocal: number, zLocal: number, above: number): THREE.Vector3 => {
         armTempWorld.set(xLocal, 0, zLocal).applyMatrix4(boardGroup.matrixWorld);
@@ -982,34 +1016,38 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         let elbowAbove: number;
         let tipOffset: number;
         if (u < duty) {
-          // Pull: wrist sweeps outward and back with fingers slicing in.
+          // Pull: low tucked elbow, wrist and palm entering the water, fingers
+          // slicing steeply ~3.8cm below the local water surface.
           const s = u / duty;
-          spread = 0.58 + 0.18 * s;
-          zWrist = -0.56 + 0.2 * s;
-          wristAbove = 0.052;
-          elbowSpread = 0.4 + 0.1 * s;
-          zElbow = -0.36 + 0.12 * s;
-          elbowAbove = 0.11 + 0.01 * Math.sin(Math.PI * s);
-          tipOffset = -0.026;
+          const arc = Math.sin(Math.PI * s);
+          spread = 0.62 + 0.12 * s;
+          zWrist = -0.64 + 0.22 * s;
+          wristAbove = 0.016;
+          elbowSpread = 0.38 + 0.06 * arc;
+          zElbow = -0.3 - 0.06 * arc + 0.08 * s;
+          elbowAbove = 0.065 + 0.02 * arc;
+          tipOffset = -0.038;
         } else {
-          // Low skim recovery: fingertips briefly lift clear and brush back in.
+          // Recovery: hand lifts clear and returns smoothly to the catch entry.
           const s = (u - duty) / (1 - duty);
           const c = 0.5 - 0.5 * Math.cos(Math.PI * s);
           const arc = Math.sin(Math.PI * s);
-          spread = 0.76 - 0.18 * c;
-          zWrist = -0.36 - 0.2 * c;
-          wristAbove = 0.052 + 0.035 * arc;
-          elbowSpread = 0.5 - 0.1 * c;
-          zElbow = -0.24 - 0.12 * c;
-          elbowAbove = 0.11 + 0.03 * arc;
-          tipOffset = -0.026 + 0.04 * arc;
+          spread = 0.74 - 0.12 * c;
+          zWrist = -0.42 - 0.22 * c;
+          wristAbove = 0.016 + 0.06 * arc;
+          elbowSpread = 0.38 + 0.02 * arc;
+          zElbow = -0.22 - 0.08 * c;
+          elbowAbove = 0.065 + 0.025 * arc;
+          tipOffset = -0.038 + 0.068 * arc;
         }
         const widthScale = camera.aspect < 1 ? 0.78 : 1;
-        rig.shoulder.copy(localAboveWater(rig.side * 0.19 * widthScale, 0.06, -0.03));
+        rig.shoulder.copy(localAboveWater(rig.side * 0.27 * widthScale, -0.02, -0.012));
         const elbowLocal = localAboveWater(rig.side * elbowSpread * widthScale, zElbow, elbowAbove);
         const wristLocal = localAboveWater(rig.side * spread * widthScale, zWrist, wristAbove);
         placeArm(rig, elbowLocal, wristLocal);
         const wristWorld = wristLocal.clone().applyMatrix4(boardGroup.matrixWorld);
+        const knuckleAbove = 0.032 + Math.max(0, wristAbove - 0.016) * 0.7;
+        const palmAbove = 0.012 + Math.max(0, wristAbove - 0.016);
         placeHand(
           rig,
           wristWorld,
@@ -1017,11 +1055,21 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
           armVpSize.x,
           armVpSize.y,
           (x, z) => heightAt(x, z, t),
+          knuckleAbove,
+          palmAbove,
           tipOffset,
-          armTipWorld,
+          rig.hand.userData.crossWorld as THREE.Vector3[],
         );
-        const submerge = THREE.MathUtils.clamp((0.003 - tipOffset) / 0.02, 0, 1);
-        handSplashUniform[idx]!.set(armTipWorld.x, armTipWorld.z, 0.09, submerge);
+        const crossList = rig.hand.userData.crossWorld as THREE.Vector3[];
+        const fingerSubmerge = THREE.MathUtils.clamp((-0.002 - tipOffset) / 0.018, 0, 1);
+        for (let k = 0; k < 4; k++) {
+          const cw = crossList[k]!;
+          const radiusVar = 0.038 + 0.004 * Math.sin(k * 2.3 + u * Math.PI * 2);
+          handSplashUniform[idx * 5 + k]!.set(cw.x, cw.z, radiusVar, fingerSubmerge);
+        }
+        const palmSubmerge = THREE.MathUtils.clamp((0.026 - palmAbove) / 0.012, 0, 1);
+        const pc = crossList[4]!;
+        handSplashUniform[idx * 5 + 4]!.set(pc.x, pc.z, 0.06, palmSubmerge * 0.8);
       }
 
       sky.position.copy(camera.position);

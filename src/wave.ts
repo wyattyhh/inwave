@@ -225,7 +225,7 @@ export class WaveField {
   private params: Params;
   private rng: () => number;
   private waves: Wave[] = [];
-  private nextArrival = -3600;
+  private nextArrival = 4;
 
   constructor(params: Params, seed = "inwave") {
     this.params = { ...params };
@@ -261,20 +261,22 @@ export class WaveField {
           peelAngle,
           peakX: (this.rng() * 2 - 1) * p.peakJitter,
         });
-        this.nextArrival += this.randomRange(p.waveGapMin, p.waveGapMax);
+        if (i < count - 1) {
+          this.nextArrival += this.randomRange(p.waveGapMin, p.waveGapMax);
+        }
       }
       this.nextArrival += this.randomRange(p.lullMin, p.lullMax);
     }
   }
 
   wavesAt(t: number): readonly Wave[] {
-    this.ensureUntil(t + 60);
+    this.ensureUntil(t + 120);
     const out: Wave[] = [];
     for (let i = 0; i < this.waves.length; i++) {
       const w = this.waves[i]!;
       if (w.arrival < t - 48) continue;
-      if (w.arrival > t + 20) break;
-      if (t >= w.arrival - 18 && t <= w.arrival + 38) out.push(w);
+      if (w.arrival > t + 90) break;
+      if (t >= w.arrival - 75 && t <= w.arrival + 38) out.push(w);
     }
     return out;
   }

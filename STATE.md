@@ -18,7 +18,8 @@
 
 ## Next
 1. Re-brief M1 remaining fixes under new logic (arms via movement layer, grid tiling, breaking-point readability) — decide with Wyatt whether M1 gate waits for these.
-2. M2 slices rewritten around P0 prototypes: P01 wave geometry, P02 paddle+catch window, P03 riding lag chain.
+2. Before foam/whitewater visual brief: Lucy personally reads ShoreBreak key files, distilled note, dispatch only after P01 accepted.
+3. M2 slices rewritten around P0 prototypes: P01 wave geometry, P02 paddle+catch window, P03 riding lag chain.
 3. Wyatt nod at M1 gate -> deploy inwave.cc root, tag m1.
 
 ## Blocked / open questions

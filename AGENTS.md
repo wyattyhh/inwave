@@ -67,3 +67,5 @@ own and became the base.
 - Character movement follows `docs/movement-inertia.md` (input -> target state -> movement -> animation). Arms/posture work must obey it.
 
 - **Cost policy** (Wyatt, 2026-12-30): if WorkBuddy credits run low, switch to free models rather than stopping. DeepSeek is discounted at night — prefer scheduling logic briefs (DeepSeek) into night hours and batch them. Check balance before dispatching large rounds; report credits per round in the scorecard.
+
+- **Reference-first dispatch** (Wyatt, 2026-12-30): when a brief depends on an external reference repo, Lucy personally reads the key source files first, forms her own distilled design and acceptance criteria, and only then assigns the specialist job with an accurate brief. Never merely forward repo references or rely solely on a delegated research summary.

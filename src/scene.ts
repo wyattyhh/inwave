@@ -1,7 +1,11 @@
 
 import * as THREE from "three";
 import {
+  BREAK_LEAD,
+  REEF_SHAPE,
+  peelFrontX,
   seaHeight,
+  waveSpeed as waveSpeedForShader,
   stepBoard,
   initialBoardState,
   type BoardState,
@@ -21,102 +25,130 @@ uniform float uTime;
 uniform float uWaveFade;
 uniform int uWaveCount;
 uniform vec4 uWaves[${MAX_WAVES}];
-uniform vec4 uWaveMeta[${MAX_WAVES}];
+uniform vec4 uWaveMeta[${MAX_WAVES}]; // peakX, frontX, peelDir(+/-1), waveSpeed
 uniform float uHeave;
 varying vec3 vWorld;
 varying vec3 vNormalW;
-varying float vFoam;
-varying float vFace;
-varying float vCrest;
 varying float vHeight;
 varying float vViewDist;
+varying float vFoamField;
+varying float vFaceField;
 
-float waveSpeed(float period) {
+float waveSpeedGlsl(float period) {
   return clamp(0.45 * period, 3.5, 6.5);
 }
 
-float analyticHeight(vec2 p, out float face, out float foam, out float crest) {
+// Mirrors seaHeight() in wave.ts so the board floats on the rendered surface.
+float baseHeight(vec2 p, float t) {
+  float h = 0.115 * sin(0.071 * p.x + 0.113 * p.y - 0.56 * t);
+  h += 0.075 * sin(-0.094 * p.x + 0.079 * p.y - 0.47 * t + 1.7);
+  h += 0.043 * sin(0.19 * p.x + 0.21 * p.y - 1.08 * t + 3.1);
+  h += 0.024 * sin(-0.31 * p.x + 0.27 * p.y - 1.51 * t + 0.4);
+  return h * uHeave;
+}
+
+// Mirrors WaveField.sample() height in wave.ts from the shared uniforms.
+float analyticHeight(vec2 p) {
   float h = 0.0;
-  face = 0.0;
-  foam = 0.0;
-  crest = 0.0;
   for (int i = 0; i < ${MAX_WAVES}; i++) {
     if (i >= uWaveCount) break;
     vec4 w = uWaves[i];
     vec4 m = uWaveMeta[i];
-    float speed = waveSpeed(w.z);
-    float zc = (uTime - w.x) * speed;
+    float speed = m.w;
     float wavelength = speed * w.z;
-    float dz = p.y - zc;
-    float env = exp(-pow(dz / max(wavelength * 0.29, 3.0), 2.0));
-    float peel = sin(radians(max(w.w, 12.0)));
-    float age = uTime - (w.x - 7.0);
-    float frontX = m.x + m.z * max(age, 0.0) * (speed / peel);
-    float behind = (frontX - p.x) * m.z;
-    float broken = smoothstep(-2.0, 5.0, behind) * step(0.0, age);
-    float endFade = smoothstep(48.0, 12.0, abs(p.x - m.x));
-    float localBreak = broken * endFade;
-    float shoulder = smoothstep(85.0, 18.0, abs(p.x - m.x));
-    float breaking = smoothstep(-22.0, -8.0, uTime - w.x + 7.0);
-    float heightScale = mix(1.45, 2.25, localBreak) * breaking + (1.0 - breaking) * 1.05;
-    float phase = dz / max(wavelength, 1.0) * 6.2831853;
-    float prof = cos(phase) * 0.78 + cos(phase * 2.0 - 0.9) * 0.3 - sin(phase) * 0.24;
-    float wh = w.y * heightScale * env * shoulder * prof;
-    h += wh;
+    float d = p.y - (uTime - w.x) * speed;
+    if (abs(d) > wavelength * 0.55) continue;
 
-    float faceBand = exp(-pow((dz - w.y * 0.42) / max(w.y * 1.9 + 1.2, 1.4), 2.0));
-    float localFace = faceBand * shoulder * (1.0 - localBreak * 0.42) * breaking * env;
-    face = max(face, clamp(localFace * 1.65, 0.0, 1.0));
+    float alongDist = m.z * (p.x - m.x);
+    float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
+    float envelope = alongDist >= 0.0
+      ? 1.0 - 0.72 * smoothstep(shoulderLen * 0.45, shoulderLen, alongDist)
+      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -alongDist);
+    if (envelope <= 0.01) continue;
 
-    float laceZone = smoothstep(-1.0, 5.0, behind) * exp(-max(behind, 0.0) / 68.0);
-    float crestBand = exp(-pow(dz / max(w.y * 0.85 + 1.0, 1.2), 2.0));
-    float f = (laceZone * 1.15 + crestBand * 1.25) * localBreak * endFade * env * breaking;
-    foam = max(foam, clamp(f, 0.0, 1.0));
-    crest = max(crest, exp(-pow(dz / 0.62, 2.0)) * env * shoulder * breaking * 1.35);
+    float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
+    float behindFront = m.z * (m.y - p.x);
+    float brokenPlane = smoothstep(-1.0, 2.0, behindFront) * smoothstep(0.0, 1.5, age);
+    float broken = brokenPlane * smoothstep(-3.0, 0.0, alongDist);
+    float widthBack = max(wavelength * ${REEF_SHAPE.backRatio.toFixed(2)}, ${REEF_SHAPE.backMin.toFixed(1)});
+    float widthFace = max(wavelength * ${REEF_SHAPE.faceRatio.toFixed(2)}, ${REEF_SHAPE.faceMin.toFixed(1)});
+    float width = d > 0.0 ? widthFace : widthBack;
+    float profile = exp(-(d * d) / (width * width));
+    float foamHalfWidth = max(${REEF_SHAPE.foamWidthMin.toFixed(1)}, wavelength * ${REEF_SHAPE.foamWidthRatio.toFixed(3)});
+    float ageInFront = max(behindFront, 0.0);
+    float billowDz = (d - ${REEF_SHAPE.foamCenter.toFixed(2)}) / (foamHalfWidth * 1.2);
+    float billow = ${REEF_SHAPE.billowHeight.toFixed(2)} * broken * envelope * exp(-ageInFront / ${REEF_SHAPE.billowDecay.toFixed(1)}) * exp(-billowDz * billowDz);
+    float spent = smoothstep(12.0, 28.0, ageInFront);
+    float collapse = brokenPlane * (${REEF_SHAPE.pocketCollapse.toFixed(2)} + ${REEF_SHAPE.spentCollapse.toFixed(2)} * spent);
+    float shoal = 1.1 + 0.28 * smoothstep(w.x - 28.0, w.x - 6.0, uTime);
+    h += w.y * ${REEF_SHAPE.heightScale.toFixed(2)} * shoal * profile * envelope * (1.0 - collapse) + billow;
   }
   return h;
 }
 
-float baseHeight(vec2 p, float t) {
-  float h = sin(p.x * 0.11 + p.y * 0.16 + t * 0.62) * 0.34;
-  h += sin(p.x * -0.17 + p.y * 0.095 + t * 0.47) * 0.24;
-  h += sin(p.x * 0.31 + p.y * -0.26 + t * 0.95) * 0.12;
-  h += sin(p.x * 0.065 + p.y * 0.37 - t * 0.38) * 0.1;
-  h += sin(p.x * -0.48 + p.y * -0.41 + t * 1.31) * 0.055;
-  h += sin(p.x * 0.62 + p.y * 0.53 + t * 1.57) * 0.035;
-  return h * uHeave;
+float totalHeight(vec2 p) {
+  return baseHeight(p, uTime) + analyticHeight(p) * uWaveFade;
 }
 
-float totalHeight(vec2 p, out float face, out float foam, out float crest) {
-  float wh = analyticHeight(p, face, foam, crest) * uWaveFade;
-  face *= uWaveFade;
-  foam *= uWaveFade;
-  crest *= uWaveFade;
-  return baseHeight(p, uTime) + wh;
+// Smooth scalar masks accumulated with max() (no per-vertex wave argmax), so
+// interpolation across adjacent vertices stays coherent. The thin crest lip
+// line is refined per pixel in the fragment shader.
+void computeMasks(vec2 p, out float foamOut, out float faceOut) {
+  foamOut = 0.0;
+  faceOut = 0.0;
+  for (int i = 0; i < ${MAX_WAVES}; i++) {
+    if (i >= uWaveCount) break;
+    vec4 w = uWaves[i];
+    vec4 m = uWaveMeta[i];
+    float speed = m.w;
+    float wavelength = speed * w.z;
+    float d = p.y - (uTime - w.x) * speed;
+    if (abs(d) > wavelength * 0.55) continue;
+
+    float alongDist = m.z * (p.x - m.x);
+    float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
+    float envelope = alongDist >= 0.0
+      ? 1.0 - 0.72 * smoothstep(shoulderLen * 0.45, shoulderLen, alongDist)
+      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -alongDist);
+    if (envelope <= 0.01) continue;
+
+    float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
+    float behindFront = m.z * (m.y - p.x);
+    float broken = smoothstep(-1.0, 2.0, behindFront) * smoothstep(0.0, 1.5, age) * smoothstep(-3.0, 0.0, alongDist);
+    float unbroken = 1.0 - broken;
+
+    float widthFace = max(wavelength * ${REEF_SHAPE.faceRatio.toFixed(2)}, ${REEF_SHAPE.faceMin.toFixed(1)});
+    float faceOffset = (d - widthFace * 0.5) / (widthFace * 0.95);
+    float faceBand = exp(-faceOffset * faceOffset) * smoothstep(-0.5, 2.0, d);
+    float approachGate = 0.62 + 0.38 * smoothstep(10.0, 26.0, -(uTime - w.x) * speed);
+    faceOut = max(faceOut, faceBand * envelope * unbroken * approachGate);
+
+    float foamWidth = max(${REEF_SHAPE.foamWidthMin.toFixed(1)}, wavelength * ${REEF_SHAPE.foamWidthRatio.toFixed(3)});
+    float foamDz = d - ${REEF_SHAPE.foamCenter.toFixed(2)};
+    float dzGate = exp(-(foamDz * foamDz) / (foamWidth * foamWidth));
+    float laceGate = smoothstep(0.0, 1.8, behindFront) *
+      exp(-max(behindFront, 0.0) / ${REEF_SHAPE.laceDecay.toFixed(1)}) *
+      (1.0 - smoothstep(15.0, 25.0, behindFront));
+    foamOut = max(foamOut, broken * envelope * dzGate * laceGate * 1.65);
+  }
+  foamOut = clamp(foamOut * uWaveFade, 0.0, 1.0);
+  faceOut = clamp(faceOut * uWaveFade, 0.0, 1.0);
 }
 
 void main() {
   vec4 worldBase = modelMatrix * vec4(position, 1.0);
-  float face = 0.0;
-  float foam = 0.0;
-  float crest = 0.0;
-  float h = totalHeight(worldBase.xz, face, foam, crest);
-  float ef = 0.0;
-  float efoam = 0.0;
-  float ecrest = 0.0;
-  float eps = 0.32;
-  float hx = totalHeight(worldBase.xz + vec2(eps, 0.0), ef, efoam, ecrest) - h;
-  float hz = totalHeight(worldBase.xz + vec2(0.0, eps), ef, efoam, ecrest) - h;
+  float h = totalHeight(worldBase.xz);
+  float eps = 0.28;
+  float hx = totalHeight(worldBase.xz + vec2(eps, 0.0)) - h;
+  float hz = totalHeight(worldBase.xz + vec2(0.0, eps)) - h;
   vec3 n = normalize(vec3(-hx / eps, 1.0, -hz / eps));
+  computeMasks(worldBase.xz, vFoamField, vFaceField);
   worldBase.y += h;
   vWorld = worldBase.xyz;
   vNormalW = n;
-  vFoam = foam;
-  vFace = face;
-  vCrest = crest;
   vHeight = h;
   vec4 mv = viewMatrix * worldBase;
-  vViewDist = -mv.z;
+  vViewDist = length(cameraPosition - worldBase.xyz);
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -131,13 +163,16 @@ uniform vec3 uSkyHorizon;
 uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uGlitterStrength;
+uniform float uWaveFade;
+uniform int uWaveCount;
+uniform vec4 uWaves[${MAX_WAVES}];
+uniform vec4 uWaveMeta[${MAX_WAVES}];
 varying vec3 vWorld;
 varying vec3 vNormalW;
-varying float vFoam;
-varying float vFace;
-varying float vCrest;
 varying float vHeight;
 varying float vViewDist;
+varying float vFoamField;
+varying float vFaceField;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -154,62 +189,165 @@ float noise2(vec2 p) {
 }
 
 void main() {
-  vec3 n = normalize(vNormalW);
+  vec3 nGeo = normalize(vNormalW);
+  if (nGeo.y < 0.0) nGeo = -nGeo;
   vec3 viewDir = normalize(cameraPosition - vWorld);
-  vec2 chopUv = vWorld.xz * vec2(1.35, 2.15) + vec2(uTime * 1.15, -uTime * 1.65);
-  vec2 chopUv2 = vWorld.xz * vec2(4.7, 6.3) + vec2(-uTime * 2.1, uTime * 2.6);
-  float chopX = noise2(chopUv) - noise2(chopUv + vec2(0.16, 0.0));
-  float chopZ = noise2(chopUv) - noise2(chopUv + vec2(0.0, 0.16));
-  float chopX2 = noise2(chopUv2) - noise2(chopUv2 + vec2(0.09, 0.0));
-  float chopZ2 = noise2(chopUv2) - noise2(chopUv2 + vec2(0.0, 0.09));
-  float chopFade = 1.0 - smoothstep(60.0, 240.0, vViewDist);
-  n = normalize(n + vec3(chopX * 3.1 + chopX2 * 2.2, 0.0, chopZ * 3.1 + chopZ2 * 2.2) * 1.75 * chopFade);
-  float shallow = smoothstep(-0.3, 1.6, vHeight);
-  vec3 deepTone = uSeaDeep * vec3(0.78, 0.94, 1.0);
-  vec3 shallowTone = mix(uSeaShallow, uSeaDeep, 0.3) * 0.9;
-  vec3 col = mix(deepTone, shallowTone, shallow * 0.38);
-  float troughDepth = 1.0 - smoothstep(-1.1, 0.3, vHeight);
-  col = mix(col, deepTone, troughDepth * 0.38);
+  float foamField = vFoamField;
+  float faceField = vFaceField;
 
-  float band = floor((vHeight + 1.5) * 5.0) / 5.0;
-  col = mix(col, shallowTone, clamp(band * 0.07, 0.0, 0.08));
-  float steepFace = clamp(vFace * 3.4 + max(0.0, -n.z) * 0.85, 0.0, 1.0);
-  col = mix(col, uFaceDark * vec3(0.42, 0.72, 0.86), smoothstep(0.05, 0.46, steepFace) * 0.98);
+  // Per-pixel AA crest line on the clean unbroken face ahead of the peel
+  // front. Positioned in apparent-elevation space a few pixels below the
+  // wave's own crest tangent so the full bright band sits over dark face
+  // water instead of anti-aliasing into the pale sky silhouette.
+  float cleanLipField = 0.0;
+  float fPx = 360.0 / 0.6745085; // 720p focal length at 68 deg vertical FOV
+  for (int i = 0; i < ${MAX_WAVES}; i++) {
+    if (i >= uWaveCount) break;
+    vec4 w = uWaves[i];
+    vec4 m = uWaveMeta[i];
+    float zc = (uTime - w.x) * m.w;
+    float d = vWorld.z - zc;
+    float wavelength = m.w * w.z;
+    if (abs(d) > wavelength * 0.55) continue;
+    float alongDist = m.z * (vWorld.x - m.x);
+    float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
+    float envelope = alongDist >= 0.0
+      ? 1.0 - 0.72 * smoothstep(shoulderLen * 0.45, shoulderLen, alongDist)
+      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -alongDist);
+    if (envelope <= 0.01) continue;
+    float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
+    float behindFront = m.z * (m.y - vWorld.x);
+    float broken = smoothstep(-1.0, 2.0, behindFront) * smoothstep(0.0, 1.5, age) * smoothstep(-3.0, 0.0, alongDist);
+    float unbroken = 1.0 - broken;
+
+    float shoal = 1.1 + 0.28 * smoothstep(w.x - 28.0, w.x - 6.0, uTime);
+    float hPeak = w.y * ${REEF_SHAPE.heightScale.toFixed(2)} * shoal * envelope * (1.0 - ${REEF_SHAPE.pocketCollapse.toFixed(2)} * broken);
+    float distCrest = max(cameraPosition.z - zc, 2.0);
+    float distFrag = max(cameraPosition.z - vWorld.z, 0.5);
+    float peakTan = (hPeak - cameraPosition.y) / distCrest;
+    float fragTan = (vWorld.y - cameraPosition.y) / distFrag;
+    float pxBelow = (peakTan - fragTan) * fPx;
+    float aaPx = max(fwidth(pxBelow), 0.4);
+    float lipBand = smoothstep(1.6 - aaPx, 1.6 + aaPx, pxBelow) * (1.0 - smoothstep(6.8 - aaPx, 6.8 + aaPx, pxBelow));
+    float shoreSide = smoothstep(-0.2, 1.2, d);
+    float lipEnv = smoothstep(0.12, 0.4, envelope) * uWaveFade;
+    cleanLipField = max(cleanLipField, lipBand * shoreSide * unbroken * lipEnv);
+  }
+
+  // Wind chop: analytic wave slopes plus one noise derivative layer.
+  vec2 chopGrad = vec2(0.0);
+  chopGrad += vec2(1.7, 2.4) * cos(dot(vWorld.xz, vec2(1.7, 2.4)) - uTime * 3.1) * 0.11;
+  chopGrad += vec2(-2.3, 1.9) * cos(dot(vWorld.xz, vec2(-2.3, 1.9)) - uTime * 3.7) * 0.085;
+  chopGrad += vec2(3.6, -2.9) * cos(dot(vWorld.xz, vec2(3.6, -2.9)) - uTime * 4.6) * 0.05;
+  chopGrad += vec2(-4.8, -4.1) * cos(dot(vWorld.xz, vec2(-4.8, -4.1)) + uTime * 5.3) * 0.035;
+  vec2 chopUv = vWorld.xz * vec2(2.6, 3.9) + vec2(uTime * 1.3, -uTime * 1.8);
+  float c0 = noise2(chopUv);
+  float cx = noise2(chopUv + vec2(0.15, 0.0)) - c0;
+  float cz = noise2(chopUv + vec2(0.0, 0.15)) - c0;
+  chopGrad += vec2(cx, cz) * 7.5;
+  float chopFade = 1.0 - smoothstep(65.0, 210.0, vViewDist);
+  vec3 n = normalize(nGeo + vec3(chopGrad.x, 0.0, chopGrad.y) * 2.1 * chopFade);
+
+  float sunHigh = smoothstep(0.06, 0.55, uSunDir.y);
+  float goldWarmth = 1.0 - smoothstep(0.08, 0.45, uSunDir.y);
+  vec3 deepTone = uSeaDeep * mix(vec3(0.22, 0.4, 0.38), vec3(0.28, 0.52, 0.46), sunHigh);
+  vec3 shallowTone = uSeaShallow * mix(vec3(0.2, 0.32, 0.32), vec3(0.3, 0.6, 0.56), sunHigh);
+  float crestLift = smoothstep(-0.3, 2.2, vHeight);
+  float facetLight = clamp(dot(n, normalize(vec3(-0.45, 0.62, 0.64))), 0.0, 1.0);
+  float toneMix = clamp(crestLift * 0.22 + (facetLight - 0.68) * 0.95, 0.0, 0.46);
+  vec3 col = mix(deepTone, shallowTone, toneMix);
+
+  float fineNoise = noise2(vWorld.xz * 5.2 + vec2(uTime * 0.7, -uTime * 1.4));
+
+  // Dark shore-facing face band: dark trough-to-lip gradient with faint rake
+  // streaks so the swell reads as a 3D wave face, not a flat stripe.
+  float slopeFace = smoothstep(0.05, 0.38, nGeo.z);
+  float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace), 0.0, 1.0);
+  float faceBlend = smoothstep(0.08, 0.6, faceMask);
+  float faceLift = smoothstep(0.2, 2.4, vHeight);
+  vec3 faceDarkBase = uFaceDark * mix(vec3(0.1, 0.15, 0.2), vec3(0.12, 0.18, 0.24), sunHigh);
+  vec3 faceLipTint = uFaceDark * mix(vec3(0.55, 0.95, 1.15), vec3(0.68, 1.15, 1.38), sunHigh);
+  vec3 faceTone = mix(faceDarkBase, faceLipTint, faceLift * 0.85);
+  col = mix(col, faceTone, faceBlend * 0.95);
+  float faceStreak = sin(vWorld.x * 1.65 + c0 * 4.0 + sin(vWorld.z * 0.35) * 1.4) * 0.5 + 0.5;
+  col = mix(col, faceLipTint, smoothstep(0.62, 1.0, faceStreak) * faceBlend * 0.16);
+
+  // Restrained grazing reflection keeps open water deep teal instead of cream.
   float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 5.0);
-  float grazingReflection = min(fresnel, 0.42) * (0.22 + 0.2 * smoothstep(65.0, 260.0, vViewDist));
-  vec3 reflectionSky = min(uSkyHorizon * vec3(0.36, 0.52, 0.62), vec3(0.42, 0.56, 0.62));
-  col = mix(col, reflectionSky, clamp(grazingReflection * (1.0 - steepFace * 0.75), 0.0, 0.12));
+  float reflectionAmt = min(fresnel, 0.4) * 0.1 * smoothstep(18.0, 120.0, vViewDist) * (1.0 - faceBlend * 0.85);
+  vec3 reflectionSky = uSkyHorizon * vec3(0.24, 0.38, 0.44);
+  col = mix(col, reflectionSky, clamp(reflectionAmt, 0.0, 0.045));
 
-  float laceNoise = noise2(vWorld.xz * vec2(0.85, 1.7) + vec2(uTime * 0.22, -uTime * 0.5));
-  float fineNoise = noise2(vWorld.xz * 4.2 - vec2(uTime * 0.7, uTime * 1.1));
-  float lace = smoothstep(0.3, 0.5, vFoam * (0.82 + laceNoise * 0.9) + fineNoise * 0.2 * vFoam);
-  float solidFoam = smoothstep(0.58, 0.72, vFoam);
-  col = mix(col, uFoam, clamp(lace * 0.9 + solidFoam * 0.95, 0.0, 1.0));
+  // Foam lace: contrast-stretched noise so solid young foam near the peel front
+  // stays dense while the 15-25m outer decay breaks into open lacy holes.
+  vec2 foamUv = vWorld.xz * vec2(1.35, 2.3) + vec2(uTime * 0.25, uTime * 1.1);
+  float nA = noise2(foamUv);
+  float nB = noise2(foamUv * 2.7 + vec2(4.1, -2.3 - uTime * 0.5));
+  float pattern = clamp(((nA * 0.62 + nB * 0.38) - 0.5) * 3.2 + 0.5, 0.0, 1.0);
+  float fineN = clamp((noise2(vWorld.xz * 8.5 + vec2(uTime * 0.8, -uTime * 0.9)) - 0.5) * 2.8 + 0.5, 0.0, 1.0);
+  pattern = pattern * 0.78 + fineN * 0.22;
+  float coverage = clamp(foamField, 0.0, 1.0);
+  float edge = mix(0.8, 0.22, coverage);
+  float lace = smoothstep(edge - 0.08, edge + 0.08, pattern) * smoothstep(0.025, 0.09, foamField);
+  vec3 foamTone = mix(uFoam * vec3(0.74, 0.83, 0.86), uFoam, smoothstep(0.25, 0.8, pattern));
+  float foamAlpha = clamp(lace * 0.94, 0.0, 0.95);
+  col = mix(col, foamTone, foamAlpha);
 
-  float crestLine = smoothstep(0.42, 0.78, vCrest) * (0.78 + 0.22 * fineNoise);
-  col = mix(col, uFoam, clamp(crestLine * 1.15, 0.0, 1.0));
+  // Bright crest line on clean unbroken face (foam behind front has no fake line).
+  float lipNoise = 0.93 + 0.07 * fineNoise;
+  col = mix(col, uFoam, clamp(cleanLipField * lipNoise, 0.0, 0.98));
 
-  vec3 halfVec = normalize(uSunDir + viewDir);
-  float ndh = max(dot(n, halfVec), 0.0);
-  float spec = pow(ndh, 48.0);
-  float tightSpec = pow(ndh, 150.0);
-  float sheen = pow(ndh, 12.0);
-  float glitterNoise = noise2(vWorld.xz * vec2(8.0, 15.0) + vec2(uTime * 2.1, -uTime * 2.7));
-  float glitterFine = noise2(vWorld.xz * vec2(19.0, 27.0) - vec2(uTime * 2.8, uTime * 1.9));
-  float glitterPatch = noise2(vWorld.xz * vec2(0.7, 1.35) + vec2(uTime * 0.35, -uTime * 0.5));
-  float sparkle = pow(ndh, 90.0) * smoothstep(0.48, 0.78, glitterNoise) * 2.4;
-  float glitter = smoothstep(0.08, 0.52, spec * (0.85 + glitterNoise * 1.3) + tightSpec * 0.85 + sparkle);
-  glitter *= (0.5 + 0.5 * smoothstep(0.2, 0.68, glitterPatch)) * (0.55 + 0.45 * glitterFine);
-  float nearFade = smoothstep(8.0, 24.0, vViewDist);
-  float sparkleMask = smoothstep(0.72, 0.94, glitterNoise) * smoothstep(0.68, 0.96, glitterFine);
-  float glint = (pow(ndh, 90.0) * 1.2 * smoothstep(0.58, 0.85, glitterNoise) + pow(ndh, 1400.0) * 40.0 * sparkleMask) * nearFade * uGlitterStrength;
-  float sheenCap = min(sheen * 0.025 * uGlitterStrength * nearFade, 0.035);
-  col = mix(col, min(uGlitter, vec3(1.0, 0.88, 0.72)), clamp(sheenCap + glint, 0.0, 0.28) * (1.0 - clamp(vFace * 1.4 + vFoam, 0.0, 0.9)));
+  // Intersection foam where the sea meets the board waterline: 2.34m long
+  // along z, half-width 0.28m, broken into drifting patches (never a white rim).
+  float straightHalf = 1.17 - 0.28;
+  vec2 boardQ = vec2(vWorld.x, max(abs(vWorld.z) - straightHalf, 0.0));
+  float boardSdf = length(boardQ) - 0.28;
+  float ringBand = smoothstep(-0.006, 0.012, boardSdf) * (1.0 - smoothstep(0.02, 0.075, boardSdf));
+  float ringNoise = noise2(vWorld.xz * 34.0 + vec2(uTime * 0.6, -uTime * 0.8)) * 0.65 +
+    noise2(vWorld.xz * 62.0 - vec2(uTime * 0.9, uTime * 0.5)) * 0.35;
+  float ringPatches = smoothstep(0.54, 0.76, ringNoise);
+  float waterlineFoam = ringBand * ringPatches * 0.28 * (1.0 - foamAlpha);
+  col = mix(col, uFoam, waterlineFoam);
 
-  float fog = smoothstep(165.0, 460.0, vViewDist) * 0.42;
-  vec3 fogTone = mix(uSkyHorizon, vec3(0.2, 0.36, 0.4), 0.48) * vec3(0.62, 0.68, 0.72);
-  col = mix(col, min(fogTone, vec3(0.52, 0.58, 0.6)), fog);
-  col = min(col, mix(uSeaShallow, vec3(0.92, 0.88, 0.82), 0.65));
+  // Finite-facet sun glints with a minimum screen footprint so they stay crisp
+  // points instead of subpixel dust; warm gold in low sun, suppressed on foam.
+  vec3 sunDir = normalize(uSunDir);
+  float facetScale = 14.0;
+  float facetSize = 1.0 / facetScale;
+  vec2 facetCell = floor(vWorld.xz * facetScale);
+  vec2 facetLocal = fract(vWorld.xz * facetScale) - 0.5;
+  float r1 = hash21(facetCell + vec2(3.1, 11.7));
+  float r2 = hash21(facetCell + vec2(17.3, 5.9));
+  float r3 = hash21(facetCell + vec2(41.7, 29.3));
+  vec3 facetN = normalize(n + vec3((r1 - 0.5) * 2.4, 0.2, (r2 - 0.5) * 2.4));
+  vec3 refl = reflect(-viewDir, facetN);
+  float sunRefl = max(dot(refl, sunDir), 0.0);
+  float viewTilt = max(abs(viewDir.y) * 2.2, 0.16);
+  vec2 facetMetric = vec2(facetLocal.x, facetLocal.y * viewTilt);
+  float pxWorld = vViewDist * 0.0019;
+  float minRadiusCell = min(max(0.085, pxWorld * 1.4 / facetSize), 0.24);
+  float pointShape = 1.0 - smoothstep(minRadiusCell * 0.35, minRadiusCell, length(facetMetric));
+  float alive = smoothstep(0.25, 0.95, sin(uTime * 6.0 + r3 * 62.8) * 0.5 + 0.5);
+  float facetGlint = (pow(sunRefl, 200.0) * 2.8 + pow(sunRefl, 60.0) * 0.14) * pointShape * alive;
+
+  float ndh = max(dot(n, normalize(sunDir + viewDir)), 0.0);
+  float tightSpec = pow(ndh, 280.0) * 0.9;
+  float footprintFade = 1.0 - smoothstep(45.0, 170.0, vViewDist);
+  float nearFade = smoothstep(1.0, 2.8, vViewDist);
+  float microTwinkle = smoothstep(0.58, 0.96, sin(uTime * 3.7 + r2 * 39.0 + r1 * 17.0) * 0.5 + 0.5);
+  float microSpark = pointShape * microTwinkle * step(mix(0.76, 0.58, goldWarmth), r3) * mix(0.75, 1.15, goldWarmth);
+  float glint = (facetGlint * footprintFade + tightSpec + microSpark * nearFade) * nearFade * uGlitterStrength;
+  float geoSlope = smoothstep(0.04, 0.15, abs(nGeo.z));
+  float glintAmount = clamp(glint, 0.0, 0.9) * (1.0 - clamp(foamAlpha + waterlineFoam, 0.0, 1.0)) * (1.0 - faceBlend * 0.88) * (1.0 - geoSlope * 0.9);
+  vec3 goldLinear = mix(vec3(1.0, 0.38, 0.03), uGlitter * vec3(0.8, 0.46, 0.12), 0.18);
+  vec3 glintColor = mix(uGlitter, goldLinear, goldWarmth * 0.95);
+  col = mix(col, glintColor, glintAmount);
+
+  // Distant horizon haze only, kept darker than the sky so no cream horizon sheet.
+  float fog = smoothstep(150.0, 340.0, vViewDist) * 0.4;
+  vec3 fogTone = min(uSkyHorizon * vec3(0.32, 0.46, 0.5), vec3(0.22, 0.32, 0.36));
+  col = mix(col, fogTone, fog);
+
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -390,6 +528,42 @@ function createArm(side: number, phase: number, material: THREE.Material): ArmRi
   };
 }
 
+// Camera sits ~0.55m ahead of z=0 and ~0.58m above mean water. A coarse
+// origin-centred grid puts rows behind the camera and builds huge triangles
+// across the near plane, punching holes to the sky. Concentrate resolution in
+// the visible water ahead of the board and stretch gradually to the horizon.
+function createSeaGeometry(nx = 176, nz = 280): THREE.BufferGeometry {
+  const positions = new Float32Array((nx + 1) * (nz + 1) * 3);
+  const indices = new Uint16Array(nx * nz * 6);
+  let p = 0;
+  for (let j = 0; j <= nz; j++) {
+    const tz = j / nz;
+    const z = 0.18 - Math.pow(tz, 1.75) * 330;
+    for (let i = 0; i <= nx; i++) {
+      const u = (i / nx) * 2 - 1;
+      const x = Math.sign(u) * Math.pow(Math.abs(u), 2.25) * 260;
+      positions[p++] = x;
+      positions[p++] = 0;
+      positions[p++] = z;
+    }
+  }
+  let k = 0;
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const a = j * (nx + 1) + i;
+      const b = a + 1;
+      const c = a + (nx + 1);
+      const d = c + 1;
+      indices[k++] = a; indices[k++] = b; indices[k++] = c;
+      indices[k++] = b; indices[k++] = d; indices[k++] = c;
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geometry;
+}
+
 export function createScene(canvas: HTMLCanvasElement, params: Params) {
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -426,12 +600,12 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     uSunDir: { value: new THREE.Vector3(0.3, 0.6, -0.7).normalize() },
     uGlitterStrength: { value: params.glitterStrength },
   };
-  const seaGeometry = new THREE.PlaneGeometry(520, 560, 170, 190);
-  seaGeometry.rotateX(-Math.PI / 2);
+  const seaGeometry = createSeaGeometry();
   const seaMaterial = new THREE.ShaderMaterial({
     uniforms: seaUniforms,
     vertexShader: seaVertex,
     fragmentShader: seaFragment,
+    side: THREE.DoubleSide,
   });
   const sea = new THREE.Mesh(seaGeometry, seaMaterial);
   sea.frustumCulled = false;
@@ -508,38 +682,28 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     metalness: 0,
   });
   const boardMesh = new THREE.Mesh(boardGeometry, boardMaterial);
+  // Small deck clearance above boardGroup origin (camera also parents to
+  // boardGroup, so framing is unchanged) prevents isolated chop triangles
+  // from poking through the rail at low freeboard.
+  boardMesh.position.y = 0.028;
   boardGroup.add(boardMesh);
 
   const outline = new THREE.LineSegments(
     new THREE.EdgesGeometry(boardGeometry, 26),
     new THREE.LineBasicMaterial({ color: 0x062a3a, transparent: true, opacity: 0.72 }),
   );
+  outline.position.y = 0.028;
   boardGroup.add(outline);
 
+  const contactShadowGeometry = new THREE.CircleGeometry(0.48, 36);
+  contactShadowGeometry.rotateX(-Math.PI / 2);
+  contactShadowGeometry.scale(1, 1, 2.6);
   const contactShadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.95, 2.7),
-    new THREE.MeshBasicMaterial({ color: 0x021820, transparent: true, opacity: 0.11, depthWrite: false }),
+    contactShadowGeometry,
+    new THREE.MeshBasicMaterial({ color: 0x021820, transparent: true, opacity: 0.09, depthWrite: false }),
   );
-  contactShadow.geometry.rotateX(-Math.PI / 2);
   contactShadow.renderOrder = 1;
   scene.add(contactShadow);
-  const railPositions: number[] = [];
-  const railPts = shape.getPoints(80);
-  for (let i = 0; i < railPts.length; i++) {
-    const a = railPts[i]!;
-    const b = railPts[(i + 1) % railPts.length]!;
-    const push = (pt: THREE.Vector2, s: number): void => { railPositions.push(pt.x * s, 0, -pt.y * s); };
-    push(a, 0.91); push(a, 1.07); push(b, 1.07);
-    push(a, 0.91); push(b, 1.07); push(b, 0.91);
-  }
-  const railGeo = new THREE.BufferGeometry();
-  railGeo.setAttribute("position", new THREE.Float32BufferAttribute(railPositions, 3));
-  const waterline = new THREE.Mesh(
-    railGeo,
-    new THREE.MeshBasicMaterial({ color: 0xf0f2e8, transparent: true, opacity: 0.68, side: THREE.DoubleSide, depthWrite: false }),
-  );
-  waterline.frustumCulled = false;
-  scene.add(waterline);
 
   const finGeometry = new THREE.BufferGeometry();
   finGeometry.setAttribute(
@@ -550,12 +714,10 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     ),
   );
   finGeometry.computeVertexNormals();
-  boardGroup.add(finGeometry as unknown as THREE.Object3D);
   const finMesh = new THREE.Mesh(
     finGeometry,
     new THREE.MeshLambertMaterial({ color: 0x0b3b4b, side: THREE.DoubleSide }),
   );
-  boardGroup.remove(finGeometry as unknown as THREE.Object3D);
   boardGroup.add(finMesh);
 
   const skinMaterial = new THREE.MeshLambertMaterial({ color: 0xc58b68, flatShading: true });
@@ -587,7 +749,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         resize();
       }
 
-      const dt = lastT === null ? 1 / 60 : Math.min(Math.max(t - lastT, 0), 0.05);
+      const dt = lastT === null ? 1 / 60 : Math.min(Math.max(t - lastT, 0), 0.5);
       lastT = t;
       smoothedT += (t - smoothedT) * (lastT === null ? 1 : Math.min(1, dt * 4));
 
@@ -621,25 +783,33 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       seaUniforms.uSkyHorizon.value.copy(colorFromRgb(palette.skyHorizon));
       seaUniforms.uSunDir.value.copy(sunDir);
 
-      const waves = field.wavesAt(t).slice(0, MAX_WAVES);
+      // Upload waves whose crests can contribute to visible water or near-board buoyancy.
+      const waves = field.wavesAt(t).filter((w) => {
+        const crestZ = waveSpeedForShader(w.period) * (t - w.arrival);
+        return crestZ >= -170 && crestZ <= 50;
+      }).slice(0, MAX_WAVES);
       seaUniforms.uWaveCount.value = waves.length;
       for (let i = 0; i < waves.length; i++) {
         const w = waves[i]!;
         waveVectors[i]!.set(w.arrival, w.height, w.period, w.peelAngle);
-        waveMeta[i]!.set(w.peakX, 0, currentParams.peelDir, 0);
+        const peelSign = currentParams.peelDir >= 0 ? 1 : -1;
+        const frontX = peelFrontX(w, t, peelSign);
+        waveMeta[i]!.set(w.peakX, frontX, peelSign, waveSpeedForShader(w.period));
       }
 
-      const heightAt = (x: number, z: number): number => {
-        let h = seaHeight(x, z, t, currentParams.seaHeave);
-        for (const w of waves) h += field.sample(x, z, t).height * waveFade * 0;
-        h += field.sample(x, z, t).height * waveFade;
-        return h;
-      };
-      board = stepBoard(board, heightAt, dt || 1 / 60);
+      const heightAt = (x: number, z: number, atTime = t): number =>
+        seaHeight(x, z, atTime, currentParams.seaHeave) + field.sample(x, z, atTime).height * waveFade;
+      if (dt > 0) {
+        const subSteps = Math.max(1, Math.ceil(dt * 60));
+        const subDt = dt / subSteps;
+        for (let i = 0; i < subSteps; i++) {
+          const subTime = t - dt + subDt * (i + 1);
+          board = stepBoard(board, (x, z) => heightAt(x, z, subTime), subDt);
+        }
+      }
       boardGroup.position.set(0, board.heave, 0);
       boardGroup.rotation.set(board.pitch, 0, board.roll, "XYZ");
-      contactShadow.position.set(0, heightAt(0, 0) + 0.01, 0);
-      waterline.position.set(0, heightAt(0, 0) + 0.012, 0);
+      contactShadow.position.set(0, heightAt(0, 0) + 0.008, 0);
 
       for (const rig of [leftArm, rightArm]) {
         const cycle = (t * 0.82 + rig.phase) % (Math.PI * 2);

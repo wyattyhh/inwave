@@ -64,7 +64,7 @@ def delete(tid, label):
 
 def main():
     target = sys.argv[1] if len(sys.argv) > 1 else "preview"
-    branch = {"preview": "preview", "production": "main"}.get(target)
+    branch = {"preview": "preview", "production": "main", "kimi": "kimi"}.get(target)
     if not branch:
         raise SystemExit("usage: deploy.py preview|production")
 

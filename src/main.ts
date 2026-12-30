@@ -1,53 +1,63 @@
-// inwave boot: calm sea and prone surfer first frame, wave system
-// fades in after. No menu, no start button — opening the page means
-// already being in the sea (constitution, principle 1 and 6).
-//
-// Review hooks: ?seed=<string> deterministic waves, ?time=<hour>
-// fixed time of day, ?t=<seconds> start-time offset, ?tune panel.
+import { DEFAULT_PARAMS, paletteAt, WaveField } from "./wave.ts";
+import type { Params } from "./wave.ts";
+import { createScene } from "./scene.ts";
 
-import { paramsFromSearch } from "./params.ts";
-import { paletteAt } from "./time-color.ts";
-import { WaveField } from "./wave-field.ts";
-import { createScene } from "./render/scene.ts";
+const search = new URLSearchParams(location.search);
+const params: Params = { ...DEFAULT_PARAMS };
 
-const query = new URLSearchParams(window.location.search);
-const params = paramsFromSearch(window.location.search);
-const seed = query.get("seed") ?? "inwave";
-const timeOverride = query.has("time") ? Number(query.get("time")) : undefined;
-const tOffset = query.has("t") ? Number(query.get("t")) : 0;
+for (const key of Object.keys(DEFAULT_PARAMS) as (keyof Params)[]) {
+  const raw = search.get(key);
+  if (raw === null || raw.trim() === "") continue;
+  const value = Number(raw);
+  if (Number.isFinite(value) && typeof DEFAULT_PARAMS[key] === "number") {
+    (params as unknown as Record<string, number>)[key] = value;
+  }
+}
 
-const sceneCanvas = document.querySelector<HTMLCanvasElement>("#scene");
-if (!sceneCanvas) throw new Error("missing canvas");
+const seed = search.get("seed") ?? "inwave";
+const timeRaw = search.get("time");
+const timeValue = timeRaw === null ? NaN : Number(timeRaw);
+const hourOverride = Number.isFinite(timeValue) ? timeValue : undefined;
+const tRaw = search.get("t");
+const tValue = tRaw === null ? NaN : Number(tRaw);
+const startOffset = Number.isFinite(tValue) ? tValue : 0;
 
-const scene = createScene(sceneCanvas, params);
+const canvas = document.querySelector<HTMLCanvasElement>("#scene");
+if (!canvas) throw new Error("Canvas #scene not found");
+
 const field = new WaveField(params, seed);
+const scene = createScene(canvas, params);
 
-let tuneFps: ((fps: number) => void) | undefined;
-if (query.has("tune")) {
-  void import("./tune.ts").then(({ mountTunePanel }) => {
-    const panel = mountTunePanel(params, (p) => field.setParams(p));
-    tuneFps = panel.setFps;
+let tunePanel: { setFps(fps: number): void } | undefined;
+if (search.has("tune")) {
+  import("./tune.ts").then(({ mountTunePanel }) => {
+    tunePanel = mountTunePanel(params, () => {
+      field.setParams(params);
+    });
   });
 }
 
 const start = performance.now();
+let last = start;
 let frames = 0;
-let fpsWindowStart = start;
 
-function frame(now: number): void {
+function frame(now: number) {
   const elapsed = (now - start) / 1000;
-  const t = elapsed + tOffset;
-  // Progressive boot: calm first, waves fade in over ~4s.
+  const t = elapsed + startOffset;
   const waveFade = Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
-  const palette = paletteAt(new Date(), timeOverride);
+  const palette = paletteAt(new Date(), hourOverride);
+
   scene.update(t, palette, field, params, waveFade);
 
   frames++;
-  if (now - fpsWindowStart >= 500) {
-    tuneFps?.((frames * 1000) / (now - fpsWindowStart));
+  const windowSeconds = (now - last) / 1000;
+  if (windowSeconds >= 0.5) {
+    tunePanel?.setFps(frames / windowSeconds);
     frames = 0;
-    fpsWindowStart = now;
+    last = now;
   }
+
   requestAnimationFrame(frame);
 }
+
 requestAnimationFrame(frame);

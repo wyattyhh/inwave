@@ -7,7 +7,7 @@
 
 ## Conventions
 
-- **Roles**: Lucy orchestrates, lands files, runs verification, commits, deploys. WorkBuddy specialist models are called in parallel per slice where marked (visual: Kimi K3.2 Flash; logic: DeepSeek V4.1 Flash). Models never commit directly.
+- **Roles**: Lucy orchestrates, lands files, runs verification, commits, deploys. WorkBuddy specialist models are called in parallel per slice where marked (visual: Kimi K3.2 Flash; logic: DeepSeek V4.1 Flash). Models never commit directly. Every specialist call is scored in `docs/agent-scorecard.md`; the setup is judged on that data after the M1 gate.
 - **Definition of done (every slice)**: code landed, verification command output green, bundle size within budget, STATE.md and journal updated, commit message says why.
 - **Verification commands** (created in slice 1.1): `npm test`, `npm run build` (includes size check), `npm run dev` for manual/preview checks.
 - **Deterministic review**: `?seed=` and `?time=` freeze conditions for screenshots and Wyatt's review.

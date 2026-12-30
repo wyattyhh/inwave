@@ -42,3 +42,4 @@ Criteria: acceptance rate, time saved vs cost across M1 slices, credits per land
 | 2026-12-30 | ocean | Kimi K3.2 Flash | Deeper/real ocean surface, exact-replacement JSON | 0.65 | edited | saved | 5/5 replacements applied cleanly; new dispatch format works |
 | 2026-12-30 | ocean rounds 2-3 | Kimi K3.2 Flash | Palette/chop/framing/foam fixes | 4.42 | edited | cost | Harsh tests still failing: cream foam plane foreground, wave unreadable. Then WorkBuddy 429 rate limit |
 | 2026-12-30 | foam fix (agent mode) | Kimi K3.2 Flash via WorkBuddy web | Full task: clone, fix, self-test, diff delivery | 172.34 | pending retest | cost | 1h1m. Root cause found: GLSL pow(negative,2) NaN discarding sea triangles. Diff applied cleanly, typecheck/build pass locally |
+| 2026-12-30 | wave/arms fix (agent mode) | Kimi K3.2 Flash via WorkBuddy web | Wave readability, arms contact, waterline foam | 163.05 | pending retest | cost | 1h4m, diff applied cleanly, build 155.6KB gzip |

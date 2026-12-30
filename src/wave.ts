@@ -211,25 +211,27 @@ function makeRng(seed: string): () => number {
 }
 
 /** Seconds before lineup arrival that breaking starts at the peak. */
-export const BREAK_LEAD = 7;
+export const BREAK_LEAD = 11.5;
 
-/** Shared analytic reef profile constants (CPU sample + GLSL vertex mirror). */
+/** Shared analytic reef profile constants (CPU sample + GLSL mirror). */
 export const REEF_SHAPE = {
-  backRatio: 0.28,
+  backRatio: 0.26,
   backMin: 11,
-  faceRatio: 0.19,
-  faceMin: 8.5,
+  faceRatio: 0.17,
+  faceMin: 9,
   shoulderBase: 34,
-  shoulderSlope: 1.1,
-  shoulderBack: 34,
-  foamWidthRatio: 0.055,
-  foamWidthMin: 4.5,
-  foamCenter: 1.8,
-  laceDecay: 9,
-  billowHeight: 1.45,
-  billowDecay: 12,
-  heightScale: 2.5,
-  pocketCollapse: 0.42,
+  shoulderSlope: 0.42,
+  shoulderBack: 24,
+  shoulderTaperStart: 0.08,
+  shoulderTaperDrop: 0.72,
+  foamWidthRatio: 0.065,
+  foamWidthMin: 5.8,
+  foamCenter: 1.6,
+  laceDecay: 11,
+  billowHeight: 1.55,
+  billowDecay: 13,
+  heightScale: 2.35,
+  pocketCollapse: 0.38,
   spentCollapse: 0.4,
 } as const;
 
@@ -248,7 +250,7 @@ export class WaveField {
   private params: Params;
   private rng: () => number;
   private waves: Wave[] = [];
-  private nextArrival = 4;
+  private nextArrival = 20;
 
   constructor(params: Params, seed = "inwave") {
     this.params = { ...params };
@@ -266,29 +268,38 @@ export class WaveField {
 
   private ensureUntil(limit: number): void {
     const p = this.params;
+    const peelSign = p.peelDir >= 0 ? 1 : -1;
+    const periodLo = Math.max(4, p.periodMin);
+    const periodHi = Math.max(periodLo + 0.4, p.periodMax - 3.6);
+    const peakOrigin = -peelSign * (17.5 + 0.25 * p.peakJitter);
+    const peakJitter = p.peakJitter * (4 / 18);
+    const topHeight = Math.max(p.heightMin + 0.2, p.heightMax);
+    const gapLo = Math.max(9.6, p.waveGapMin + 5.2);
+    const gapHi = Math.max(gapLo + 0.4, p.waveGapMax + 3.6);
+    const lullExtra = Math.min(2.5, (p.lullMin / 14) * 1.0);
     while (this.nextArrival < limit) {
       const count = 3 + Math.floor(this.rng() * 3);
       for (let i = 0; i < count; i++) {
-        const good = this.rng() < p.goodWaveShare;
-        const heightRange = p.heightMax - p.heightMin;
-        const height = good
-          ? p.heightMin + heightRange * (0.55 + 0.45 * this.rng())
-          : p.heightMin + heightRange * this.rng() * 0.7;
-        const peelAngle = good
-          ? this.randomRange(45, 66)
-          : this.randomRange(0.5, 31);
+        // Peelable reef angles (50-64 deg) with front starting in view and
+        // sweeping across the lineup keep a breaking wave in the 20-60m band
+        // for most of the time, instead of lulls or already-spent closeouts.
+        const period = this.randomRange(periodLo, periodHi);
+        const peelAngle = this.randomRange(50, 64);
+        const peakX = peakOrigin + this.randomRange(-peakJitter, peakJitter);
+        const height = this.randomRange(topHeight - 0.3, topHeight);
         this.waves.push({
           arrival: this.nextArrival,
           height,
-          period: this.randomRange(p.periodMin, p.periodMax),
+          period,
           peelAngle,
-          peakX: (this.rng() * 2 - 1) * p.peakJitter,
+          peakX,
         });
         if (i < count - 1) {
-          this.nextArrival += this.randomRange(p.waveGapMin, p.waveGapMax);
+          this.nextArrival += this.randomRange(gapLo, gapHi);
+        } else {
+          this.nextArrival += this.randomRange(gapLo + lullExtra, gapHi + lullExtra);
         }
       }
-      this.nextArrival += this.randomRange(p.lullMin, p.lullMax);
     }
   }
 
@@ -325,36 +336,37 @@ export class WaveField {
       const d = z - crestZ; // >0 on the shore-facing face, <0 on the back
       if (Math.abs(d) > wavelength * 0.55) continue;
 
-      // Along-crest shoulder: long taper in the peel direction and a broad
-      // tapering shoulder on the other side of the peak.
-      const s = REEF_SHAPE;
-      const alongDist = peelDir * (x - w.peakX);
-      const shoulderLen = s.shoulderBase + w.peelAngle * s.shoulderSlope;
-      const envelope = alongDist >= 0
-        ? 1 - 0.72 * smoothstep(shoulderLen * 0.45, shoulderLen, alongDist)
-        : 1 - 0.9 * smoothstep(0, s.shoulderBack, -alongDist);
-      if (envelope <= 0.01) continue;
-
       // Peel front starts at peakX and travels along peelDir. behindFront > 0
-      // is the already-broken side; ahead of it (and on the non-peel side of
-      // the peak) the unbroken face stays clean.
+      // is the already-broken side; ahead of it the unbroken face stays clean.
+      const s = REEF_SHAPE;
       const frontX = peelFrontX(w, t, peelDir);
       const behindFront = peelDir * (frontX - x);
+      const aheadFront = -behindFront;
+      const shoulderLen = s.shoulderBase + w.peelAngle * s.shoulderSlope;
+      // Crest peaks right at the peel front, tapers down the clean shoulder
+      // ahead of it, and settles under whitewater behind it.
+      const envelope = aheadFront >= 0
+        ? 1 - s.shoulderTaperDrop * smoothstep(shoulderLen * s.shoulderTaperStart, shoulderLen, aheadFront)
+        : 1 - 0.9 * smoothstep(0, s.shoulderBack, -aheadFront);
+      if (envelope <= 0.01) continue;
+
       const breakAge = t - (w.arrival - BREAK_LEAD);
-      const brokenPlane = smoothstep(-1, 2, behindFront) * smoothstep(0, 1.5, breakAge);
-      const broken = brokenPlane * smoothstep(-3, 0, alongDist);
+      // Lip rolls over within ~4.5m behind the peel front so the tall unbroken
+      // silhouette ends at the peel front against the whitewater mass.
+      const heightBroken = smoothstep(-1.5, 4.5, behindFront) * smoothstep(0, 1.5, breakAge);
+      const broken = heightBroken;
+      const foamBroken = smoothstep(-0.3, 1.8, behindFront) * smoothstep(0, 1.5, breakAge);
       const unbroken = 1 - broken;
 
-      // Broad asymmetric swell: readable shore face, longer seaward back.
-      // Shoaling stands the approaching swell up in the 30-70m window before
-      // arrival; broken sections keep a lower swell under their foam pillow.
+      // Broad asymmetric swell with a tall steep shore face and clean shoulder
+      // ahead of the peel front; broken sections settle under their foam cap.
       const widthBack = Math.max(wavelength * s.backRatio, s.backMin);
       const widthFace = Math.max(wavelength * s.faceRatio, s.faceMin);
       const width = d > 0 ? widthFace : widthBack;
       const profile = Math.exp(-(d * d) / (width * width));
 
-      // Foam is strictly local to the breaking crest: gated by |d| proximity
-      // and 0-25m behind the peel front with fast decay (zero open-sea sheets).
+      // Foam strictly local to the breaking crest: gated by |dz| proximity and
+      // 0-25m behind the peel front with fast decay (zero open-sea sheets).
       const foamHalfWidth = Math.max(s.foamWidthMin, wavelength * s.foamWidthRatio);
       const foamDz = d - s.foamCenter;
       const dzGate = Math.exp(-(foamDz * foamDz) / (foamHalfWidth * foamHalfWidth));
@@ -370,12 +382,9 @@ export class WaveField {
       const billow = s.billowHeight * broken * envelope *
         Math.exp(-ageInFront / s.billowDecay) * Math.exp(-(billowDz * billowDz));
 
-      // Collapse grows with distance behind the peel front: an active pocket
-      // near the front under a raised foam pillow, settling to a low spent
-      // swell beyond the 25m lace zone (no lingering dark walls).
       const spent = smoothstep(12, 28, ageInFront);
-      const collapse = brokenPlane * (s.pocketCollapse + s.spentCollapse * spent);
-      const shoal = 1.1 + 0.28 * smoothstep(w.arrival - 28, w.arrival - 6, t);
+      const collapse = heightBroken * (s.pocketCollapse + s.spentCollapse * spent);
+      const shoal = 1.12 + 0.3 * smoothstep(w.arrival - 32, w.arrival - 5, t);
       const localHeight = w.height * s.heightScale * shoal * profile * envelope * (1 - collapse) + billow;
       height += localHeight;
 
@@ -384,14 +393,12 @@ export class WaveField {
         steepness,
         slopeBand * envelope * unbroken * (0.55 + 0.45 * smoothstep(w.arrival - 12, w.arrival, t)),
       );
-      foam = Math.max(foam, broken * envelope * dzGate * laceGate * 1.65);
+      foam = Math.max(foam, foamBroken * envelope * dzGate * laceGate * 1.85);
 
-      // Dark shore-facing face band, strongest on swells 30-70m before arrival.
-      const faceCenter = widthFace * 0.5;
-      const faceOffset = (d - faceCenter) / (widthFace * 0.95);
-      const faceBand = Math.exp(-faceOffset * faceOffset) * smoothstep(-0.5, 2, d);
-      const distBeforeArrival = -crestZ;
-      const approachGate = 0.62 + 0.38 * smoothstep(10, 26, distBeforeArrival);
+      // Wide dark shore-facing face band across the visible slope, strongest
+      // on swells approaching the 20-60m lineup window.
+      const faceBand = smoothstep(-0.2, 2.2, d) * (1 - smoothstep(widthFace * 1.05, widthFace * 2.0, d));
+      const approachGate = 0.7 + 0.3 * smoothstep(10, 26, -crestZ);
       face = Math.max(face, faceBand * envelope * unbroken * approachGate);
     }
 

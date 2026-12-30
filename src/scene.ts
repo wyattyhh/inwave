@@ -31,8 +31,6 @@ varying vec3 vWorld;
 varying vec3 vNormalW;
 varying float vHeight;
 varying float vViewDist;
-varying float vFoamField;
-varying float vFaceField;
 
 float waveSpeedGlsl(float period) {
   return clamp(0.45 * period, 3.5, 6.5);
@@ -59,17 +57,17 @@ float analyticHeight(vec2 p) {
     float d = p.y - (uTime - w.x) * speed;
     if (abs(d) > wavelength * 0.55) continue;
 
-    float alongDist = m.z * (p.x - m.x);
+    float behindFront = m.z * (m.y - p.x);
+    float aheadFront = -behindFront;
     float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
-    float envelope = alongDist >= 0.0
-      ? 1.0 - 0.72 * smoothstep(shoulderLen * 0.45, shoulderLen, alongDist)
-      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -alongDist);
+    float envelope = aheadFront >= 0.0
+      ? 1.0 - ${REEF_SHAPE.shoulderTaperDrop.toFixed(2)} * smoothstep(shoulderLen * ${REEF_SHAPE.shoulderTaperStart.toFixed(2)}, shoulderLen, aheadFront)
+      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -aheadFront);
     if (envelope <= 0.01) continue;
 
     float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
-    float behindFront = m.z * (m.y - p.x);
-    float brokenPlane = smoothstep(-1.0, 2.0, behindFront) * smoothstep(0.0, 1.5, age);
-    float broken = brokenPlane * smoothstep(-3.0, 0.0, alongDist);
+    float heightBroken = smoothstep(-1.5, 4.5, behindFront) * smoothstep(0.0, 1.5, age);
+    float broken = heightBroken;
     float widthBack = max(wavelength * ${REEF_SHAPE.backRatio.toFixed(2)}, ${REEF_SHAPE.backMin.toFixed(1)});
     float widthFace = max(wavelength * ${REEF_SHAPE.faceRatio.toFixed(2)}, ${REEF_SHAPE.faceMin.toFixed(1)});
     float width = d > 0.0 ? widthFace : widthBack;
@@ -79,8 +77,8 @@ float analyticHeight(vec2 p) {
     float billowDz = (d - ${REEF_SHAPE.foamCenter.toFixed(2)}) / (foamHalfWidth * 1.2);
     float billow = ${REEF_SHAPE.billowHeight.toFixed(2)} * broken * envelope * exp(-ageInFront / ${REEF_SHAPE.billowDecay.toFixed(1)}) * exp(-billowDz * billowDz);
     float spent = smoothstep(12.0, 28.0, ageInFront);
-    float collapse = brokenPlane * (${REEF_SHAPE.pocketCollapse.toFixed(2)} + ${REEF_SHAPE.spentCollapse.toFixed(2)} * spent);
-    float shoal = 1.1 + 0.28 * smoothstep(w.x - 28.0, w.x - 6.0, uTime);
+    float collapse = heightBroken * (${REEF_SHAPE.pocketCollapse.toFixed(2)} + ${REEF_SHAPE.spentCollapse.toFixed(2)} * spent);
+    float shoal = 1.12 + 0.3 * smoothstep(w.x - 32.0, w.x - 5.0, uTime);
     h += w.y * ${REEF_SHAPE.heightScale.toFixed(2)} * shoal * profile * envelope * (1.0 - collapse) + billow;
   }
   return h;
@@ -90,51 +88,6 @@ float totalHeight(vec2 p) {
   return baseHeight(p, uTime) + analyticHeight(p) * uWaveFade;
 }
 
-// Smooth scalar masks accumulated with max() (no per-vertex wave argmax), so
-// interpolation across adjacent vertices stays coherent. The thin crest lip
-// line is refined per pixel in the fragment shader.
-void computeMasks(vec2 p, out float foamOut, out float faceOut) {
-  foamOut = 0.0;
-  faceOut = 0.0;
-  for (int i = 0; i < ${MAX_WAVES}; i++) {
-    if (i >= uWaveCount) break;
-    vec4 w = uWaves[i];
-    vec4 m = uWaveMeta[i];
-    float speed = m.w;
-    float wavelength = speed * w.z;
-    float d = p.y - (uTime - w.x) * speed;
-    if (abs(d) > wavelength * 0.55) continue;
-
-    float alongDist = m.z * (p.x - m.x);
-    float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
-    float envelope = alongDist >= 0.0
-      ? 1.0 - 0.72 * smoothstep(shoulderLen * 0.45, shoulderLen, alongDist)
-      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -alongDist);
-    if (envelope <= 0.01) continue;
-
-    float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
-    float behindFront = m.z * (m.y - p.x);
-    float broken = smoothstep(-1.0, 2.0, behindFront) * smoothstep(0.0, 1.5, age) * smoothstep(-3.0, 0.0, alongDist);
-    float unbroken = 1.0 - broken;
-
-    float widthFace = max(wavelength * ${REEF_SHAPE.faceRatio.toFixed(2)}, ${REEF_SHAPE.faceMin.toFixed(1)});
-    float faceOffset = (d - widthFace * 0.5) / (widthFace * 0.95);
-    float faceBand = exp(-faceOffset * faceOffset) * smoothstep(-0.5, 2.0, d);
-    float approachGate = 0.62 + 0.38 * smoothstep(10.0, 26.0, -(uTime - w.x) * speed);
-    faceOut = max(faceOut, faceBand * envelope * unbroken * approachGate);
-
-    float foamWidth = max(${REEF_SHAPE.foamWidthMin.toFixed(1)}, wavelength * ${REEF_SHAPE.foamWidthRatio.toFixed(3)});
-    float foamDz = d - ${REEF_SHAPE.foamCenter.toFixed(2)};
-    float dzGate = exp(-(foamDz * foamDz) / (foamWidth * foamWidth));
-    float laceGate = smoothstep(0.0, 1.8, behindFront) *
-      exp(-max(behindFront, 0.0) / ${REEF_SHAPE.laceDecay.toFixed(1)}) *
-      (1.0 - smoothstep(15.0, 25.0, behindFront));
-    foamOut = max(foamOut, broken * envelope * dzGate * laceGate * 1.65);
-  }
-  foamOut = clamp(foamOut * uWaveFade, 0.0, 1.0);
-  faceOut = clamp(faceOut * uWaveFade, 0.0, 1.0);
-}
-
 void main() {
   vec4 worldBase = modelMatrix * vec4(position, 1.0);
   float h = totalHeight(worldBase.xz);
@@ -142,7 +95,6 @@ void main() {
   float hx = totalHeight(worldBase.xz + vec2(eps, 0.0)) - h;
   float hz = totalHeight(worldBase.xz + vec2(0.0, eps)) - h;
   vec3 n = normalize(vec3(-hx / eps, 1.0, -hz / eps));
-  computeMasks(worldBase.xz, vFoamField, vFaceField);
   worldBase.y += h;
   vWorld = worldBase.xyz;
   vNormalW = n;
@@ -167,12 +119,11 @@ uniform float uWaveFade;
 uniform int uWaveCount;
 uniform vec4 uWaves[${MAX_WAVES}];
 uniform vec4 uWaveMeta[${MAX_WAVES}];
+uniform vec4 uHandSplash[2]; // world x, world z, radius, strength
 varying vec3 vWorld;
 varying vec3 vNormalW;
 varying float vHeight;
 varying float vViewDist;
-varying float vFoamField;
-varying float vFaceField;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -192,13 +143,11 @@ void main() {
   vec3 nGeo = normalize(vNormalW);
   if (nGeo.y < 0.0) nGeo = -nGeo;
   vec3 viewDir = normalize(cameraPosition - vWorld);
-  float foamField = vFoamField;
-  float faceField = vFaceField;
 
-  // Per-pixel AA crest line on the clean unbroken face ahead of the peel
-  // front. Positioned in apparent-elevation space a few pixels below the
-  // wave's own crest tangent so the full bright band sits over dark face
-  // water instead of anti-aliasing into the pale sky silhouette.
+  // Per-pixel analytic wave masks from the exact equations in wave.ts, so the
+  // peel-front edge between clean face and whitewater stays razor sharp.
+  float foamField = 0.0;
+  float faceField = 0.0;
   float cleanLipField = 0.0;
   float fPx = 360.0 / 0.6745085; // 720p focal length at 68 deg vertical FOV
   for (int i = 0; i < ${MAX_WAVES}; i++) {
@@ -209,30 +158,51 @@ void main() {
     float d = vWorld.z - zc;
     float wavelength = m.w * w.z;
     if (abs(d) > wavelength * 0.55) continue;
-    float alongDist = m.z * (vWorld.x - m.x);
+    float behindFront = m.z * (m.y - vWorld.x);
+    float aheadFront = -behindFront;
     float shoulderLen = ${REEF_SHAPE.shoulderBase.toFixed(1)} + w.w * ${REEF_SHAPE.shoulderSlope.toFixed(2)};
-    float envelope = alongDist >= 0.0
-      ? 1.0 - 0.72 * smoothstep(shoulderLen * 0.45, shoulderLen, alongDist)
-      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -alongDist);
+    float envelope = aheadFront >= 0.0
+      ? 1.0 - ${REEF_SHAPE.shoulderTaperDrop.toFixed(2)} * smoothstep(shoulderLen * ${REEF_SHAPE.shoulderTaperStart.toFixed(2)}, shoulderLen, aheadFront)
+      : 1.0 - 0.9 * smoothstep(0.0, ${REEF_SHAPE.shoulderBack.toFixed(1)}, -aheadFront);
     if (envelope <= 0.01) continue;
     float age = uTime - (w.x - ${BREAK_LEAD.toFixed(1)});
-    float behindFront = m.z * (m.y - vWorld.x);
-    float broken = smoothstep(-1.0, 2.0, behindFront) * smoothstep(0.0, 1.5, age) * smoothstep(-3.0, 0.0, alongDist);
+    float heightBroken = smoothstep(-1.5, 4.5, behindFront) * smoothstep(0.0, 1.5, age);
+    float broken = heightBroken;
+    float peelTurbulence = (noise2(vWorld.xz * 0.85) - 0.5) * 2.2;
+    float foamBroken = smoothstep(-0.5, 1.8, behindFront + peelTurbulence) * smoothstep(0.0, 1.5, age);
     float unbroken = 1.0 - broken;
 
-    float shoal = 1.1 + 0.28 * smoothstep(w.x - 28.0, w.x - 6.0, uTime);
-    float hPeak = w.y * ${REEF_SHAPE.heightScale.toFixed(2)} * shoal * envelope * (1.0 - ${REEF_SHAPE.pocketCollapse.toFixed(2)} * broken);
+    float widthFace = max(wavelength * ${REEF_SHAPE.faceRatio.toFixed(2)}, ${REEF_SHAPE.faceMin.toFixed(1)});
+    float faceBand = smoothstep(-0.2, 2.2, d) * (1.0 - smoothstep(widthFace * 1.05, widthFace * 2.0, d));
+    float approachGate = 0.7 + 0.3 * smoothstep(10.0, 26.0, -zc);
+    faceField = max(faceField, faceBand * envelope * unbroken * approachGate);
+
+    float foamWidth = max(${REEF_SHAPE.foamWidthMin.toFixed(1)}, wavelength * ${REEF_SHAPE.foamWidthRatio.toFixed(3)});
+    float foamDz = d - ${REEF_SHAPE.foamCenter.toFixed(2)};
+    float dzGate = exp(-(foamDz * foamDz) / (foamWidth * foamWidth));
+    float laceGate = smoothstep(0.0, 1.8, behindFront) *
+      exp(-max(behindFront, 0.0) / ${REEF_SHAPE.laceDecay.toFixed(1)}) *
+      (1.0 - smoothstep(15.0, 25.0, behindFront));
+    foamField = max(foamField, foamBroken * envelope * dzGate * laceGate * 1.85);
+
+    // Bright crest lip line on the clean unbroken face ahead of the peel front,
+    // placed a few pixels below the crest silhouette tangent so it sits backed
+    // by dark face water rather than anti-aliasing into the sky.
+    float shoal = 1.12 + 0.3 * smoothstep(w.x - 32.0, w.x - 5.0, uTime);
+    float hPeak = w.y * ${REEF_SHAPE.heightScale.toFixed(2)} * shoal * envelope;
     float distCrest = max(cameraPosition.z - zc, 2.0);
     float distFrag = max(cameraPosition.z - vWorld.z, 0.5);
     float peakTan = (hPeak - cameraPosition.y) / distCrest;
     float fragTan = (vWorld.y - cameraPosition.y) / distFrag;
     float pxBelow = (peakTan - fragTan) * fPx;
     float aaPx = max(fwidth(pxBelow), 0.4);
-    float lipBand = smoothstep(1.6 - aaPx, 1.6 + aaPx, pxBelow) * (1.0 - smoothstep(6.8 - aaPx, 6.8 + aaPx, pxBelow));
-    float shoreSide = smoothstep(-0.2, 1.2, d);
+    float lipBand = smoothstep(2.8 - aaPx, 2.8 + aaPx, pxBelow) * (1.0 - smoothstep(8.6 - aaPx, 8.6 + aaPx, pxBelow));
+    float shoreSide = smoothstep(0.0, 1.4, d);
     float lipEnv = smoothstep(0.12, 0.4, envelope) * uWaveFade;
     cleanLipField = max(cleanLipField, lipBand * shoreSide * unbroken * lipEnv);
   }
+  foamField = clamp(foamField * uWaveFade, 0.0, 1.0);
+  faceField = clamp(faceField * uWaveFade, 0.0, 1.0);
 
   // Wind chop: analytic wave slopes plus one noise derivative layer.
   vec2 chopGrad = vec2(0.0);
@@ -265,12 +235,12 @@ void main() {
   float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace), 0.0, 1.0);
   float faceBlend = smoothstep(0.08, 0.6, faceMask);
   float faceLift = smoothstep(0.2, 2.4, vHeight);
-  vec3 faceDarkBase = uFaceDark * mix(vec3(0.1, 0.15, 0.2), vec3(0.12, 0.18, 0.24), sunHigh);
-  vec3 faceLipTint = uFaceDark * mix(vec3(0.55, 0.95, 1.15), vec3(0.68, 1.15, 1.38), sunHigh);
+  vec3 faceDarkBase = uFaceDark * mix(vec3(0.2, 0.16, 0.17), vec3(0.24, 0.2, 0.2), sunHigh);
+  vec3 faceLipTint = uFaceDark * mix(vec3(0.42, 0.48, 0.5), vec3(0.5, 0.58, 0.55), sunHigh);
   vec3 faceTone = mix(faceDarkBase, faceLipTint, faceLift * 0.85);
   col = mix(col, faceTone, faceBlend * 0.95);
   float faceStreak = sin(vWorld.x * 1.65 + c0 * 4.0 + sin(vWorld.z * 0.35) * 1.4) * 0.5 + 0.5;
-  col = mix(col, faceLipTint, smoothstep(0.62, 1.0, faceStreak) * faceBlend * 0.16);
+  col = mix(col, faceLipTint * 1.25, smoothstep(0.65, 1.0, faceStreak) * faceBlend * 0.08);
 
   // Restrained grazing reflection keeps open water deep teal instead of cream.
   float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 5.0);
@@ -278,8 +248,8 @@ void main() {
   vec3 reflectionSky = uSkyHorizon * vec3(0.24, 0.38, 0.44);
   col = mix(col, reflectionSky, clamp(reflectionAmt, 0.0, 0.045));
 
-  // Foam lace: contrast-stretched noise so solid young foam near the peel front
-  // stays dense while the 15-25m outer decay breaks into open lacy holes.
+  // Foam mass behind the peel front: dense aerated whitewater in the young core,
+  // eroding into open lace in the 15-25m outer decay. Zero ahead of the front.
   vec2 foamUv = vWorld.xz * vec2(1.35, 2.3) + vec2(uTime * 0.25, uTime * 1.1);
   float nA = noise2(foamUv);
   float nB = noise2(foamUv * 2.7 + vec2(4.1, -2.3 - uTime * 0.5));
@@ -287,27 +257,40 @@ void main() {
   float fineN = clamp((noise2(vWorld.xz * 8.5 + vec2(uTime * 0.8, -uTime * 0.9)) - 0.5) * 2.8 + 0.5, 0.0, 1.0);
   pattern = pattern * 0.78 + fineN * 0.22;
   float coverage = clamp(foamField, 0.0, 1.0);
-  float edge = mix(0.8, 0.22, coverage);
-  float lace = smoothstep(edge - 0.08, edge + 0.08, pattern) * smoothstep(0.025, 0.09, foamField);
-  vec3 foamTone = mix(uFoam * vec3(0.74, 0.83, 0.86), uFoam, smoothstep(0.25, 0.8, pattern));
-  float foamAlpha = clamp(lace * 0.94, 0.0, 0.95);
+  float edge = mix(0.82, 0.18, coverage);
+  float lace = smoothstep(edge - 0.08, edge + 0.08, pattern) * smoothstep(0.025, 0.08, foamField);
+  float dense = smoothstep(0.22, 0.5, foamField);
+  float foamAlpha = clamp(max(lace * 0.94, dense * 0.97) * (0.88 + 0.12 * pattern), 0.0, 0.97);
+  vec3 foamTone = mix(uFoam * vec3(0.78, 0.86, 0.89), uFoam, smoothstep(0.2, 0.75, pattern));
   col = mix(col, foamTone, foamAlpha);
 
   // Bright crest line on clean unbroken face (foam behind front has no fake line).
-  float lipNoise = 0.93 + 0.07 * fineNoise;
-  col = mix(col, uFoam, clamp(cleanLipField * lipNoise, 0.0, 0.98));
+  float lipNoise = 0.91 + 0.09 * fineNoise;
+  col = mix(col, uFoam, clamp(cleanLipField * lipNoise, 0.0, 0.97));
 
   // Intersection foam where the sea meets the board waterline: 2.34m long
-  // along z, half-width 0.28m, broken into drifting patches (never a white rim).
+  // along z, half-width 0.28m, broken into drifting patches (subtle, readable).
   float straightHalf = 1.17 - 0.28;
   vec2 boardQ = vec2(vWorld.x, max(abs(vWorld.z) - straightHalf, 0.0));
   float boardSdf = length(boardQ) - 0.28;
-  float ringBand = smoothstep(-0.006, 0.012, boardSdf) * (1.0 - smoothstep(0.02, 0.075, boardSdf));
+  float ringBand = smoothstep(-0.012, 0.016, boardSdf) * (1.0 - smoothstep(0.028, 0.095, boardSdf));
   float ringNoise = noise2(vWorld.xz * 34.0 + vec2(uTime * 0.6, -uTime * 0.8)) * 0.65 +
     noise2(vWorld.xz * 62.0 - vec2(uTime * 0.9, uTime * 0.5)) * 0.35;
-  float ringPatches = smoothstep(0.54, 0.76, ringNoise);
-  float waterlineFoam = ringBand * ringPatches * 0.28 * (1.0 - foamAlpha);
+  float ringPatches = smoothstep(0.45, 0.72, ringNoise);
+  float waterlineFoam = ringBand * ringPatches * 0.42 * (1.0 - foamAlpha);
   col = mix(col, uFoam, waterlineFoam);
+
+  // Small churn ring where each paddling hand enters the water surface.
+  for (int hIdx = 0; hIdx < 2; hIdx++) {
+    vec4 hs = uHandSplash[hIdx];
+    if (hs.w > 0.01) {
+      float dHand = length(vWorld.xz - hs.xy);
+      float ring = smoothstep(0.0, hs.z * 0.5, dHand) * (1.0 - smoothstep(hs.z * 0.95, hs.z * 1.4, dHand));
+      float splashNoise = noise2(vWorld.xz * 52.0 + vec2(uTime * 1.7, -uTime * 1.3));
+      float splash = ring * smoothstep(0.38, 0.72, splashNoise) * hs.w * 0.38;
+      col = mix(col, uFoam, splash * (1.0 - foamAlpha));
+    }
+  }
 
   // Finite-facet sun glints with a minimum screen footprint so they stay crisp
   // points instead of subpixel dust; warm gold in low sun, suppressed on foam.
@@ -460,11 +443,16 @@ interface ArmRig {
   shoulder: THREE.Vector3;
   upper: THREE.Mesh;
   fore: THREE.Mesh;
+  shoulderJoint: THREE.Mesh;
+  elbowJoint: THREE.Mesh;
   hand: THREE.Group;
 }
 
-function segmentMesh(material: THREE.Material, radius: number): THREE.Mesh {
-  const geometry = new THREE.CapsuleGeometry(radius, 1, 6, 16);
+function segmentMesh(material: THREE.Material, topRatio: number, bottomRatio: number): THREE.Mesh {
+  // Unit-height tapered cylinder (radius scaled in placeSegment) so limb
+  // thickness never stretches with segment length like a scaled capsule.
+  // Bottom sits at `a` (segment start) and top at `b` (segment end).
+  const geometry = new THREE.CylinderGeometry(topRatio, bottomRatio, 1, 18, 1);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   return mesh;
@@ -475,55 +463,204 @@ function placeSegment(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3, radi
   mesh.position.copy(a).add(b).multiplyScalar(0.5);
   tmpA.copy(b).sub(a).normalize();
   mesh.quaternion.setFromUnitVectors(UP, tmpA);
-  mesh.scale.set(1, Math.max(length, 0.02), 1);
-  void radius;
+  mesh.scale.set(radius, Math.max(length, 0.02), radius);
 }
 
-function solveArm(
+// Place the arm chain explicitly between endpoints beside the board rails.
+// Explicit joint placement avoids IK folding the forearm and hand along the
+// camera ray, keeping palm and splayed fingers broadside and readable.
+function placeArm(rig: ArmRig, elbow: THREE.Vector3, wrist: THREE.Vector3): void {
+  placeSegment(rig.upper, rig.shoulder, elbow, 0.036);
+  placeSegment(rig.fore, elbow, wrist, 0.028);
+  rig.shoulderJoint.position.copy(rig.shoulder);
+  rig.elbowJoint.position.copy(elbow);
+  rig.hand.position.copy(wrist);
+  rig.hand.quaternion.identity();
+}
+
+// Lay out palm and four fingers in screen space around the wrist, then place
+// each fingertip exactly on the local water surface by intersecting the
+// camera ray through its target pixel with heightAt(x, z). This guarantees
+// broadside, non-overlapping finger fans with tips piercing the water at every
+// stroke phase regardless of perspective foreshortening.
+const FINGER_RADIUS = 0.0105;
+const THUMB_RADIUS = 0.0115;
+const handBasisMat = new THREE.Matrix4();
+const palmUpHint = new THREE.Vector3(0, 0.85, 0.52);
+
+// Exact cylindrical segment with spherical caps in hand-local space so finger
+// endpoints always land on the computed knuckle and water-entry positions.
+function placeFingerSegment(group: THREE.Group, aLocal: THREE.Vector3, bLocal: THREE.Vector3, radius: number): void {
+  const stem = group.children[0] as THREE.Mesh;
+  const capA = group.children[1] as THREE.Mesh;
+  const capB = group.children[2] as THREE.Mesh;
+  const length = aLocal.distanceTo(bLocal);
+  stem.position.copy(aLocal).add(bLocal).multiplyScalar(0.5);
+  tmpA.copy(bLocal).sub(aLocal).normalize();
+  stem.quaternion.setFromUnitVectors(UP, tmpA);
+  stem.scale.set(radius, Math.max(length, 0.005), radius);
+  capA.position.copy(aLocal);
+  capA.scale.setScalar(radius);
+  capB.position.copy(bLocal);
+  capB.scale.setScalar(radius);
+}
+
+function createFingerGroup(material: THREE.Material): THREE.Group {
+  const group = new THREE.Group();
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 10), material);
+  const capA = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), material);
+  const capB = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), material);
+  group.add(stem, capA, capB);
+  return group;
+}
+
+function placeHand(
   rig: ArmRig,
-  target: THREE.Vector3,
+  wristWorld: THREE.Vector3,
+  camera: THREE.PerspectiveCamera,
+  vpWidth: number,
+  vpHeight: number,
+  waterY: (x: number, z: number) => number,
+  tipOffsetAboveWater: number,
+  outTipCenter: THREE.Vector3,
 ): void {
-  const l1 = 0.31;
-  const l2 = 0.28;
-  tmpA.copy(target).sub(rig.shoulder);
-  const d = THREE.MathUtils.clamp(tmpA.length(), 0.08, l1 + l2 - 0.006);
-  const dir = tmpA.normalize();
-  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
-  const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
-  tmpB.set(rig.side * 0.85, -0.7, 0.15);
-  tmpB.addScaledVector(dir, -tmpB.dot(dir)).normalize();
-  const elbow = new THREE.Vector3().copy(rig.shoulder).addScaledVector(dir, a).addScaledVector(tmpB, h);
-  placeSegment(rig.upper, rig.shoulder, elbow, 0.048);
-  placeSegment(rig.fore, elbow, target, 0.039);
-  rig.hand.position.copy(target);
-  tmpC.copy(target).sub(elbow).normalize();
-  rig.hand.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), tmpC);
+  const parent = rig.hand.parent!;
+  rig.hand.position.copy(parent.worldToLocal(wristWorld.clone()));
+  rig.hand.quaternion.identity();
+  rig.hand.updateMatrixWorld(true);
+  const parentQuatInv = parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+
+  const projectedWrist = wristWorld.clone().project(camera);
+  const wristPxX = (projectedWrist.x * 0.5 + 0.5) * vpWidth;
+  const wristPxY = (-projectedWrist.y * 0.5 + 0.5) * vpHeight;
+  // Screen direction from wrist toward fingertips: outward and gently down.
+  const dirX = rig.side * 0.92;
+  const dirY = 0.32;
+  const dirNorm = Math.hypot(dirX, dirY);
+  const sDirX = dirX / dirNorm;
+  const sDirY = dirY / dirNorm;
+  const sPerpX = -sDirY;
+  const sPerpY = sDirX;
+
+  const rayPoint = new THREE.Vector3();
+  const rayAtWater = (px: number, py: number, above: number): THREE.Vector3 => {
+    rayPoint
+      .set((px / vpWidth) * 2 - 1, 1 - (py / vpHeight) * 2, 0.5)
+      .unproject(camera)
+      .sub(camera.position)
+      .normalize();
+    let s = (above - camera.position.y) / rayPoint.y;
+    for (let k = 0; k < 4; k++) {
+      const wx = camera.position.x + rayPoint.x * s;
+      const wz = camera.position.z + rayPoint.z * s;
+      const targetY = waterY(wx, wz) + above;
+      s = (targetY - camera.position.y) / rayPoint.y;
+    }
+    return new THREE.Vector3(
+      camera.position.x + rayPoint.x * s,
+      camera.position.y + rayPoint.y * s,
+      camera.position.z + rayPoint.z * s,
+    );
+  };
+
+  const fingerGroups = rig.hand.userData.fingers as THREE.Group[];
+  const knuckleMidWorld = new THREE.Vector3();
+  outTipCenter.set(0, 0, 0);
+  const crossFrac = THREE.MathUtils.clamp(0.027 / (0.027 - tipOffsetAboveWater), 0, 1);
+  for (let i = 0; i < 4; i++) {
+    const tIdx = i - 1.5;
+    const tipPxX = wristPxX + sDirX * 122 + sPerpX * tIdx * 26;
+    const tipPxY = wristPxY + sDirY * 122 + sPerpY * tIdx * 26;
+    // Knuckle base sits on the wrist-to-tip screen line so the rendered finger
+    // projects cleanly from inside the palm out to its water-entry pixel.
+    const basePxX = wristPxX + (tipPxX - wristPxX) * 0.44;
+    const basePxY = wristPxY + (tipPxY - wristPxY) * 0.44;
+    const tipWorld = rayAtWater(tipPxX, tipPxY, tipOffsetAboveWater);
+    const baseWorld = rayAtWater(basePxX, basePxY, 0.027);
+    const aLocal = rig.hand.worldToLocal(baseWorld.clone());
+    const bLocal = rig.hand.worldToLocal(tipWorld.clone());
+    placeFingerSegment(fingerGroups[i]!, aLocal, bLocal, FINGER_RADIUS);
+    knuckleMidWorld.add(baseWorld);
+    // Froth sits where each finger crosses the waterline, not past its tip.
+    outTipCenter.add(baseWorld.clone().lerp(tipWorld, crossFrac));
+  }
+  knuckleMidWorld.multiplyScalar(0.25);
+  outTipCenter.multiplyScalar(0.25);
+
+  // Flat palm bridging wrist and knuckles, sized to cover all knuckle bases.
+  const palmMesh = rig.hand.userData.palm as THREE.Mesh;
+  const palmCenterWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.52);
+  palmCenterWorld.y = waterY(palmCenterWorld.x, palmCenterWorld.z) + 0.03;
+  palmMesh.position.copy(rig.hand.worldToLocal(palmCenterWorld));
+  const palmDirX = knuckleMidWorld.x - wristWorld.x;
+  const palmDirZ = knuckleMidWorld.z - wristWorld.z;
+  const wristToKnuckle = Math.hypot(palmDirX, palmDirZ);
+  palmMesh.scale.set(1.18, 0.3, THREE.MathUtils.clamp((wristToKnuckle * 0.56 + 0.025) / 0.06, 0.8, 1.4));
+  const palmHorizLen = wristToKnuckle || 1;
+  const zAxis = new THREE.Vector3(-palmDirX / palmHorizLen, 0, -palmDirZ / palmHorizLen);
+  zAxis.addScaledVector(palmUpHint, -zAxis.dot(palmUpHint)).normalize();
+  const yAxis = palmUpHint.clone().addScaledVector(zAxis, -palmUpHint.dot(zAxis)).normalize();
+  const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis).normalize();
+  handBasisMat.makeBasis(xAxis, yAxis, zAxis);
+  palmMesh.quaternion.setFromRotationMatrix(handBasisMat).premultiply(parentQuatInv);
+
+  // Thumb off the inboard edge of the palm, skimming just above the surface.
+  const inboardX = -rig.side;
+  const thumbBaseWorld = wristWorld.clone().lerp(knuckleMidWorld, 0.32);
+  thumbBaseWorld.x += inboardX * 0.055;
+  thumbBaseWorld.y = waterY(thumbBaseWorld.x, thumbBaseWorld.z) + 0.028;
+  const thumbHorizX = palmDirX / palmHorizLen * 0.4 + inboardX * 0.85;
+  const thumbHorizZ = palmDirZ / palmHorizLen * 0.4;
+  const thumbHorizLen = Math.hypot(thumbHorizX, thumbHorizZ) || 1;
+  const thumbTipWorld = new THREE.Vector3(
+    thumbBaseWorld.x + (thumbHorizX / thumbHorizLen) * 0.052,
+    0,
+    thumbBaseWorld.z + (thumbHorizZ / thumbHorizLen) * 0.052,
+  );
+  thumbTipWorld.y = waterY(thumbTipWorld.x, thumbTipWorld.z) + 0.012;
+  placeFingerSegment(
+    rig.hand.userData.thumb as THREE.Group,
+    rig.hand.worldToLocal(thumbBaseWorld.clone()),
+    rig.hand.worldToLocal(thumbTipWorld.clone()),
+    THUMB_RADIUS,
+  );
 }
 
 function createArm(side: number, phase: number, material: THREE.Material): ArmRig {
-  const upper = segmentMesh(material, 0.048);
-  const fore = segmentMesh(material, 0.039);
+  const upper = segmentMesh(material, 0.8, 1);
+  const fore = segmentMesh(material, 0.75, 1);
+  const shoulderJoint = new THREE.Mesh(new THREE.SphereGeometry(0.036, 16, 12), material);
+  shoulderJoint.frustumCulled = false;
+  const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.029, 16, 12), material);
+  elbowJoint.frustumCulled = false;
   const hand = new THREE.Group();
-  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.05, 20, 14), material);
-  palm.scale.set(0.85, 0.28, 1.08);
-  palm.position.z = -0.035;
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.06, 20, 14), material);
+  palm.scale.set(1.1, 0.3, 1);
   hand.add(palm);
+  hand.userData.palm = palm;
+  const fingers: THREE.Group[] = [];
   for (let i = 0; i < 4; i++) {
-    const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.0085, 0.048 - i * 0.003, 5, 12), material);
-    finger.rotation.x = Math.PI / 2;
-    finger.position.set((i - 1.5) * 0.019, 0, -0.105 + i * 0.002);
+    const finger = createFingerGroup(material);
     hand.add(finger);
+    fingers.push(finger);
   }
-  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.009, 0.038, 5, 12), material);
-  thumb.rotation.set(Math.PI / 2, 0, side * 0.45);
-  thumb.position.set(-side * 0.045, 0, -0.04);
+  hand.userData.fingers = fingers;
+  const thumb = createFingerGroup(material);
   hand.add(thumb);
+  hand.userData.thumb = thumb;
+  hand.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) obj.frustumCulled = false;
+  });
   return {
     side,
     phase,
-    shoulder: new THREE.Vector3(side * 0.27, 0.16, -0.38),
+    // Shoulder root sits slightly inboard and submerged well below the bottom
+    // edge of the frame so the upper arm rises diagonally beside the rail.
+    shoulder: new THREE.Vector3(side * 0.19, -0.03, 0.06),
     upper,
     fore,
+    shoulderJoint,
+    elbowJoint,
     hand,
   };
 }
@@ -584,8 +721,10 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
     waveMeta.push(new THREE.Vector4());
   }
 
+  const handSplashUniform = [new THREE.Vector4(), new THREE.Vector4()];
   const seaUniforms = {
     uTime: { value: 0 },
+    uHandSplash: { value: handSplashUniform },
     uWaveFade: { value: 0 },
     uWaveCount: { value: 0 },
     uWaves: { value: waveVectors },
@@ -720,11 +859,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   );
   boardGroup.add(finMesh);
 
-  const skinMaterial = new THREE.MeshLambertMaterial({ color: 0xc58b68, flatShading: true });
+  const skinMaterial = new THREE.MeshLambertMaterial({ color: 0xc58b68, flatShading: false });
   const leftArm = createArm(-1, 0, skinMaterial);
-  const rightArm = createArm(1, Math.PI, skinMaterial);
+  const rightArm = createArm(1, 0.62, skinMaterial);
   for (const rig of [leftArm, rightArm]) {
-    boardGroup.add(rig.upper, rig.fore, rig.hand);
+    boardGroup.add(rig.upper, rig.fore, rig.shoulderJoint, rig.elbowJoint, rig.hand);
   }
 
   let board: BoardState = initialBoardState();
@@ -811,19 +950,6 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       boardGroup.rotation.set(board.pitch, 0, board.roll, "XYZ");
       contactShadow.position.set(0, heightAt(0, 0) + 0.008, 0);
 
-      for (const rig of [leftArm, rightArm]) {
-        const cycle = (t * 0.82 + rig.phase) % (Math.PI * 2);
-        const stroke = Math.sin(cycle);
-        const recovery = Math.max(0, Math.cos(cycle));
-        const pull = Math.max(0, -stroke);
-        const target = new THREE.Vector3(
-          rig.side * (camera.aspect < 1 ? 0.26 : 0.32),
-          0.12 + (recovery - pull) * 0.1,
-          -0.85 + (stroke * 0.5 + 0.5) * 0.8,
-        );
-        solveArm(rig, target);
-      }
-
       boardGroup.updateMatrixWorld(true);
       const portrait = camera.aspect < 1;
       const camLocal = new THREE.Vector3(0, (portrait ? 0.72 : 0.58) + Math.sin(t * 0.7) * 0.012, portrait ? 0.7 : 0.55);
@@ -833,6 +959,70 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       camera.up.set(0, 1, 0);
       camera.lookAt(lookAt);
       camera.rotateZ(-board.roll * 0.38);
+      camera.updateMatrixWorld(true);
+
+      const strokePeriod = 4.75;
+      const duty = 0.72;
+      const armTempWorld = new THREE.Vector3();
+      const armTipWorld = new THREE.Vector3();
+      const armVpSize = renderer.getSize(new THREE.Vector2());
+      const localAboveWater = (xLocal: number, zLocal: number, above: number): THREE.Vector3 => {
+        armTempWorld.set(xLocal, 0, zLocal).applyMatrix4(boardGroup.matrixWorld);
+        const waterY = heightAt(armTempWorld.x, armTempWorld.z, t);
+        return boardGroup.worldToLocal(new THREE.Vector3(armTempWorld.x, waterY + above, armTempWorld.z));
+      };
+      for (let idx = 0; idx < 2; idx++) {
+        const rig = idx === 0 ? leftArm : rightArm;
+        const u = (((t / strokePeriod + rig.phase) % 1) + 1) % 1;
+        let zWrist: number;
+        let wristAbove: number;
+        let spread: number;
+        let elbowSpread: number;
+        let zElbow: number;
+        let elbowAbove: number;
+        let tipOffset: number;
+        if (u < duty) {
+          // Pull: wrist sweeps outward and back with fingers slicing in.
+          const s = u / duty;
+          spread = 0.58 + 0.18 * s;
+          zWrist = -0.56 + 0.2 * s;
+          wristAbove = 0.052;
+          elbowSpread = 0.4 + 0.1 * s;
+          zElbow = -0.36 + 0.12 * s;
+          elbowAbove = 0.11 + 0.01 * Math.sin(Math.PI * s);
+          tipOffset = -0.026;
+        } else {
+          // Low skim recovery: fingertips briefly lift clear and brush back in.
+          const s = (u - duty) / (1 - duty);
+          const c = 0.5 - 0.5 * Math.cos(Math.PI * s);
+          const arc = Math.sin(Math.PI * s);
+          spread = 0.76 - 0.18 * c;
+          zWrist = -0.36 - 0.2 * c;
+          wristAbove = 0.052 + 0.035 * arc;
+          elbowSpread = 0.5 - 0.1 * c;
+          zElbow = -0.24 - 0.12 * c;
+          elbowAbove = 0.11 + 0.03 * arc;
+          tipOffset = -0.026 + 0.04 * arc;
+        }
+        const widthScale = camera.aspect < 1 ? 0.78 : 1;
+        rig.shoulder.copy(localAboveWater(rig.side * 0.19 * widthScale, 0.06, -0.03));
+        const elbowLocal = localAboveWater(rig.side * elbowSpread * widthScale, zElbow, elbowAbove);
+        const wristLocal = localAboveWater(rig.side * spread * widthScale, zWrist, wristAbove);
+        placeArm(rig, elbowLocal, wristLocal);
+        const wristWorld = wristLocal.clone().applyMatrix4(boardGroup.matrixWorld);
+        placeHand(
+          rig,
+          wristWorld,
+          camera,
+          armVpSize.x,
+          armVpSize.y,
+          (x, z) => heightAt(x, z, t),
+          tipOffset,
+          armTipWorld,
+        );
+        const submerge = THREE.MathUtils.clamp((0.003 - tipOffset) / 0.02, 0, 1);
+        handSplashUniform[idx]!.set(armTipWorld.x, armTipWorld.z, 0.09, submerge);
+      }
 
       sky.position.copy(camera.position);
       sunLight.position.copy(camera.position).addScaledVector(sunDir, 60);

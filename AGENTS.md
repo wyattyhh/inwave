@@ -23,6 +23,18 @@ Every feature goes through four gates. Do not skip gates; do not write code befo
 3. **Plan** — `specs/<nnn>-<feature>/plan.md`: architecture, data model, contracts, risks, verification strategy.
 4. **Tasks** — `specs/<nnn>-<feature>/tasks.md`: ordered, independently verifiable slices. Implement one slice at a time.
 
+## Manager model (owner decision, 2026-12-30)
+
+Lucy is the manager, not the implementer. Specialist sub-agents
+(Kimi K3.2 Flash for visual/scene work, DeepSeek V4.1 Flash for
+logic) do the implementation in parallel slices against contracts
+Lucy writes. Lucy briefs, reviews every outcome against the spec,
+fixes only mechanical breakage, runs tests and builds, tests the
+result in the browser, scores each call in docs/agent-scorecard.md,
+and reports to Wyatt at milestone gates. Wyatt's playtest verdict
+outranks any internal review — as it did when Kimi's M1 beat Lucy's
+own and became the base.
+
 ## Roles
 - **Wyatt (owner)**: all product decisions; milestone acceptance by playing it himself.
 - **Lucy (orchestrator)**: specs, plans, task briefs, integration, tests, commits, deployment, acceptance checks. Rejects work that misses the spec.

@@ -2,7 +2,8 @@
 // Each wave is a parameter set; rendering and gameplay read the same
 // equations, so the picture is honest: a wave that looks good is good.
 //
-// Coordinates: x along the reef (peel toward +x for a right-hander),
+// Coordinates: x along the reef. Facing shore (+z) the rider's right is -x,
+// so a right-hander peels toward -x: peelDir defaults to -1.
 // z toward shore, lineup near z = 0, waves travel in +z.
 // Quality is the peel angle: 0° closeout, ~30° rideable floor,
 // 45–66° comfortable (Walker 1974; Hutt, Black & Mead 2001).

@@ -43,7 +43,7 @@ export const DEFAULT_PARAMS: Params = {
   periodMin: 9,
   periodMax: 14,
   peakJitter: 18,
-  peelDir: 1,
+  peelDir: -1, // right-hander in this coordinate system (see wave-field.ts)
   dprCap: 2,
   glitterStrength: 1,
   seaHeave: 1,

@@ -3,13 +3,13 @@
 > Updated at the end of every working session. This is the single source of truth for "where are we".
 
 ## Now
-- Phase: M1 in progress; slice 1.1 scaffold done and verified 2026-12-30; next is slice 1.2
+- Phase: M1 complete, at the gate — preview deployed, awaiting Wyatt's playtest nod before deploying to inwave.cc root
 - Active spec: `specs/001-inwave-homepage/spec.md`
-- Last verified: slice 1.1 — typecheck, 3 tests, build green; bundle 129.5KB gzip of 300KB budget (Three.js WebGLRenderer stub); dev server serves index and bundle. WorkBuddy gateway restarted after a VM deployment stopped it; DeepSeek review of the scaffold config caught the tune-chunk budget counting, fixed.
+- Last verified: M1 slices 1.1–1.7 — typecheck green, 16 tests pass, bundle 137KB gzip of 300KB (tune chunk 1KB lazy, excluded). Preview live at https://preview.inwave-d3e.pages.dev (branch preview; production inwave.cc untouched). Temp Cloudflare tokens minted for deploy and deleted after use, confirmed.
 
 ## Next
-1. Slice 1.2: parameters, seeded RNG, time-of-day colour (pure modules + unit tests). Slice 1.3 wave-field core can follow; 1.4 scene in parallel after 1.2.
-2. Milestone gates M1-M5 each need Wyatt's playtest nod.
+1. Wyatt playtests the M1 preview (screensaver: prone, sets, time-of-day colour). On his nod: deploy to inwave.cc root, tag m1, start M2.
+2. Agent scorecard judgement after M1 (keep / shrink / drop specialists).
 
 ## Blocked / open questions
 - Spec proposed defaults remain working assumptions in the tunable parameter set until Wyatt tunes/freezes them (set rhythm, palette, board look, sun curve, sound toggle placement, corner identity, first-visit hint).

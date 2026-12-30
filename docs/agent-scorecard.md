@@ -17,12 +17,14 @@ One row per specialist call (or parallel batch for one slice):
 | 2026-12-30 | infra test | DeepSeek V4.1 Flash + Kimi K3.2 Flash | Parallel ping, reply OK | 0 / 0.01 | accepted | neutral | Proved parallel calling works; both <1s |
 | 2026-12-30 | docs | DeepSeek V4.1 Flash | Translate wave-research.md to English (4 parallel chunks) | unknown (one chunk 503) | rejected | cost | Output bloated and still largely Chinese; Lucy retranslated the whole report |
 | 2026-12-30 | 1.1 | DeepSeek V4.1 Flash | Review scaffold config files | 0.13 | edited | saved | Caught a real bug (lazy chunks counting against the visitor budget); answer truncated after spending its token budget on thinking, but the catch landed |
+| 2026-12-30 | 1.3 | DeepSeek V4.1 Flash | Review wave-field maths | 0.45 | edited | neutral | Thinking dump truncated again, but two valid catches (break-start discontinuity, face factor not scaled by ridge) fixed with regression test; review overhead roughly ate the saving |
+| 2026-12-30 | 1.4 | Kimi K3.2 Flash | Visual design brief for shaders | 0.13 | edited | saved | Six concrete techniques, five adopted (quantised bands, threshold glitter, subsurface rim, horizon fog, dithering); fast, on-brief, no truncation |
 
 ## Running tally
 
-- Calls: 3 (1 infra, 2 work)
-- Work outcomes: 0 accepted as-is, 1 edited, 1 rejected
-- Credits spent on work: 0.13 known, plus one failed translation batch
+- Calls: 5 (1 infra, 4 work)
+- Work outcomes: 0 accepted as-is, 3 edited, 1 rejected
+- Credits spent on work: 0.71 known, plus one failed translation batch
 
 ## Judgement after M1
 

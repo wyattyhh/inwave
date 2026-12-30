@@ -28,7 +28,7 @@ for (const [file, info] of Object.entries(result.metafile.outputs)) {
   if (!file.endsWith(".js")) continue;
   const raw = await readFile(file);
   const gz = gzipSync(raw, { level: 9 }).length;
-  const isEntry = Boolean(info.entryPoint);
+  const isEntry = info.entryPoint === "src/main.ts";
   if (isEntry) totalGzip += gz;
   console.log(`${file}: ${(info.bytes / 1024).toFixed(1)}KB min, ${(gz / 1024).toFixed(1)}KB gzip${isEntry ? "" : " (lazy chunk, excluded from budget)"}`);
 }

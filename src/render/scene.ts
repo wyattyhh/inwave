@@ -46,7 +46,7 @@ void main() {
   float grad = pow(1.0 - max(h, 0.0), 2.4);
   vec3 col = mix(uSkyTop, uSkyHorizon, grad);
   // Warm glow toward the sun azimuth (west, -x) near the horizon.
-  vec3 sunDir = normalize(vec3(-0.55, max(uSunElevation, -0.12), -0.8));
+  vec3 sunDir = normalize(vec3(-0.28, max(uSunElevation, -0.12), -0.95));
   float glow = pow(max(dot(normalize(vec3(vDir.x, 0.0, vDir.z)), normalize(vec3(sunDir.x, 0.0, sunDir.z))), 0.0), 3.0);
   float sunBand = exp(-abs(vDir.y - max(uSunElevation, 0.0) * 0.35) * 6.0);
   col += uGlitter * glow * sunBand * 0.35 * smoothstep(-0.25, 0.15, uSunElevation);
@@ -60,6 +60,7 @@ void main() {
   // Bayer-ish dither against gradient banding.
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
   gl_FragColor = vec4(col + dither, 1.0);
+  #include <colorspace_fragment>
 }
 `;
 
@@ -75,7 +76,7 @@ void main() {
   vec4 world = modelMatrix * vec4(position, 1.0);
   vec2 p = world.xz;
   vec4 s = sampleFieldGlsl(p, uTime);
-  float y = seaHeightGlsl(p, uTime) * uHeave + s.x;
+  float y = seaHeightGlsl(p, uTime) * uHeave * 1.5 + s.x * 1.7;
   world.y += y;
   vWorld = world.xyz;
   vSample = s;
@@ -120,7 +121,7 @@ void main() {
   // Base colour: depth band toward shore + height lift, quantised into
   // intentional flat bands.
   float depthBand = smoothstep(-160.0, 60.0, vWorld.z);
-  float lift = clamp(vSample.x * 0.55, 0.0, 1.0);
+  float lift = clamp(vSample.x * 0.8, 0.0, 1.0);
   float band = floor((depthBand * 0.6 + lift * 0.7) * 4.0) / 4.0;
   vec3 col = mix(uSeaDeep, uSeaShallow, clamp(band, 0.0, 1.0));
 
@@ -141,11 +142,11 @@ void main() {
 
   // Glitter: hashed facets, thresholded, distance-faded, suppressed on
   // the dark face band ahead of the crest (reading cue 5).
-  vec3 sunDir = normalize(vec3(-0.55, max(uSunElevation, 0.06), -0.8));
-  vec3 facet = normalize(normal + vec3(hash(floor(vWorld.xz * 7.0)) - 0.5, 0.0,
-                                       hash(floor(vWorld.xz * 7.0) + 31.0) - 0.5) * 0.9);
+  vec3 sunDir = normalize(vec3(-0.28, max(uSunElevation, 0.06), -0.95));
+  vec3 facet = normalize(normal + vec3(hash(floor(vWorld.xz * 26.0)) - 0.5, 0.0,
+                                       hash(floor(vWorld.xz * 26.0) + 31.0) - 0.5) * 0.9);
   float spec = pow(max(dot(reflect(-sunDir, facet), viewDir), 0.0), 60.0);
-  float sparkle = step(0.82, spec) * uGlitterStrength;
+  float sparkle = smoothstep(0.55, 0.95, spec) * uGlitterStrength;
   sparkle *= exp(-dist * 0.006);
   sparkle *= 1.0 - faceShade * 0.85;
   sparkle *= 1.0 - foamMask;
@@ -157,6 +158,7 @@ void main() {
 
   float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
   gl_FragColor = vec4(col + dither, 1.0);
+  #include <colorspace_fragment>
 }
 `;
 
@@ -225,6 +227,66 @@ export function createScene(canvas: HTMLCanvasElement, params: Params): SceneHan
   sea.position.z = -110;
   scene.add(sea);
 
+
+  // Board and hands as Three.js meshes (owner decision 2026-12-30:
+  // the whole game renders in Three.js, no 2D overlay).
+  scene.add(camera);
+  const boardGroup = new THREE.Group();
+  const inkMat = new THREE.LineBasicMaterial({ color: 0x062a3a, transparent: true, opacity: 0.85 });
+  const boardMat = new THREE.MeshBasicMaterial({ color: 0xf2ede2 });
+  const stripeMat = new THREE.MeshBasicMaterial({ color: 0x0e7a8a });
+  const skinMat = new THREE.MeshBasicMaterial({ color: 0xc98d64, side: THREE.DoubleSide });
+
+  const boardShape = new THREE.Shape();
+  boardShape.moveTo(0, 1.45);
+  boardShape.quadraticCurveTo(0.2, 0.95, 0.31, 0.25);
+  boardShape.quadraticCurveTo(0.35, -0.4, 0.32, -1.05);
+  boardShape.lineTo(-0.32, -1.05);
+  boardShape.quadraticCurveTo(-0.35, -0.4, -0.31, 0.25);
+  boardShape.quadraticCurveTo(-0.2, 0.95, 0, 1.45);
+  const boardGeo = new THREE.ShapeGeometry(boardShape, 24);
+  boardGeo.rotateX(-Math.PI / 2);
+  const board = new THREE.Mesh(boardGeo, boardMat);
+  boardGroup.add(board);
+  const outlinePts = boardShape.getPoints(48).map((pt) => new THREE.Vector3(pt.x, 0.004, -pt.y));
+  boardGroup.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(outlinePts), inkMat));
+  const stripeShape = new THREE.Shape();
+  stripeShape.moveTo(-0.028, 1.32);
+  stripeShape.lineTo(0.028, 1.32);
+  stripeShape.lineTo(0.028, -1.05);
+  stripeShape.lineTo(-0.028, -1.05);
+  stripeShape.closePath();
+  const stripeGeo = new THREE.ShapeGeometry(stripeShape);
+  stripeGeo.rotateX(-Math.PI / 2);
+  const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+  stripe.position.y = 0.003;
+  boardGroup.add(stripe);
+
+  function handMesh(flip: number): THREE.Mesh {
+    const s = new THREE.Shape();
+    s.moveTo(-0.09, -0.14);
+    s.quadraticCurveTo(-0.11, 0.03, -0.065, 0.12);
+    s.quadraticCurveTo(-0.045, 0.19, -0.015, 0.14);
+    s.quadraticCurveTo(0, 0.21, 0.03, 0.145);
+    s.quadraticCurveTo(0.05, 0.2, 0.07, 0.13);
+    s.quadraticCurveTo(0.11, 0.16, 0.11, 0.05);
+    s.quadraticCurveTo(0.13, -0.05, 0.09, -0.14);
+    s.closePath();
+    const geo = new THREE.ShapeGeometry(s, 12);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, skinMat);
+    mesh.scale.x = flip;
+    return mesh;
+  }
+  const handL = handMesh(1);
+  const handR = handMesh(-1);
+  handL.position.set(-0.37, 0.02, -0.28);
+  handR.position.set(0.37, 0.02, -0.28);
+  boardGroup.add(handL, handR);
+  boardGroup.position.set(0, -0.44, -0.62);
+  boardGroup.rotation.x = 0.1;
+  camera.add(boardGroup);
+
   function resize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -277,6 +339,20 @@ export function createScene(canvas: HTMLCanvasElement, params: Params): SceneHan
     camera.lookAt(camera.position.x * 0.6, 1.0 + bob * 0.7, -60);
     camera.rotation.z += Math.sin(t * 0.23) * 0.012;
     (waveUniforms.uCameraPos!.value as THREE.Vector3).copy(camera.position);
+
+    // Board/hands: bob, roll, idle paddle sway; relit by time of day.
+    const ambient = 0.38 + 0.62 * Math.max(0, palette.sunElevation);
+    boardMat.color.setRGB(0.95 * ambient, 0.93 * ambient, 0.89 * ambient, THREE.SRGBColorSpace);
+    skinMat.color.setRGB(0.79 * ambient, 0.55 * ambient, 0.39 * ambient, THREE.SRGBColorSpace);
+    stripeMat.color.setRGB(0.05 * ambient + 0.02, 0.48 * ambient, 0.54 * ambient, THREE.SRGBColorSpace);
+    boardGroup.position.y = -0.44 + bob * 0.12;
+    boardGroup.rotation.z = Math.sin(t * 0.23) * 0.03;
+    boardGroup.rotation.x = 0.1 + Math.sin(t * 0.31) * 0.02;
+    const paddle = Math.sin(t * 1.1);
+    handL.position.z = -0.28 + paddle * 0.07;
+    handL.position.y = 0.02 + Math.max(0, paddle) * 0.03;
+    handR.position.z = -0.28 - paddle * 0.07;
+    handR.position.y = 0.02 + Math.max(0, -paddle) * 0.03;
 
     renderer.render(scene, camera);
   }

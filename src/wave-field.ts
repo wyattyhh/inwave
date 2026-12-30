@@ -166,7 +166,7 @@ export class WaveField {
   private ensure(t: number): void {
     if (this.generatedUntil === -Infinity) {
       // First set arrives soon after opening, so the screensaver is alive.
-      const first = generateWaves(this.params, this.rng, 24, t + 12);
+      const first = generateWaves(this.params, this.rng, 24, t + 7);
       this.waves.push(...first);
       this.generatedUntil = first[first.length - 1]?.arrival ?? t;
     }

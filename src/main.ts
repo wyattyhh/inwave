@@ -9,7 +9,6 @@ import { paramsFromSearch } from "./params.ts";
 import { paletteAt } from "./time-color.ts";
 import { WaveField } from "./wave-field.ts";
 import { createScene } from "./render/scene.ts";
-import { createForeground } from "./foreground.ts";
 
 const query = new URLSearchParams(window.location.search);
 const params = paramsFromSearch(window.location.search);
@@ -18,11 +17,9 @@ const timeOverride = query.has("time") ? Number(query.get("time")) : undefined;
 const tOffset = query.has("t") ? Number(query.get("t")) : 0;
 
 const sceneCanvas = document.querySelector<HTMLCanvasElement>("#scene");
-const fgCanvas = document.querySelector<HTMLCanvasElement>("#foreground");
-if (!sceneCanvas || !fgCanvas) throw new Error("missing canvases");
+if (!sceneCanvas) throw new Error("missing canvas");
 
 const scene = createScene(sceneCanvas, params);
-const foreground = createForeground(fgCanvas);
 const field = new WaveField(params, seed);
 
 let tuneFps: ((fps: number) => void) | undefined;
@@ -44,7 +41,6 @@ function frame(now: number): void {
   const waveFade = Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
   const palette = paletteAt(new Date(), timeOverride);
   scene.update(t, palette, field, params, waveFade);
-  foreground.draw(t, scene.bobAt(t, params), t * 1.1);
 
   frames++;
   if (now - fpsWindowStart >= 500) {

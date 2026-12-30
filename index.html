@@ -7,8 +7,7 @@
 <meta name="description" content="Somewhere in the wave. A first-person surf-selection game: judge waves by glitter, turn, paddle, ride the shoulder. No score, no failure.">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: linear-gradient(180deg, #062a3a, #0a4a63 55%, #0e7a8a); }
-  #scene, #foreground { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-  #foreground { pointer-events: none; }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
   #corner { position: fixed; left: 14px; bottom: 12px; color: rgba(234,246,248,.55);
     font: 300 12px/1.4 -apple-system, "PingFang SC", sans-serif; letter-spacing: .12em; }
   #corner a { color: inherit; text-decoration: none; }
@@ -17,7 +16,6 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<canvas id="foreground"></canvas>
 <div id="corner">inwave · <a href="https://github.com/wyattyhh/inwave">GitHub</a> · Wyatt</div>
 <script type="module" src="./main.js"></script>
 </body>

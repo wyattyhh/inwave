@@ -1,0 +1,72 @@
+// Every tunable feel parameter in one place (spec 001).
+// Defaults are proposed values awaiting Wyatt's tuning; the ?tune panel
+// edits a live copy, and frozen defaults are committed here.
+
+export interface Params {
+  // Set rhythm
+  wavesPerSetMin: number;
+  wavesPerSetMax: number;
+  waveGapMin: number; // seconds between waves inside a set
+  waveGapMax: number;
+  lullMin: number; // seconds between sets
+  lullMax: number;
+  // Wave generation
+  goodWaveShare: number; // 0..1, peel angle in the comfortable band
+  heightMin: number; // metres
+  heightMax: number;
+  periodMin: number; // seconds
+  periodMax: number;
+  peakJitter: number; // metres either side of the reef peak band centre
+  peelDir: number; // +1 right-hander, -1 left-hander (hook for later)
+  // Scene
+  dprCap: number;
+  glitterStrength: number;
+  seaHeave: number; // Gerstner amplitude scale
+  // Feel (used from M2, defined now so tuning is one panel)
+  paddleSpeed: number; // m/s at full drag
+  turnRate: number; // radians per second while turning
+  catchGenerosity: number; // multiplier on catch windows
+  gazeYawRange: number; // radians
+  gazePitchRange: number; // radians
+}
+
+export const DEFAULT_PARAMS: Params = {
+  wavesPerSetMin: 3,
+  wavesPerSetMax: 5,
+  waveGapMin: 8,
+  waveGapMax: 14,
+  lullMin: 20,
+  lullMax: 45,
+  goodWaveShare: 0.35,
+  heightMin: 0.6,
+  heightMax: 1.6,
+  periodMin: 9,
+  periodMax: 14,
+  peakJitter: 18,
+  peelDir: 1,
+  dprCap: 2,
+  glitterStrength: 1,
+  seaHeave: 1,
+  paddleSpeed: 1.6,
+  turnRate: 1.4,
+  catchGenerosity: 1,
+  gazeYawRange: 0.9,
+  gazePitchRange: 0.55,
+};
+
+export function cloneParams(p: Params = DEFAULT_PARAMS): Params {
+  return { ...p };
+}
+
+/** Apply numeric overrides from URL search params (tune panel / review hooks). */
+export function paramsFromSearch(search: string, base: Params = DEFAULT_PARAMS): Params {
+  const out = cloneParams(base);
+  const q = new URLSearchParams(search);
+  for (const key of Object.keys(out) as (keyof Params)[]) {
+    const raw = q.get(key);
+    if (raw === null) continue;
+    const value = Number(raw);
+    if (Number.isFinite(value)) out[key] = value;
+  }
+  return out;
+}

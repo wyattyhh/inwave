@@ -66,7 +66,7 @@ Set generator: explicit scheduling (not interference simulation) for rhythm cont
 - **Glitter**: fragment-shader hash sparkle from normal·sun direction on the Gerstner layer; the analytic crest suppresses sparkle density ahead of the face, producing the dark band that is the far-off warning cue.
 - **Sky**: vertical gradient from `time-color.ts`; stars at night (hash points, fading with the brightness floor); no sun disc, no clouds, ever.
 - **Foreground**: 2D canvas line art — board tip and hands prone (alternating paddle strokes), board and feet standing, gaze offset shifting the foreground against the scene. Corner identity and the first-visit hint are DOM, pointer-events isolated from the drag input.
-- **Raw WebGL2, no Three.js**: the scene is one mesh, one sky, a few lines. Three.js alone would break the 200KB gzip budget; raw WebGL2 keeps the whole bundle a fraction of it. (Plan-level choice, flagged for approval.)
+- **Raw WebGL2, no Three.js**: the scene is one mesh, one sky, a few lines, and the wave shading is custom either way, so most of Three.js would go unused. A minimal tree-shaken Three.js scene measures about 135KB gzip (whole package about 181KB), which would consume most of the 200KB budget before any game code; raw WebGL2 keeps the whole bundle a fraction of it, at the cost of hand-written buffer/matrix boilerplate. (Plan-level choice, flagged for approval.)
 
 ## Input details
 

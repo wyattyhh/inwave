@@ -3,13 +3,13 @@
 > Updated at the end of every working session. This is the single source of truth for "where are we".
 
 ## Now
-- Phase: Gate 4 — Tasks (plan approved 2026-12-30; task slices written; next is slice 1.1 on Wyatt's word)
+- Phase: M1 in progress; slice 1.1 scaffold done and verified 2026-12-30; next is slice 1.2
 - Active spec: `specs/001-inwave-homepage/spec.md`
-- Last verified: WorkBuddy gateway in the VM answers parallel model calls (Kimi K3.2 Flash and DeepSeek V4.1 Flash both replied in <1s on 2026-12-30; credits 3092/3414). Wave-generation research done, in `docs/wave-research.md`.
+- Last verified: slice 1.1 — typecheck, 3 tests, build green; bundle 129.5KB gzip of 300KB budget (Three.js WebGLRenderer stub); dev server serves index and bundle. WorkBuddy gateway restarted after a VM deployment stopped it; DeepSeek review of the scaffold config caught the tune-chunk budget counting, fixed.
 
 ## Next
-1. Wyatt reviews tasks.md slices.
-2. On his word, start slice 1.1 (project scaffold). Milestone gates M1-M5 each need his playtest nod.
+1. Slice 1.2: parameters, seeded RNG, time-of-day colour (pure modules + unit tests). Slice 1.3 wave-field core can follow; 1.4 scene in parallel after 1.2.
+2. Milestone gates M1-M5 each need Wyatt's playtest nod.
 
 ## Blocked / open questions
 - Spec proposed defaults remain working assumptions in the tunable parameter set until Wyatt tunes/freezes them (set rhythm, palette, board look, sun curve, sound toggle placement, corner identity, first-visit hint).

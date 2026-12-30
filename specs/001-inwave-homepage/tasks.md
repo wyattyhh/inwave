@@ -17,7 +17,7 @@
 
 ## M1 — Screensaver: open the page, already prone in the sea
 
-### 1.1 Project scaffold
+### 1.1 Project scaffold — done 2026-12-30 (bundle 129.5KB gzip / 300KB)
 - Role: Lucy (logic model reviews config)
 - Deliverable: `package.json` (three as the only runtime dependency; esbuild + typescript as dev dependencies), `tsconfig.json`, `index.html` with inline critical CSS, `src/main.ts` boot stub, scripts: `dev`, `build` (bundle + gzip size report + budget check), `test` (`node --test`). GitHub Actions workflow running test + build + size check on push.
 - Verify: `npm install && npm test && npm run build` green; size report printed; empty page serves locally.

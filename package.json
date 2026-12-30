@@ -1,0 +1,21 @@
+{
+  "name": "inwave",
+  "version": "0.1.0",
+  "private": true,
+  "description": "inwave.cc homepage: a first-person surf-selection game. No score, no failure, no start, no end.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "esbuild": "^0.28.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -81,6 +81,6 @@ All WorkBuddy tasks use DeepSeek-V4.1-Flash only. Do not use Kimi until Wyatt sa
 Keep working through milestones without waiting to be told: dispatch next slice (DeepSeek only), harsh-verify, deploy preview, report at gates. Only stop for Wyatt playtest gate, paid-plan decisions, or blockers only he can clear.
 
 ## Verification economy (2026-12-31, Wyatt)
-- Agents do NOT screenshot-verify. No screenshot capture loops, no acceptance matrices. Visual tasks deliver code + numeric evidence; Lucy screenshots once, harshly, after merge to preview.
+- Agents do not screenshot-iterate: no capture loops, no acceptance matrices, no before/after strips. A visual task may take at most ONE final screenshot to sanity-check it is not broken/blank. Lucy screenshots harshly after merge to preview and sends concrete visual feedback for one fix round if needed.
 - Agents run typecheck + targeted tests for touched files; full suite (incl. soak) is Lucy's batch gate before push, not per task.
 - Rationale: screenshot iteration is the main credit/time sink; one harsh external check beats agent self-judged frames.

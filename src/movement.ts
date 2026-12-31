@@ -81,6 +81,7 @@ export const TURN_TARGET_TAU = 0.12; // s, target-rate low-pass while turning
 export const TURN_YAW_TAU = 0.26; // s, rate follow while turning
 export const TURN_COMPLETE_ANGLE = 0.012; // rad
 export const TURN_COMPLETE_RATE = 0.035; // rad/s
+export const ASSIST_TURN_GAIN = 6.0; // proportional steering gain toward assist desiredYaw
 export const STOP_SPEED = 0.012;
 
 function clamp(x: number, lo: number, hi: number): number {
@@ -113,7 +114,17 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   if (assist) {
     targetSpeed = Math.max(0, assist.targetSpeed);
     const dYaw = wrapAngle(assist.desiredYaw - prev.yaw);
-    targetYawRate = clamp(dYaw * 2.6, -assist.maxYawRate, assist.maxYawRate);
+    // Rate feedback cancels the lag of the yaw-rate follow, so the assist
+    // heading arrives critically damped (no overshoot, no wobble). The damping
+    // is derived from the drive's actual follow time constant, keeping chase,
+    // riding and paddle-back critically damped with their different taus.
+    const assistYawTau = assist.yawTau ?? YAW_TAU;
+    const assistDamp = Math.max(0, 2 * Math.sqrt(assistYawTau * ASSIST_TURN_GAIN) - 1);
+    targetYawRate = clamp(
+      dYaw * ASSIST_TURN_GAIN - prev.yawRate * assistDamp,
+      -assist.maxYawRate,
+      assist.maxYawRate,
+    );
   } else if (mode === "PADDLE") {
     targetSpeed = paddleSpeed * Math.min(1.15, intent.forward);
   } else if (mode === "POSITIONING") {

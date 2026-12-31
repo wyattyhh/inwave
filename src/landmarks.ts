@@ -97,6 +97,16 @@ export interface ShoreBuilding {
   d: number;
   baseY: number;
   wing: boolean;
+  /** Per-building brightness multiplier for the shared flat material (vertex tint). */
+  tone: number;
+  /** Per-building warm/cool shift, -1 cool .. +1 warm (vertex tint). */
+  warm: number;
+  /** Stepped setback storey on top of the main block. */
+  tier: boolean;
+  /** Small rooftop mechanical box. */
+  deck: boolean;
+  /** Slim antenna mast on the rooftop. */
+  mast: boolean;
 }
 
 export interface ShoreLight {
@@ -116,7 +126,7 @@ export function shoreBuildingLayout(shoreDistance: number, shoreSize: number): S
   const sz = Math.max(0.2, shoreSize);
   const z0 = shoreDistance;
   const rng = rngFromSeed("inwave-shore-v2");
-  return SHORE_ANCHORS.map((ax) => {
+  const layout = SHORE_ANCHORS.map((ax) => {
     const wing = Math.abs(ax) === 132 || Math.abs(ax) === 108;
     return {
       x: ax + range(rng, -4, 4) * sz,
@@ -127,6 +137,19 @@ export function shoreBuildingLayout(shoreDistance: number, shoreSize: number): S
       baseY: (wing ? 1.28 : 1.4) * sz,
       wing,
     };
+  });
+  // Variety pass, drawn after the geometry so the deterministic window-light
+  // layout (which re-uses the geometry) is untouched: each block gets its own
+  // subtle warm/cool tone, and the taller blocks read as hotels with a
+  // stepped setback, rooftop deck or antenna mast instead of plain boxes.
+  return layout.map((b) => {
+    const tone = range(rng, 0.86, 1.08);
+    const warm = range(rng, -1, 1);
+    const tall = !b.wing && b.h > 3.4 * sz;
+    const tier = !b.wing && rng() < (tall ? 0.7 : 0.25);
+    const deck = !tier && rng() < 0.6;
+    const mast = !b.wing && tall && rng() < 0.5;
+    return { ...b, tone, warm, tier, deck, mast };
   });
 }
 
@@ -190,15 +213,26 @@ export function landmarkNight(palette: Palette): number {
   return smoothstep(0.25, 0.85, palette.starAlpha);
 }
 
+/** 0 by night, 1 under a low sun: drives dusk haze and warm scatter. */
+function lowSunFactor(palette: Palette): number {
+  const day = smoothstep(-0.2, 0.02, palette.sunElevation);
+  return day * (1 - smoothstep(0.05, 0.6, palette.sunElevation));
+}
+
+/** Haze reaches full strength at the headland; shore layers keep depth. */
+const HAZE_FULL_DISTANCE = 140;
+const HAZE_FULL_RANGE = 260;
+
 /**
- * Haze blend 0..1: grows with distance, softens at night so silhouettes stay dark,
- * and thickens under a low sun so the coast dissolves into the warm dusk horizon.
+ * Haze blend 0..1: grows with distance on a steep near-field curve so the
+ * sand/palm/hotel layers separate in depth while the headland and island sit
+ * fully in the aerial haze, softens at night so silhouettes stay dark, and
+ * thickens under a low sun so the coast dissolves into the warm dusk horizon.
  */
 export function landmarkHazeAmount(distance: number, palette: Palette, hazeStrength: number): number {
   const night = landmarkNight(palette);
-  const day = smoothstep(-0.2, 0.02, palette.sunElevation);
-  const lowSun = day * (1 - smoothstep(0.05, 0.6, palette.sunElevation));
-  const distFactor = clamp01((distance - 120) / 420);
+  const lowSun = lowSunFactor(palette);
+  const distFactor = clamp01((distance - HAZE_FULL_DISTANCE) / HAZE_FULL_RANGE);
   const duskBoost = 1 + 1.3 * lowSun;
   return Math.min(0.9, clamp01(hazeStrength * (0.35 + 0.5 * distFactor) * (1 - 0.68 * night) * duskBoost));
 }
@@ -218,9 +252,21 @@ export function landmarkColor(
   const g = base[1] + (nb[1] - base[1]) * night;
   const b = base[2] + (nb[2] - base[2]) * night;
   const sky = palette.skyHorizon;
-  return [
+  let out = [
     r + (sky[0] - r) * haze,
     g + (sky[1] - g) * haze,
     b + (sky[2] - b) * haze,
-  ];
+  ] as Rgb;
+  // Warm forward scatter under a low sun: distant silhouettes pick up a
+  // whisper of the sun colour beyond the plain sky blend, adding depth.
+  const warm = lowSunFactor(palette) * clamp01((distance - HAZE_FULL_DISTANCE) / 420) * 0.16;
+  if (warm > 0) {
+    const glitter = palette.glitter;
+    out = [
+      out[0] + (glitter[0] - out[0]) * warm,
+      out[1] + (glitter[1] - out[1]) * warm,
+      out[2] + (glitter[2] - out[2]) * warm,
+    ];
+  }
+  return out;
 }

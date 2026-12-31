@@ -8,6 +8,14 @@ import {
 } from "../src/input.ts";
 import { createIntent, stepIntent } from "../src/intent.ts";
 import { createSurfer, stepSurfer } from "../src/surfer.ts";
+import { wrapAngle } from "../src/state-machine.ts";
+import {
+  ACCEL_TAU,
+  GLIDE_TAU,
+  STOP_SPEED,
+  createLocomotion,
+  stepLocomotion,
+} from "../src/movement.ts";
 
 const VIEW = 320;
 const DT = 1 / 60;
@@ -144,3 +152,246 @@ test("diagonal drag positions sideways with forward component", () => {
   assert.ok(state.locomotion.z < -0.2, `forward z ${state.locomotion.z}`);
   assert.ok(state.locomotion.yaw > 0);
 });
+
+
+// --- Fine-grained inertia audit (docs/movement-inertia.md) -----------------
+// Direct movement-layer step-response tests: documented time constants,
+// interruptibility and critically damped assist steering.
+
+const idleIntent = () => createIntent();
+const held = (action, patch = {}) => ({
+  ...createIntent(),
+  active: true,
+  action,
+  distance: 1,
+  effort: 1,
+  ...patch,
+});
+const loco = (prev, overrides = {}) =>
+  stepLocomotion(prev, {
+    intent: idleIntent(),
+    mode: "LINEUP",
+    dt: DT,
+    params: DEFAULT_PARAMS,
+    waveDrive: null,
+    ...overrides,
+  });
+
+test("movement time constants match the documented exponential accel/glide law", () => {
+  const target = DEFAULT_PARAMS.paddleSpeed; // paddle with forward = 1
+  const nAccel = Math.round(ACCEL_TAU / DT);
+  assert.ok(Math.abs(nAccel * DT - ACCEL_TAU) < 1e-9, "ACCEL_TAU aligns with a frame count");
+
+  let s = createLocomotion();
+  const paddle = held("paddle", { forward: 1 });
+  for (let i = 0; i < nAccel; i++) s = loco(s, { intent: paddle, mode: "PADDLE" });
+  assert.ok(
+    Math.abs(s.speed / target - (1 - Math.exp(-1))) < 1e-9,
+    `speed after ACCEL_TAU is 63.2% of target (${(s.speed / target).toFixed(6)})`,
+  );
+  assert.ok(s.acceleration > 0, "acceleration reported while speeding up");
+
+  // Release: glide decay with GLIDE_TAU, monotonic, never reverses.
+  const cruise = s.speed;
+  const nGlide = Math.round(GLIDE_TAU / DT);
+  let prevSpeed = cruise;
+  for (let i = 0; i < nGlide; i++) {
+    s = loco(s, { mode: "LINEUP" });
+    assert.ok(s.speed <= prevSpeed + 1e-12, "glide decays monotonically");
+    assert.ok(s.speed >= 0, "speed never goes negative");
+    prevSpeed = s.speed;
+  }
+  assert.ok(
+    Math.abs(s.speed / cruise - Math.exp(-1)) < 1e-9,
+    `speed after GLIDE_TAU is 36.8% of cruise (${(s.speed / cruise).toFixed(6)})`,
+  );
+
+  // STOP_SPEED cutoff stops the board exactly, then position holds.
+  let t = GLIDE_TAU;
+  let stoppedAt = null;
+  let stopX = 0;
+  let stopZ = 0;
+  for (let i = 0; i < 900; i++) {
+    s = loco(s, { mode: "LINEUP" });
+    t += DT;
+    if (s.speed === 0 && stoppedAt === null) {
+      stoppedAt = t;
+      stopX = s.x;
+      stopZ = s.z;
+    }
+  }
+  const expectedStop = GLIDE_TAU * Math.log(cruise / STOP_SPEED);
+  assert.ok(stoppedAt !== null, "board comes to rest");
+  assert.ok(
+    Math.abs(stoppedAt - expectedStop) <= 2 * DT,
+    `stop time matches tau*ln(v/STOP_SPEED): ${stoppedAt.toFixed(3)} vs ${expectedStop.toFixed(3)}`,
+  );
+  assert.equal(s.x, stopX, "no residual drift after stop");
+  assert.equal(s.z, stopZ, "no residual drift after stop");
+});
+
+test("releasing steering input decays heading rate smoothly without a snap", () => {
+  let s = createLocomotion();
+  const diag = held("positioning", { dirX: 1, lateral: 1, forward: 0 });
+  for (let i = 0; i < 120; i++) s = loco(s, { intent: diag, mode: "POSITIONING" });
+  const steadyRate = s.yawRate;
+  const steadyYaw = s.yaw;
+  assert.ok(steadyRate > 0.8, `steering reaches its rate cap (${steadyRate.toFixed(3)})`);
+  let prevRate = steadyRate;
+  let prevYaw = steadyYaw;
+  let maxDrop = 0;
+  for (let i = 0; i < 90; i++) {
+    s = loco(s, { intent: idleIntent(), mode: "LINEUP" });
+    assert.ok(s.yawRate <= prevRate + 1e-12 && s.yawRate >= 0, "rate decays monotonically");
+    maxDrop = Math.max(maxDrop, prevRate - s.yawRate);
+    assert.ok(Math.abs(wrapAngle(s.yaw - prevYaw)) <= DEFAULT_PARAMS.turnRate * DT + 1e-9);
+    prevRate = s.yawRate;
+    prevYaw = s.yaw;
+  }
+  assert.ok(maxDrop < 0.12, `first-frame rate drop is inertia-limited (${maxDrop.toFixed(3)} rad/s)`);
+  assert.ok(prevYaw > steadyYaw + 0.05, "heading keeps moving while the rate decays");
+  assert.ok(Math.abs(s.yawRate) < 0.002, "heading rate settles to rest");
+});
+
+test("assist steering is critically damped: no overshoot, wobble or slow ringing", () => {
+  function assistRun(desiredYaw, { yawTau = 0.5, maxYawRate = 1.19, dt = DT, seconds = 12 } = {}) {
+    let s = createLocomotion();
+    const dir = desiredYaw >= 0 ? 1 : -1;
+    let overshoot = 0;
+    let rateFlips = 0;
+    let lastSign = 0;
+    let settle = null;
+    let maxRate = 0;
+    let maxAcc = 0;
+    let prevRate = 0;
+    const steps = Math.round(seconds / dt);
+    for (let i = 0; i < steps; i++) {
+      s = stepLocomotion(s, {
+        intent: idleIntent(),
+        mode: "PADDLE",
+        dt,
+        params: DEFAULT_PARAMS,
+        waveDrive: null,
+        assist: {
+          targetSpeed: 0,
+          desiredYaw,
+          maxYawRate,
+          effort: 0.2,
+          yawTau,
+          speedTauUp: 0.42,
+          speedTauDown: 0.6,
+        },
+      });
+      const err = wrapAngle(desiredYaw - s.yaw);
+      overshoot = Math.max(overshoot, dir * wrapAngle(s.yaw - desiredYaw));
+      maxRate = Math.max(maxRate, Math.abs(s.yawRate));
+      maxAcc = Math.max(maxAcc, Math.abs((s.yawRate - prevRate) / dt));
+      prevRate = s.yawRate;
+      if (Math.abs(s.yawRate) > 0.02) {
+        const sign = Math.sign(s.yawRate);
+        if (lastSign !== 0 && sign !== lastSign) rateFlips++;
+        lastSign = sign;
+      }
+      const t = (i + 1) * dt;
+      if (settle === null && Math.abs(err) < 0.03 && Math.abs(s.yawRate) < 0.05) settle = t;
+    }
+    return { yaw: s.yaw, yawRate: s.yawRate, overshoot, rateFlips, settle, maxRate, maxAcc };
+  }
+
+  // Covers the three real assist drives: chase (0.5 s), riding (0.45 s),
+  // paddle-back (0.35 s), plus a full shoreward half-turn and a negative turn.
+  const cases = [
+    { desired: Math.PI / 2, yawTau: 0.5, maxYawRate: 1.19, maxSettle: 3.8 },
+    { desired: Math.PI, yawTau: 0.5, maxYawRate: 1.19, maxSettle: 5.5 },
+    { desired: -Math.PI / 2, yawTau: 0.5, maxYawRate: 1.19, maxSettle: 3.8 },
+    { desired: Math.PI / 2, yawTau: 0.45, maxYawRate: 1.4, maxSettle: 3.5 },
+    { desired: Math.PI / 2, yawTau: 0.35, maxYawRate: 2.24, maxSettle: 2.8 },
+  ];
+  for (const c of cases) {
+    const r = assistRun(c.desired, { yawTau: c.yawTau, maxYawRate: c.maxYawRate });
+    const label = `desired=${c.desired.toFixed(2)} tau=${c.yawTau} cap=${c.maxYawRate}`;
+    assert.ok(r.overshoot < 0.005, `${label}: no heading overshoot (${r.overshoot.toFixed(4)} rad)`);
+    assert.equal(r.rateFlips, 0, `${label}: no yaw-rate sign flips / wobble (${r.rateFlips})`);
+    assert.ok(r.settle !== null && r.settle < c.maxSettle, `${label}: settles in ${r.settle}s`);
+    assert.ok(Math.abs(wrapAngle(c.desired - r.yaw)) < 0.002, `${label}: heading arrives`);
+    assert.ok(r.maxRate <= c.maxYawRate * 1.01, `${label}: rate within cap ${r.maxRate.toFixed(3)}`);
+    assert.ok(r.maxAcc <= DEFAULT_PARAMS.turnRate * 4.5 + 1e-6, `${label}: accel bounded ${r.maxAcc.toFixed(2)}`);
+  }
+});
+
+test("mode interrupts blend from the actual state: continuous heading and speed", () => {
+  const maxTurn = DEFAULT_PARAMS.turnRate;
+  const accelLimit = Math.max(1.2, maxTurn * 4.5);
+  let s = createLocomotion();
+  const paddle = held("paddle", { forward: 1 });
+  for (let i = 0; i < 90; i++) s = loco(s, { intent: paddle, mode: "PADDLE" });
+
+  // Forward -> committed turn: speed bleeds off by inertia, yaw starts small.
+  const cruise = s.speed;
+  const yawBefore = s.yaw;
+  s = loco(s, { intent: held("turn", { turn: 1 }), mode: "TURNING", turnCommitted: true });
+  assert.ok(s.speed < cruise && s.speed > cruise * 0.97, `turn eases speed (${s.speed.toFixed(3)})`);
+  const firstTurnStep = Math.abs(wrapAngle(s.yaw - yawBefore));
+  assert.ok(firstTurnStep > 0 && firstTurnStep <= maxTurn * DT + 1e-9, "turn starts from rest");
+  assert.ok(Math.abs(s.yawRate) <= accelLimit * DT + 1e-9, "first turn rate is acceleration-limited");
+
+  let prev = s;
+  let maxYawStep = 0;
+  let maxRateStep = 0;
+  let maxSpeedStep = 0;
+  let speedWhenAborted = 0;
+
+  function advance(next, label) {
+    const dYaw = Math.abs(wrapAngle(next.yaw - prev.yaw));
+    const dRate = Math.abs(next.yawRate - prev.yawRate);
+    const dSpeed = Math.abs(next.speed - prev.speed);
+    maxYawStep = Math.max(maxYawStep, dYaw);
+    maxRateStep = Math.max(maxRateStep, dRate);
+    maxSpeedStep = Math.max(maxSpeedStep, dSpeed);
+    assert.ok(dYaw <= maxTurn * DT + 1e-9, `${label}: yaw step ${dYaw}`);
+    assert.ok(dRate <= accelLimit * DT + 1e-9, `${label}: rate jump ${dRate}`);
+    assert.ok(Number.isFinite(next.x) && Number.isFinite(next.z), `${label}: finite pose`);
+    assert.ok(next.speed >= 0, `${label}: no reverse speed`);
+    prev = next;
+  }
+
+  // Held committed turn for 0.5 s.
+  for (let i = 0; i < 30; i++) {
+    s = loco(s, { intent: held("turn", { turn: 1 }), mode: "TURNING", turnCommitted: true });
+    advance(s, "turn");
+  }
+  assert.ok(Math.abs(s.yawRate) > 0.5, "turn builds heading rate");
+
+  // Interrupt mid-turn with an abort back seaward: rate reverses smoothly.
+  for (let i = 0; i < 30; i++) {
+    s = loco(s, {
+      intent: held("turn", { turn: 1 }),
+      mode: "TURNING",
+      turnBack: true,
+      turnCommitted: true,
+    });
+    advance(s, "turnBack");
+  }
+  if (s.yawRate < 0) assert.ok(s.yawRate > -maxTurn, "abort respects rate cap");
+
+  // Interrupt into manual paddle: heading settles, speed builds smoothly.
+  speedWhenAborted = s.speed;
+  let firstPaddle = loco(s, { intent: paddle, mode: "PADDLE" });
+  advance(firstPaddle, "paddle");
+  assert.ok(firstPaddle.speed > 0 && firstPaddle.speed < speedWhenAborted + 0.05, "paddle resumes smoothly");
+  for (let i = 0; i < 90; i++) {
+    s = loco(s, { intent: paddle, mode: "PADDLE" });
+    advance(s, "paddle");
+  }
+  assert.ok(Math.abs(s.yawRate) < 0.002, "heading rate settles to zero after interrupt");
+
+  // Interrupt to idle: coast, no instant stop or reversal.
+  const beforeIdle = s;
+  let released = loco(s, { intent: idleIntent(), mode: "LINEUP" });
+  advance(released, "release");
+  assert.ok(released.speed < beforeIdle.speed && released.speed > beforeIdle.speed * 0.95, "release coasts");
+  assert.ok(maxYawStep <= maxTurn * DT + 1e-9);
+  assert.ok(maxRateStep <= accelLimit * DT + 1e-9);
+  assert.ok(maxSpeedStep <= 0.03, `speed steps stay smooth (${maxSpeedStep.toFixed(4)})`);
+});
+

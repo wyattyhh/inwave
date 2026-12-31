@@ -329,7 +329,9 @@ void main() {
     f1 = sqrt(f1);
     f2 = sqrt(f2);
     float holeR = mix(0.20, 0.42, ageT) * (0.72 + 0.55 * clump);
-    float hole = 1.0 - smoothstep(holeR * 0.88, holeR, f1 + (nMid - 0.5) * 0.10);
+    // High-frequency rim wobble near the camera so the torn hole edges are
+    // jagged lace, not smooth ellipses; the wobble term vanishes at distance.
+    float hole = 1.0 - smoothstep(holeR * 0.88, holeR, f1 + (nMid - 0.5) * 0.10 + (nHi - 0.5) * 0.14 * lodHi);
 
     // Smaller mid-scale tears (resolved at 20-30 m) and crisp slashes.
     float midField = noise2(vec2(wc.x * 1.15 + 4.3, wc.y * 0.88 + 2.1)) * 0.60 +
@@ -346,9 +348,11 @@ void main() {
 
     // Small dark openings that lace the inside of dense froth patches so
     // close-range whitewater never reads as one solid slab of white paint.
-    float hole2Field = noise2(vec2(wc.x * 1.55 + 9.3, wc.y * 1.25 - 6.1)) * 0.58 +
-      noise2(vec2(wc.x * 3.3 - 4.7, wc.y * 2.9 + 2.4)) * 0.42;
-    float hole2 = smoothstep(0.585, 0.625, hole2Field + (clump - 0.5) * 0.12);
+    // Finer cells than before (near-camera only via lodCell) with a warped
+    // rim, so the openings read as ragged bubble bursts.
+    float hole2Field = noise2(vec2(wc.x * 2.1 + 9.3, wc.y * 1.7 - 6.1)) * 0.58 +
+      noise2(vec2(wc.x * 4.6 - 4.7, wc.y * 3.7 + 2.4)) * 0.42;
+    float hole2 = smoothstep(0.585, 0.625, hole2Field + (clump - 0.5) * 0.12 + (nHi - 0.5) * 0.10 * lodHi);
 
     float raw = edgeGate * tongue * (1.0 - 0.96 * hole) * (1.0 - 0.84 * tear) * (1.0 - 0.86 * midHole);
     raw = max(raw, lace * edgeGate);
@@ -369,6 +373,42 @@ void main() {
     float chunks = smoothstep(0.500 - 0.012 * lodHi, 0.524 + 0.016 * lodHi, chunkField);
     float carved = chunks * smoothstep(0.26, 0.40, raw * surface) * (1.0 - 0.92 * hole2);
     float cover = mix(smoothCover, carved, lodCell);
+
+    // Fine lace web: a warped F2-F1 Voronoi layer at ~0.5 m cells draws thin
+    // near-white filaments across the froth interior and lets the interior
+    // between them go slightly translucent (tone sinks toward the cool froth
+    // troughs, alpha dips a touch). Close whitewater then reads as a torn
+    // lace sheet with bubble texture instead of flat white paint. The web
+    // drifts slowly shoreward and densifies as the foam ages, and it is
+    // weighted by the near LOD gates only, so the 20-40 m look and the far
+    // cost are exactly the branch before this change.
+    float nearLace = lodCell * lodHi * mix(0.5, 1.0, ageT);
+    float web = 0.0;
+    if (nearLace > 0.004) {
+      vec2 lp = vec2(wc.x * 1.9, wc.y * 1.55 - uTime * 0.16);
+      vec2 lc = floor(lp);
+      vec2 lfr = fract(lp) - 0.5;
+      float lf1 = 8.0;
+      float lf2 = 8.0;
+      for (int ly = -1; ly <= 1; ly++) {
+        for (int lx = -1; lx <= 1; lx++) {
+          vec2 g = vec2(float(lx), float(ly));
+          vec2 o = vec2(hash21(lc + g), hash21(lc + g + vec2(23.0, 41.0)));
+          vec2 r = g + o - lfr;
+          float dd = dot(r, r);
+          if (dd < lf1) {
+            lf2 = lf1;
+            lf1 = dd;
+          } else if (dd < lf2) {
+            lf2 = dd;
+          }
+        }
+      }
+      lf1 = sqrt(lf1);
+      lf2 = sqrt(lf2);
+      web = 1.0 - smoothstep(0.03, 0.14, lf2 - lf1 + (nHi - 0.5) * 0.18);
+      web *= 0.55 + 0.45 * smoothstep(0.30, 0.60, nMid);
+    }
 
     // Broken crest/front flecks: crisp white chunks torn off the lip/edge.
     float fleckField = noise2(vec2(wc.x * 2.6 + 6.7, wc.y * 2.1 - 4.2)) * 0.40 +
@@ -412,8 +452,14 @@ void main() {
     vec3 foamToneLit = mix(foamDeep, foamCool, smoothstep(0.16, 0.42, lit));
     foamToneLit = mix(foamToneLit, uFoam, smoothstep(0.42, 0.70, lit));
     foamToneLit = mix(foamToneLit, uFoam, clamp((frothGrain - 0.42) * 1.3, 0.0, 0.6) * lodHi);
+    // Lace web shading: interior between filaments sinks a touch toward the
+    // cool trough tone, filaments lift back to near-white, and the grain
+    // lows gain a faint bubble shadow at close range.
+    foamToneLit = mix(foamToneLit, foamDeep * 0.94, (1.0 - web) * 0.22 * nearLace);
+    foamToneLit = mix(foamToneLit, uFoam, web * 0.55 * nearLace);
+    foamToneLit = mix(foamToneLit, foamCool, clamp((0.38 - frothGrain) * 1.2, 0.0, 0.45) * lodHi * 0.4);
     float foamCap = mix(0.96, 0.87, lowSunAmt);
-    foamAlpha = clamp(max(cover, fleck * 0.9) * surface, 0.0, foamCap);
+    foamAlpha = clamp(max(cover, fleck * 0.9) * surface * mix(1.0, 0.84 + 0.16 * web, nearLace), 0.0, foamCap);
     foamTone = mix(foamToneLit, uFoam * mix(0.92, 1.0, lit), clamp(fleck - cover * 0.5, 0.0, 1.0));
     foamTone = mix(foamTone, foamToneLit, step(0.5, cover));
   }

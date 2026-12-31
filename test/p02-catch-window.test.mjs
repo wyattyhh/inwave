@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS, cloneParams } from "../src/params.ts";
-import { createWave } from "../src/wave.ts";
+import { createWave, sampleWave } from "../src/wave.ts";
 import {
   CATCH,
   createCatchState,
@@ -199,4 +199,35 @@ test("leaving the window mid-approach closes it and restarts cleanly", () => {
   });
   assert.equal(resBack.takeoff, false);
   assert.equal(resBack.state.phase, "approach");
+});
+
+test("catch propulsion reads wave steepness: flat faces take longer to establish", () => {
+  // Identical face/foam/broken gates and player, differing only in wave
+  // steepness from the same analytic wave equation. A flat, weak face must not
+  // establish propulsion as quickly as a steep face (spec plan: catch reads
+  // face steepness at the surfer's x).
+  const takeoffMs = (wave) => {
+    let state = createCatchState();
+    for (let i = 0; i < 300; i++) {
+      const res = stepCatchWindow(state, {
+        dt: DT, t: i * DT, player: PLAYER, wave, sample: SAMPLE, params: DEFAULT_PARAMS,
+      });
+      state = res.state;
+      if (res.takeoff) return (i + 1) * DT * 1000;
+    }
+    return Infinity;
+  };
+  const flat = makeWave({ id: "flat-face", steepness: 0.2, peelSpeed: 0.5, shoulderLength: 50 });
+  const steep = makeWave({ id: "steep-face", steepness: 0.9, peelSpeed: 0.5, shoulderLength: 50 });
+  const flatMs = takeoffMs(flat);
+  const steepMs = takeoffMs(steep);
+  assert.ok(Number.isFinite(flatMs) && Number.isFinite(steepMs), "both faces catch at full coverage");
+  assert.ok(
+    flatMs >= steepMs + 150,
+    `flat face ${flatMs.toFixed(0)}ms should take >= 150ms longer than steep ${steepMs.toFixed(0)}ms`,
+  );
+  const flatSample = sampleWave(flat, 0, 2, 99.8);
+  const steepSample = sampleWave(steep, 0, 2, 99.8);
+  assert.ok(Math.abs(flatSample.face - steepSample.face) < 0.01, "matched face band");
+  assert.ok(steepSample.steepness > flatSample.steepness + 0.25, "distinct face steepness");
 });

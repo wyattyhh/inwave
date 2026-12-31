@@ -40,6 +40,14 @@ export const CATCH = {
   linePeakFacePenalty: 0.5,
   lineTauEase: 0.35,
   lineSustainEase: 0.5,
+  // Wave steepness from the same analytic wave equation: a flat, weak face
+  // takes longer to establish wave propulsion than a steep face. Constant
+  // over the window, so it never flickers the gates mid-catch.
+  steepRef: 0.8,
+  steepFloor: 0.6,
+  steepCeil: 1.1,
+  steepTauGain: 0.5,
+  steepSustainGain: 0.5,
 } as const;
 
 export interface CatchGates {
@@ -123,6 +131,11 @@ function clamp(x: number, lo: number, hi: number): number {
 
 export function catchGenerosity(params: Params): number {
   return clamp(params.catchGenerosity, 0.5, 2);
+}
+
+/** Flat faces build propulsion slower; steep faces build it faster. */
+export function waveSteepFactor(wave: Wave): number {
+  return clamp(wave.steepness / CATCH.steepRef, CATCH.steepFloor, CATCH.steepCeil);
 }
 
 export function requiredCatchSpeed(wave: Wave, params: Params): number {
@@ -246,7 +259,10 @@ export function stepCatchWindow(prev: CatchState, input: CatchStepInput): CatchS
     sustainTime = 0;
     propulsion = prev.propulsion * Math.exp(-dt / (CATCH.propulsionTau * 1.4));
   } else {
-    const tau = (CATCH.propulsionTau / Math.sqrt(g)) * (1 - CATCH.lineTauEase * shoulder);
+    const steepFactor = waveSteepFactor(wave);
+    const tau = (CATCH.propulsionTau / Math.sqrt(g)) *
+      (1 - CATCH.lineTauEase * shoulder) *
+      (1 + CATCH.steepTauGain * (1 - steepFactor));
     propulsion = prev.propulsion + (1 - prev.propulsion) * (1 - Math.exp(-dt / tau));
     if (prev.phase === "none") {
       phase = "approach";
@@ -271,7 +287,10 @@ export function stepCatchWindow(prev: CatchState, input: CatchStepInput): CatchS
     if (phase === "propulsion") {
       if (prev.phase !== "propulsion") sustainTime = 0;
       sustainTime += dt;
-      if (sustainTime >= (CATCH.sustainTime / g) * (1 - CATCH.lineSustainEase * shoulder)) {
+      const sustainTarget = (CATCH.sustainTime / g) *
+        (1 - CATCH.lineSustainEase * shoulder) *
+        (1 + CATCH.steepSustainGain * (1 - steepFactor));
+      if (sustainTime >= sustainTarget) {
         phase = "takeoff";
         takeoff = true;
       }

@@ -5,6 +5,8 @@ import { buildDragFrame, idleFrame } from "../src/input.ts";
 import { createSurfer, stepSurfer } from "../src/surfer.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 import { createWave, waveCrestZ, waveStartTime } from "../src/wave.ts";
+import { createIntent } from "../src/intent.ts";
+import { createLocomotion, stepLocomotion } from "../src/movement.ts";
 
 // Numeric smoothness regression for the board heading: a full turn + look-back
 // + angled takeoff must never twitch, snap or oscillate. The board yaw comes
@@ -212,4 +214,77 @@ test("board yaw is fully decoupled from gaze yaw (glance bias and glance cap nev
     );
   }
   assert.ok(maxDiff < 1e-12, `board yaw independent of glance (max diff ${maxDiff.toExponential(2)})`);
+});
+
+
+test("assist steering stays critically damped and dt-correct under variable frame times", () => {
+  // The chase / ride / paddle-back drives steer with an assist target heading
+  // (PI + chase angle here). The arrival must be damped: no overshoot around
+  // the target line and no left-right wobble, at any frame cadence.
+  const dts = [1 / 144, 1 / 60, 1 / 30, 1 / 75, 1 / 50, 1 / 120];
+  const desired = Math.PI + 0.35;
+  const turnDir = Math.sign(wrapAngle(desired));
+  const maxYawRate = DEFAULT_PARAMS.turnRate * 0.85;
+  let s = createLocomotion();
+  let t = 0;
+  let prevYaw = s.yaw;
+  let prevRate = s.yawRate;
+  let prevAcc = 0;
+  let maxDYaw = 0;
+  let maxRate = 0;
+  let maxAcc = 0;
+  let maxJerk = 0;
+  let flips = 0;
+  let lastSign = 0;
+  let overshoot = 0;
+  let settle = null;
+  for (let i = 0; i < 3600; i++) {
+    const dt = dts[i % dts.length];
+    s = stepLocomotion(s, {
+      intent: createIntent(),
+      mode: "CHASE",
+      dt,
+      params: DEFAULT_PARAMS,
+      waveDrive: null,
+      assist: {
+        targetSpeed: 0.8,
+        desiredYaw: desired,
+        maxYawRate,
+        effort: 1.15,
+        speedTauUp: 0.42,
+        speedTauDown: 0.6,
+        yawTau: 0.5,
+      },
+    });
+    const yaw = s.yaw;
+    const rate = s.yawRate;
+    const dYaw = Math.abs(wrapAngle(yaw - prevYaw));
+    const acc = (rate - prevRate) / dt;
+    const jerk = (acc - prevAcc) / dt;
+    maxDYaw = Math.max(maxDYaw, dYaw);
+    maxRate = Math.max(maxRate, Math.abs(rate));
+    maxAcc = Math.max(maxAcc, Math.abs(acc));
+    if (i > 2 && dt > 1e-4) maxJerk = Math.max(maxJerk, Math.abs(jerk));
+    overshoot = Math.max(overshoot, turnDir * wrapAngle(yaw - desired));
+    if (Math.abs(rate) > 0.02) {
+      const sign = Math.sign(rate);
+      if (lastSign !== 0 && sign !== lastSign) flips++;
+      lastSign = sign;
+    }
+    const err = wrapAngle(desired - yaw);
+    if (settle === null && Math.abs(err) < 0.03 && Math.abs(rate) < 0.05) settle = t;
+    prevYaw = yaw;
+    prevRate = rate;
+    prevAcc = acc;
+    t += dt;
+    if (t > 14) break;
+  }
+  assert.ok(settle !== null && settle < 5.6, `assist heading settles (${settle}s)`);
+  assert.ok(overshoot < 0.005, `no overshoot around the target line (${overshoot.toFixed(4)} rad)`);
+  assert.equal(flips, 0, `no yaw-rate wobble (${flips} sign flips)`);
+  assert.ok(maxDYaw < 0.06, `max per-frame yaw step ${maxDYaw.toFixed(4)} rad`);
+  assert.ok(maxRate <= maxYawRate * 1.01, `rate within cap ${maxRate.toFixed(3)} rad/s`);
+  assert.ok(maxAcc < 3.2, `bounded angular acceleration ${maxAcc.toFixed(2)} rad/s^2`);
+  assert.ok(maxJerk < 300, `bounded angular jerk ${maxJerk.toFixed(1)} rad/s^3`);
+  assert.ok(Math.abs(wrapAngle(desired - s.yaw)) < 0.01, "heading arrives on the line");
 });

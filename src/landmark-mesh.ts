@@ -37,18 +37,18 @@ class Builder {
   }
 
   /** Axis-aligned box with its base at y = cy. */
-  box(cx: number, cy: number, cz: number, w: number, h: number, d: number): void {
+  box(cx: number, cy: number, cz: number, w: number, h: number, d: number, color?: Rgb): void {
     const x0 = cx - w / 2;
     const x1 = cx + w / 2;
     const y0 = cy;
     const y1 = cy + h;
     const z0 = cz - d / 2;
     const z1 = cz + d / 2;
-    this.quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]); // front (-z)
-    this.quad([x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1]); // back
-    this.quad([x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1]); // left
-    this.quad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]); // right
-    this.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]); // top
+    this.quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], color); // front (-z)
+    this.quad([x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1], color); // back
+    this.quad([x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1], color); // left
+    this.quad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], color); // right
+    this.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], color); // top
   }
 
   build(): THREE.BufferGeometry {
@@ -121,6 +121,16 @@ interface Built {
   dispose(): void;
 }
 
+/** Per-building tint for the shared flat hotel material (multiplies the palette colour). */
+function buildingTint(tone: number, warm: number): Rgb {
+  return [tone * (1 + 0.05 * warm), tone * (1 + 0.012 * warm), tone * (1 - 0.06 * warm)];
+}
+
+/** Gentle wobble of the waterline so the beach edge never reads as a ruled line. */
+function shoreEdgeWobble(x: number, sz: number): number {
+  return (0.55 * Math.sin(x * 0.021 + 0.7) + 0.35 * Math.sin(x * 0.052 + 2.1)) * 1.4 * sz;
+}
+
 function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder): THREE.Group {
   const sz = Math.max(0.2, shoreSize);
   const z0 = shoreDistance;
@@ -128,14 +138,27 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
   const xMax = 340;
   const segs = 34;
 
-  // Pale sand strip: gentle slope from the waterline up to the back of the beach.
-  const sand = new Builder();
+  // Pale sand strip: gentle slope from the waterline up to the back of the
+  // beach. Two bands give it depth: a darker damp strip at the waterline that
+  // ties the beach into the sea, and dry sand above with a soft tone drift.
   const sandBackZ = z0 + 9 * sz;
   const sandBackY = 1.35 * sz;
+  const sandY = (frontZ: number, z: number): number =>
+    -1 + ((z - frontZ) / (sandBackZ - frontZ)) * (sandBackY + 1);
+  const wetTone: Rgb = [0.66, 0.69, 0.75];
+  const sand = new Builder();
   for (let i = 0; i < segs; i++) {
     const xa = xMin + ((xMax - xMin) * i) / segs;
     const xb = xMin + ((xMax - xMin) * (i + 1)) / segs;
-    sand.quad([xa, -1.0, z0], [xb, -1.0, z0], [xb, sandBackY, sandBackZ], [xa, sandBackY, sandBackZ]);
+    const za = z0 + shoreEdgeWobble(xa, sz);
+    const zb = z0 + shoreEdgeWobble(xb, sz);
+    const wetZa = za + 2.4 * sz;
+    const wetZb = zb + 2.4 * sz;
+    sand.quad([xa, -1, za], [xb, -1, zb], [xb, sandY(zb, wetZb), wetZb], [xa, sandY(za, wetZa), wetZa], wetTone);
+    const m = 0.97 + 0.05 * Math.sin(xa * 0.013 + 1.3) + 0.03 * Math.sin(xa * 0.041);
+    const w = Math.sin(xa * 0.007 + 0.5);
+    const dry: Rgb = [m * (1 + 0.025 * w), m, m * (1 - 0.025 * w)];
+    sand.quad([xa, sandY(za, wetZa), wetZa], [xb, sandY(zb, wetZb), wetZb], [xb, sandBackY, sandBackZ], [xa, sandBackY, sandBackZ], dry);
   }
 
   // Low coastal land band behind the sand, with a soft deterministic skyline.
@@ -155,11 +178,25 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
   }
 
   // Small indistinct hotel / resort blocks in two side clusters; the middle
-  // of the shoreline stays open so the centre horizon is clean.
+  // of the shoreline stays open so the centre horizon is clean. Each block
+  // carries its own subtle tone, and taller blocks read as hotels through a
+  // stepped setback storey, rooftop deck or antenna mast instead of a box.
   const buildings = new Builder();
-  const palms = new Builder();
   for (const b of shoreBuildingLayout(shoreDistance, shoreSize)) {
-    buildings.box(b.x, b.baseY, b.z, b.w, b.h, b.d);
+    const tint = buildingTint(b.tone, b.warm);
+    if (b.tier) {
+      const mainH = b.h * 0.72;
+      buildings.box(b.x, b.baseY, b.z, b.w, mainH, b.d, tint);
+      buildings.box(b.x, b.baseY + mainH, b.z, b.w * 0.62, b.h * 0.36, b.d * 0.62, tint);
+    } else {
+      buildings.box(b.x, b.baseY, b.z, b.w, b.h, b.d, tint);
+    }
+    if (!b.tier && b.deck) {
+      buildings.box(b.x, b.baseY + b.h, b.z, b.w * 0.4, 0.6 * sz, b.d * 0.45, tint);
+    }
+    if (b.mast) {
+      buildings.box(b.x, b.baseY + b.h, b.z, 0.12 * sz, 1.5 * sz, 0.12 * sz, tint);
+    }
   }
   // Sparse, varied warm windows on the viewer-facing side, only lit at night.
   for (const light of shoreNightLights(shoreDistance, shoreSize)) {
@@ -172,34 +209,82 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
     );
   }
 
-  // Palm silhouettes near the side clusters: slim leaning trunks with a drooping star crown.
-  const palmX = [-166, -149, -135, -118, -102, -84, 82, 100, 116, 133, 150, 166];
-  const rng = rngFromSeed("inwave-shore-v2");
-  for (const pxBase of palmX) {
-    const px = pxBase + range(rng, -3.5, 3.5) * sz;
-    const pz = z0 + range(rng, 9.5, 14.5) * sz;
-    const baseY = 1.1 * sz;
-    const h = range(rng, 4.2, 5.8) * sz;
-    const lean = range(rng, -0.5, 0.5) * sz;
-    const topX = px + lean;
-    const topY = baseY + h;
-    const tw = 0.24 * sz;
-    // Two crossed trunk quads.
-    palms.quad([px - tw, baseY, pz], [px + tw, baseY, pz], [topX + tw * 0.7, topY, pz], [topX - tw * 0.7, topY, pz]);
-    palms.quad([px, baseY, pz - tw], [px, baseY, pz + tw], [topX, topY, pz + tw * 0.7], [topX, topY, pz - tw * 0.7]);
-    // Crown fronds.
-    const fronds = 6;
-    for (let f = 0; f < fronds; f++) {
-      const ang = (f / fronds) * Math.PI * 2 + 0.35 + rng() * 0.25;
-      const len = range(rng, 1.3, 1.9) * sz;
-      const dx = Math.cos(ang) * len;
-      const dz = Math.sin(ang) * len * 0.45;
-      const droop = (0.2 + 0.55 * Math.abs(Math.cos(ang))) * len;
-      const tip: Vec3 = [topX + dx, topY + 0.18 * len - droop, pz + dz];
-      const perpX = -Math.sin(ang) * 0.20 * sz;
-      const perpZ = Math.cos(ang) * 0.1 * sz;
-      palms.tri([topX - perpX, topY, pz - perpZ], [topX + perpX, topY, pz + perpZ], tip);
+  // Palm silhouettes along the beach: slim curved trunks with arced fronds.
+  const palms = new Builder();
+  const addPalm = (px: number, pz: number, baseY: number, h: number, prng: () => number): void => {
+    const lean = (prng() * 2 - 1) * 0.9 * sz;
+    const leanZ = (prng() * 2 - 1) * 0.5 * sz;
+    const sway = (prng() * 2 - 1) * 0.3 * sz;
+    const tw0 = 0.26 * sz;
+    // Three chained trunk segments with an accelerating lean.
+    let cx = px;
+    let cz = pz;
+    let cy = baseY;
+    let half = tw0;
+    const N = 3;
+    for (let i = 1; i <= N; i++) {
+      const t = i / N;
+      const nx = px + lean * t * t + sway * t;
+      const nz = pz + leanZ * t * t;
+      const ny = baseY + h * t;
+      const nh = tw0 * (1 - 0.55 * t);
+      palms.quad([cx - half, cy, cz], [cx + half, cy, cz], [nx + nh, ny, nz], [nx - nh, ny, nz]);
+      palms.quad([cx, cy, cz - half], [cx, cy, cz + half], [nx, ny, nz + nh], [nx, ny, nz - nh]);
+      cx = nx;
+      cz = nz;
+      cy = ny;
+      half = nh;
     }
+    const topX = cx;
+    const topY = cy;
+    const topZ = cz;
+    // Coconut cluster under the crown.
+    const cr = 0.17 * sz;
+    palms.quad([topX - cr, topY - cr, topZ], [topX + cr, topY - cr, topZ], [topX + cr, topY + cr, topZ], [topX - cr, topY + cr, topZ]);
+    palms.quad([topX, topY - cr, topZ - cr], [topX, topY - cr, topZ + cr], [topX, topY + cr, topZ + cr], [topX, topY + cr, topZ - cr]);
+    // Crown fronds: inner half rises, outer half droops into an arc.
+    const fronds = 7;
+    for (let f = 0; f < fronds; f++) {
+      const ang = (f / fronds) * Math.PI * 2 + 0.35 + prng() * 0.3;
+      const len = (1.7 + prng() * 0.7) * sz;
+      const dx = Math.cos(ang);
+      const dz = Math.sin(ang);
+      const rise = (0.3 + 0.25 * Math.abs(dx)) * len;
+      const droop = (0.55 + 0.35 * Math.abs(dx)) * len;
+      const midX = topX + dx * len * 0.55;
+      const midZ = topZ + dz * len * 0.55;
+      const midY = topY + rise * 0.55;
+      const tipX = topX + dx * len;
+      const tipZ = topZ + dz * len * 0.55;
+      const tipY = topY + rise - droop;
+      const px = -dz * 0.22 * sz;
+      const pz = dx * 0.14 * sz;
+      palms.tri([topX - px, topY, topZ - pz], [topX + px, topY, topZ + pz], [midX, midY, midZ]);
+      palms.tri([midX - px, midY, midZ - pz], [midX + px, midY, midZ + pz], [tipX, tipY, tipZ]);
+    }
+  };
+  const prng = rngFromSeed("inwave-shore-palms-v1");
+  // Main line beside the two clusters.
+  const palmX = [-166, -149, -135, -118, -102, -84, 82, 100, 116, 133, 150, 166];
+  for (const pxBase of palmX) {
+    const px = pxBase + (prng() * 2 - 1) * 3.5 * sz;
+    const pz = z0 + (9.5 + prng() * 5) * sz;
+    addPalm(px, pz, 1.1 * sz, (4.4 + prng() * 1.6) * sz, prng);
+    if (prng() < 0.6) {
+      addPalm(px + (1.4 + prng() * 1.4) * sz * (prng() < 0.5 ? -1 : 1), pz + (1 + prng()) * sz, 1.05 * sz, (3.6 + prng() * 1.2) * sz, prng);
+    }
+  }
+  // A few singles down on the open sand near the water's edge.
+  for (const bx of [-150, -96, 88, 148]) {
+    const px = bx + (prng() * 2 - 1) * 4 * sz;
+    const pz = z0 + (4.5 + prng() * 3.5) * sz;
+    addPalm(px, pz, 0.85 * sz, (3.6 + prng() * 1.0) * sz, prng);
+  }
+  // Sparse smaller row behind the buildings (reads as further inland).
+  for (const bx of [-160, -118, 106, 158]) {
+    const px = bx + (prng() * 2 - 1) * 4 * sz;
+    const pz = z0 + (24 + prng() * 6) * sz;
+    addPalm(px, pz, 1.2 * sz, (3.2 + prng() * 1.0) * sz, prng);
   }
 
   const group = new THREE.Group();
@@ -220,13 +305,18 @@ function buildHeadland(size: number): THREE.Group {
   const b = new Builder();
   const W = 150 * sz;
   const H = 26 * sz;
+  // Hazier back ridge behind the main crest gives the mass a sense of depth.
+  const back = new Builder();
+  addRidgeProfile(back, W * 0.92, HEADLAND_PROFILE, H * 0.55, 55 * sz, -60 * sz, -4, -W * 0.1);
+  const backMesh = new THREE.Mesh(back.build(), materials.headlandBack);
+  backMesh.frustumCulled = false;
   addRidgeProfile(b, W, HEADLAND_PROFILE, H, 20 * sz, -24 * sz, -4);
   // Small sea stack off the tip for a readable cliff silhouette.
   addRidgeProfile(b, 22 * sz, [0.1, 0.5, 0.85, 1.0, 0.7, 0.25, 0.05], 5.2 * sz, 8 * sz, -8 * sz, -4, W * 0.56);
   const mesh = new THREE.Mesh(b.build(), materials.headland);
   mesh.frustumCulled = false;
   const group = new THREE.Group();
-  group.add(mesh);
+  group.add(backMesh, mesh);
   return group;
 }
 
@@ -235,6 +325,11 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   const b = new Builder();
   const W = 86 * sz;
   const H = 11 * sz;
+  // Low hazier hill behind the main ridge, offset to one side.
+  const back = new Builder();
+  addRidgeProfile(back, W * 0.72, ISLAND_PROFILE, H * 0.5, 45 * sz, -50 * sz, -4, W * 0.18);
+  const backMesh = new THREE.Mesh(back.build(), materials.islandBack);
+  backMesh.frustumCulled = false;
   addRidgeProfile(b, W, ISLAND_PROFILE, H, 15 * sz, -18 * sz, -4);
   // Low shoulder on the right of the island.
   addRidgeProfile(b, 30 * sz, [0.1, 0.45, 0.8, 1.0, 0.75, 0.4, 0.1], 5 * sz, 7 * sz, -8 * sz, -4, W * 0.34);
@@ -266,17 +361,19 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   island.frustumCulled = false;
   const lighthouse = new THREE.Mesh(light.build(), materials.lighthouse);
   lighthouse.frustumCulled = false;
-  group.add(island, lighthouse);
+  group.add(backMesh, island, lighthouse);
   return group;
 }
 
 const materials = {
-  sand: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  sand: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
   land: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
-  building: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  building: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
   palm: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   headland: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  headlandBack: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   island: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  islandBack: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lighthouse: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lights: new THREE.MeshBasicMaterial({
     color: 0xffffff,
@@ -374,14 +471,19 @@ export function createLandmarkField(): LandmarkField {
       }
       const p = landmarkPlacements(params);
       const haze = params.landmarkHaze;
-      setColor(materials.sand, LANDMARK_BASE.sand, p.shore.distance + 5, palette, haze);
+      // Layered aerial perspective: each shore layer sits at a slightly
+      // different haze depth (sand nearest, land band farthest) so the strip
+      // separates into beach / hotels / back land instead of one flat band.
+      setColor(materials.sand, LANDMARK_BASE.sand, p.shore.distance + 2, palette, haze);
+      setColor(materials.palm, LANDMARK_BASE.palm, p.shore.distance + 10, palette, haze, LANDMARK_BASE.nightPalm);
+      setColor(materials.building, LANDMARK_BASE.building, p.shore.distance + 24, palette, haze, LANDMARK_BASE.nightBuilding);
       // The land band sits behind the coast so it stays hazier/lighter at night,
       // giving buildings and palms a readable dark silhouette against it.
-      setColor(materials.land, LANDMARK_BASE.land, p.shore.distance + 38, palette, haze, LANDMARK_BASE.nightLand);
-      setColor(materials.building, LANDMARK_BASE.building, p.shore.distance + 20, palette, haze, LANDMARK_BASE.nightBuilding);
-      setColor(materials.palm, LANDMARK_BASE.palm, p.shore.distance + 12, palette, haze, LANDMARK_BASE.nightPalm);
+      setColor(materials.land, LANDMARK_BASE.land, p.shore.distance + 42, palette, haze, LANDMARK_BASE.nightLand);
       setColor(materials.headland, LANDMARK_BASE.headland, p.headland.distance, palette, haze);
+      setColor(materials.headlandBack, LANDMARK_BASE.headland, p.headland.distance + 80, palette, haze);
       setColor(materials.island, LANDMARK_BASE.island, p.island.distance, palette, haze);
+      setColor(materials.islandBack, LANDMARK_BASE.island, p.island.distance + 70, palette, haze);
       setColor(materials.lighthouse, LANDMARK_BASE.lighthouse, p.island.distance, palette, haze);
 
       const night = landmarkNight(palette);

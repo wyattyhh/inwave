@@ -212,3 +212,105 @@ test("catch gates carry the takeoff line in hidden margins, not a meter", () => 
     `shoulder face margin ${right.faceMargin.toFixed(3)} > peak ${left.faceMargin.toFixed(3)}`,
   );
 });
+
+// ---------------------------------------------------------------------------
+// Timing-window audit: quality class x takeoff angle, in milliseconds.
+// Quality shapes are the midpoints of QUALITY_BANDS in src/wave.ts mapped onto
+// DEFAULT_PARAMS, on the same physically catchable peel geometry as makeWave()
+// so the audit isolates the catch gates (not peak placement or peel speed).
+// ---------------------------------------------------------------------------
+const QUALITY_SHAPE = {
+  closeout: { peelAngle: 8.1, steepness: 0.86, consistency: 0.625 },
+  weak: { peelAngle: 24.5, steepness: 0.44, consistency: 0.53 },
+  average: { peelAngle: 35.0, steepness: 0.60, consistency: 0.65 },
+  good: { peelAngle: 49.9, steepness: 0.68, consistency: 0.775 },
+  exceptional: { peelAngle: 58.5, steepness: 0.72, consistency: 0.90 },
+};
+
+function qualityShapeWave(quality) {
+  return makeWave({ id: `quality-${quality}`, quality, ...QUALITY_SHAPE[quality] });
+}
+
+const AUDIT_OFFSETS = [];
+for (let o = -6; o <= 2.0001; o += 1 / 60) AUDIT_OFFSETS.push(Number(o.toFixed(4)));
+const AUDIT_ANGLES = [-0.7, 0, 0.7];
+
+/** Catchable trigger window in ms, plus its too-early / too-late boundaries. */
+function measureWindow(wave, angle) {
+  let lo = null;
+  let hi = null;
+  let count = 0;
+  for (const offset of AUDIT_OFFSETS) {
+    if (runCatch({ angle, offset, wave }).caught) {
+      if (lo === null) lo = offset;
+      hi = offset;
+      count++;
+    }
+  }
+  return {
+    lo,
+    hi,
+    contiguous: count === 0 || count === Math.round((hi - lo) * 60) + 1,
+    ms: count === 0 ? 0 : Math.round((hi - lo) * 1000 + 1000 / 60),
+  };
+}
+
+test("catch angle balance: contiguous timing windows and too-early/too-late boundaries (ms)", () => {
+  const w = makeWave();
+  const windows = AUDIT_ANGLES.map((angle) => ({ angle, ...measureWindow(w, angle) }));
+  for (const win of windows) {
+    assert.ok(win.contiguous, `angle ${win.angle}: catch window must be a single contiguous interval`);
+    assert.ok(win.lo > AUDIT_OFFSETS[0], `angle ${win.angle}: too-early triggers must not catch`);
+    assert.ok(win.hi < AUDIT_OFFSETS[AUDIT_OFFSETS.length - 1], `angle ${win.angle}: too-late triggers must not catch`);
+  }
+  const peak = windows[0];
+  const straight = windows[1];
+  const shoulder = windows[2];
+  assert.ok(
+    shoulder.ms >= peak.ms + 1500,
+    `shoulder window ${shoulder.ms}ms vs peak ${peak.ms}ms (want >= +1500ms)`,
+  );
+  assert.ok(
+    shoulder.lo <= peak.lo - 1.5,
+    `shoulder too-early boundary ${shoulder.lo.toFixed(2)}s vs peak ${peak.lo.toFixed(2)}s`,
+  );
+  assert.ok(
+    shoulder.hi >= peak.hi,
+    `shoulder too-late boundary ${shoulder.hi.toFixed(2)}s vs peak ${peak.hi.toFixed(2)}s`,
+  );
+  assert.ok(shoulder.lo <= 0 && shoulder.hi >= 0, "default timing sits inside the shoulder window");
+  assert.ok(straight.lo <= 0 && straight.hi >= 0, "default timing sits inside the straight window");
+});
+
+/** Quantified catchable window (ms) at [-0.7, 0, +0.7] per quality class. */
+const QUALITY_WINDOWS_MS = {
+  closeout: { "-0.7": 950, 0: 4050, "0.7": 5000 },
+  weak: { "-0.7": 2150, 0: 5000, "0.7": 6000 },
+  average: { "-0.7": 2450, 0: 4700, "0.7": 5567 },
+  good: { "-0.7": 2550, 0: 4550, "0.7": 5400 },
+  exceptional: { "-0.7": 2450, 0: 4483, "0.7": 5333 },
+};
+
+test("catch timing windows per quality class and angle (ms)", () => {
+  for (const [quality, expected] of Object.entries(QUALITY_WINDOWS_MS)) {
+    const wave = qualityShapeWave(quality);
+    const wins = {};
+    for (const angle of AUDIT_ANGLES) {
+      const win = measureWindow(wave, angle);
+      wins[angle] = win;
+      assert.ok(win.contiguous, `${quality} angle ${angle}: catch window must be contiguous`);
+      assert.ok(
+        Math.abs(win.ms - expected[angle]) <= 200,
+        `${quality} angle ${angle}: ${win.ms}ms vs pinned ${expected[angle]}ms (+/-200ms)`,
+      );
+    }
+    const peak = wins[-0.7];
+    const shoulder = wins[0.7];
+    assert.ok(
+      shoulder.ms >= peak.ms + 1500,
+      `${quality}: shoulder ${shoulder.ms}ms vs peak ${peak.ms}ms (want >= +1500ms)`,
+    );
+    assert.ok(peak.ms > 0, `${quality}: peak side must stay possible`);
+    assert.ok(shoulder.lo <= 0 && shoulder.hi >= 0, `${quality}: default timing catches on the shoulder`);
+  }
+});

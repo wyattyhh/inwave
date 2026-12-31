@@ -58,8 +58,14 @@ const DAWN: Palette = {
 };
 
 const MORNING: Palette = {
-  skyTop: [0.11, 0.40, 0.60],
-  skyHorizon: [0.58, 0.79, 0.83],
+  // Visual audit 2026-12-31 (review strip h=09): the old skyTop [0.11,0.40,0.60]
+  // sat so close to skyHorizon that the in-frame sky rendered as one flat pale
+  // wash (screen sRGB top ~ (170,210,224) vs horizon ~ (176,214,227)). The sky
+  // dome samples skyTop with only ~50% weight at the top of the camera frame,
+  // so the anchor gap must be large to read as a gradient. Deepened top toward
+  // azure, horizon trimmed so the horizon is light but not a white sheet.
+  skyTop: [0.03, 0.17, 0.46],
+  skyHorizon: [0.48, 0.73, 0.80],
   seaDeep: [0.012, 0.125, 0.22],
   seaShallow: [0.028, 0.275, 0.385],
   faceDark: [0.01, 0.09, 0.16],
@@ -70,8 +76,14 @@ const MORNING: Palette = {
 };
 
 const NOON: Palette = {
-  skyTop: [0.10, 0.43, 0.67],
-  skyHorizon: [0.62, 0.83, 0.87],
+  // Visual audit 2026-12-31 (review strip h=12/15): "bright teal noon" was
+  // rendering as a near-uniform pale sheet (screen sRGB ~ (173,214,230) top,
+  // (178,216,230) horizon — almost no gradient). Same cause as MORNING: the
+  // dome profile samples skyTop weakly in-frame, so the top anchor needs a
+  // deep saturated teal-blue and a slightly dimmer horizon to keep the noon
+  // identity and vertical depth. Sea/foam/glitter anchors unchanged (passed).
+  skyTop: [0.022, 0.18, 0.51],
+  skyHorizon: [0.50, 0.76, 0.83],
   seaDeep: [0.01, 0.135, 0.255],
   seaShallow: [0.024, 0.32, 0.45],
   faceDark: [0.008, 0.095, 0.18],

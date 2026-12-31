@@ -106,14 +106,14 @@ export const DEFAULT_PARAMS: Params = {
   chaseAngleMax: 0.7,
   chaseEffort: 1.05,
   chaseMaxTime: 6,
-  shoreDistance: 200,
-  shoreSize: 1,
-  headlandDistance: 480,
-  headlandSize: 1,
-  islandDistance: 420,
-  islandSize: 1,
-  landmarkHaze: 0.62,
-  landmarkLights: 1,
+  shoreDistance: 225,
+  shoreSize: 0.9,
+  headlandDistance: 540,
+  headlandSize: 0.9,
+  islandDistance: 470,
+  islandSize: 0.9,
+  landmarkHaze: 0.72,
+  landmarkLights: 0.85,
 };
 
 export function cloneParams(p: Params = DEFAULT_PARAMS): Params {

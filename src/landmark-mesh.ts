@@ -9,24 +9,31 @@ import type { Params } from "./params.ts";
 import type { Palette, Rgb } from "./time-color.ts";
 import {
   LANDMARK_BASE,
+  LIGHTHOUSE_BEACON_COLOR,
   landmarkColor,
   landmarkNight,
   landmarkPlacements,
+  shoreBuildingLayout,
+  shoreNightLights,
 } from "./landmarks.ts";
-import { rngFromSeed } from "./rng.ts";
+import { range, rngFromSeed } from "./rng.ts";
 
 type Vec3 = [number, number, number];
 
 class Builder {
   private pos: number[] = [];
+  private col: number[] = [];
 
-  tri(a: Vec3, b: Vec3, c: Vec3): void {
+  tri(a: Vec3, b: Vec3, c: Vec3, color?: Rgb): void {
     this.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    if (color) {
+      for (let i = 0; i < 3; i++) this.col.push(color[0], color[1], color[2]);
+    }
   }
 
-  quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3): void {
-    this.tri(a, b, c);
-    this.tri(a, c, d);
+  quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, color?: Rgb): void {
+    this.tri(a, b, c, color);
+    this.tri(a, c, d, color);
   }
 
   /** Axis-aligned box with its base at y = cy. */
@@ -47,6 +54,9 @@ class Builder {
   build(): THREE.BufferGeometry {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
+    if (this.col.length === this.pos.length) {
+      geometry.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    }
     geometry.computeBoundingSphere();
     return geometry;
   }
@@ -144,58 +154,36 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
     land.quad([xa, ha, landBackZ], [xb, hb, landBackZ], [xb, -2, landBackZ], [xa, -2, landBackZ]);
   }
 
-  // Tiny indistinct hotel / resort blocks and palm silhouettes.
+  // Small indistinct hotel / resort blocks in two side clusters; the middle
+  // of the shoreline stays open so the centre horizon is clean.
   const buildings = new Builder();
   const palms = new Builder();
-  const rng = rngFromSeed("inwave-shore-v1");
-  const hotelX = [-118, -86, -52, -24, 10, 42, 74, 108, 136];
-  for (const baseX of hotelX) {
-    const bx = baseX + (rng() - 0.5) * 8;
-    const w = (5.5 + rng() * 5.0) * sz;
-    const d = (5.0 + rng() * 3.0) * sz;
-    const h = (3.8 + rng() * 2.6) * sz;
-    const bz = z0 + (19 + rng() * 8) * sz;
-    const baseY = 1.55 * sz;
-    buildings.box(bx, baseY, bz, w, h, d);
-    // A few tiny warm windows on the viewer-facing side, only lit at night.
-    const winCount = 2 + Math.floor(rng() * 3);
-    for (let k = 0; k < winCount; k++) {
-      const wx = bx + (rng() - 0.5) * Math.max(0.5, w - 2.2 * sz);
-      const wy = baseY + (1.3 + rng() * Math.max(0.4, h - 2.2)) * sz;
-      const ww = 0.95 * sz;
-      const wh = 0.7 * sz;
-      const wz = bz - d / 2 - 0.05;
-      lightsOut.quad([wx - ww / 2, wy, wz], [wx + ww / 2, wy, wz], [wx + ww / 2, wy + wh, wz], [wx - ww / 2, wy + wh, wz]);
-    }
+  for (const b of shoreBuildingLayout(shoreDistance, shoreSize)) {
+    buildings.box(b.x, b.baseY, b.z, b.w, b.h, b.d);
   }
-  // Two long low resort wings.
-  for (const baseX of [-66, 58]) {
-    const bx = baseX + (rng() - 0.5) * 10;
-    const w = (17 + rng() * 6) * sz;
-    const d = (5.5 + rng() * 2) * sz;
-    const h = (2.3 + rng() * 0.8) * sz;
-    const bz = z0 + (16.5 + rng() * 4) * sz;
-    buildings.box(bx, 1.45 * sz, bz, w, h, d);
-    for (let k = 0; k < 3; k++) {
-      const wx = bx + (k - 1) * w * 0.28 + (rng() - 0.5) * 1.2 * sz;
-      const wy = 1.45 * sz + h * 0.45;
-      const ww = 0.9 * sz;
-      const wh = 0.65 * sz;
-      const wz = bz - d / 2 - 0.05;
-      lightsOut.quad([wx - ww / 2, wy, wz], [wx + ww / 2, wy, wz], [wx + ww / 2, wy + wh, wz], [wx - ww / 2, wy + wh, wz]);
-    }
+  // Sparse, varied warm windows on the viewer-facing side, only lit at night.
+  for (const light of shoreNightLights(shoreDistance, shoreSize)) {
+    lightsOut.quad(
+      [light.x - light.w / 2, light.y, light.z],
+      [light.x + light.w / 2, light.y, light.z],
+      [light.x + light.w / 2, light.y + light.h, light.z],
+      [light.x - light.w / 2, light.y + light.h, light.z],
+      light.color,
+    );
   }
 
-  // Palm silhouettes: slim leaning trunks with a drooping star crown.
-  for (let p = 0; p < 20; p++) {
-    const px = -158 + (p / 19) * 316 + (rng() - 0.5) * 10;
-    const pz = z0 + (11.5 + rng() * 8.5) * sz;
-    const baseY = 1.15 * sz;
-    const h = (4.6 + rng() * 1.9) * sz;
-    const lean = (rng() - 0.5) * 1.1 * sz;
+  // Palm silhouettes near the side clusters: slim leaning trunks with a drooping star crown.
+  const palmX = [-166, -149, -135, -118, -102, -84, 82, 100, 116, 133, 150, 166];
+  const rng = rngFromSeed("inwave-shore-v2");
+  for (const pxBase of palmX) {
+    const px = pxBase + range(rng, -3.5, 3.5) * sz;
+    const pz = z0 + range(rng, 10.5, 17) * sz;
+    const baseY = 1.1 * sz;
+    const h = range(rng, 3.2, 4.6) * sz;
+    const lean = range(rng, -0.5, 0.5) * sz;
     const topX = px + lean;
     const topY = baseY + h;
-    const tw = 0.13 * sz;
+    const tw = 0.11 * sz;
     // Two crossed trunk quads.
     palms.quad([px - tw, baseY, pz], [px + tw, baseY, pz], [topX + tw * 0.7, topY, pz], [topX - tw * 0.7, topY, pz]);
     palms.quad([px, baseY, pz - tw], [px, baseY, pz + tw], [topX, topY, pz + tw * 0.7], [topX, topY, pz - tw * 0.7]);
@@ -203,7 +191,7 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
     const fronds = 6;
     for (let f = 0; f < fronds; f++) {
       const ang = (f / fronds) * Math.PI * 2 + 0.35 + rng() * 0.25;
-      const len = (1.35 + rng() * 0.55) * sz;
+      const len = range(rng, 1.05, 1.55) * sz;
       const dx = Math.cos(ang) * len;
       const dz = Math.sin(ang) * len * 0.45;
       const droop = (0.2 + 0.55 * Math.abs(Math.cos(ang))) * len;
@@ -251,19 +239,27 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   // Low shoulder on the right of the island.
   addRidgeProfile(b, 30 * sz, [0.1, 0.45, 0.8, 1.0, 0.75, 0.4, 0.1], 5 * sz, 7 * sz, -8 * sz, -4, W * 0.34);
 
-  // Tiny lighthouse on the crest.
+  // Tiny lighthouse on the crest: slim tower, dark gallery cap, one warm lantern.
   const lx = -W * 0.06;
   const lz = 0;
   const towerBase = H * 0.86;
-  const towerH = 9 * sz;
-  const towerW = 2.2 * sz;
+  const towerH = 7.5 * sz;
+  const towerW = 1.8 * sz;
   const light = new Builder();
   light.box(lx, towerBase, lz, towerW, towerH, towerW);
-  light.box(lx, towerBase + towerH, lz, towerW * 1.45, 1.5 * sz, towerW * 1.45);
-  const beaconY = towerBase + towerH + 2.4 * sz;
-  const bw = 1.9 * sz;
-  const bz = lz + towerW * 0.5 + 0.1;
-  lightsOut.quad([lx - bw / 2, beaconY - bw / 2, bz], [lx + bw / 2, beaconY - bw / 2, bz], [lx + bw / 2, beaconY + bw / 2, bz], [lx - bw / 2, beaconY + bw / 2, bz]);
+  light.box(lx, towerBase + towerH, lz, towerW * 1.5, 0.55 * sz, towerW * 1.5);
+  light.box(lx, towerBase + towerH + 0.55 * sz, lz, towerW * 1.25, 0.35 * sz, towerW * 1.25);
+  const beaconY = towerBase + towerH + 1.65 * sz;
+  const bw = 1.15 * sz;
+  const bh = 1.05 * sz;
+  const bz = lz + towerW * 0.5 + 0.08 * sz;
+  lightsOut.quad(
+    [lx - bw / 2, beaconY - bh / 2, bz],
+    [lx + bw / 2, beaconY - bh / 2, bz],
+    [lx + bw / 2, beaconY + bh / 2, bz],
+    [lx - bw / 2, beaconY + bh / 2, bz],
+    LIGHTHOUSE_BEACON_COLOR,
+  );
 
   const group = new THREE.Group();
   const island = new THREE.Mesh(b.build(), materials.island);
@@ -284,6 +280,7 @@ const materials = {
   lighthouse: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lights: new THREE.MeshBasicMaterial({
     color: 0xffffff,
+    vertexColors: true,
     transparent: true,
     opacity: 0,
     depthWrite: false,
@@ -380,8 +377,7 @@ export function createLandmarkField(): LandmarkField {
 
       const night = landmarkNight(palette);
       const lights = Math.min(1, Math.max(0, params.landmarkLights));
-      const opacity = night * lights * 0.92;
-      materials.lights.color.setRGB(LANDMARK_BASE.window[0], LANDMARK_BASE.window[1], LANDMARK_BASE.window[2]);
+      const opacity = night * lights * 0.9;
       materials.lights.opacity = opacity;
       materials.lights.visible = opacity > 0.01;
       if (shoreLights) shoreLights.visible = materials.lights.visible;

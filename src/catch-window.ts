@@ -31,6 +31,15 @@ export const CATCH = {
   propulsionEstablish: 0.55,
   sustainTime: 0.7, // s at generosity 1
   reachRatio: 0.94, // required speed never exceeds this share of paddleSpeed
+  // Angled-takeoff line balance, relative to the wave's peel direction: the
+  // open shoulder is the natural line, so a takeoff angled toward it earns
+  // heading/face tolerance and earlier propulsion. The peak/closeout side
+  // keeps the baseline window: harder, but still possible.
+  lineHeadingBonus: 0.25,
+  lineFaceEase: 0.35,
+  linePeakFacePenalty: 0.5,
+  lineTauEase: 0.35,
+  lineSustainEase: 0.5,
 } as const;
 
 export interface CatchGates {
@@ -132,6 +141,16 @@ export function headingAlignment(yaw: number): number {
   return -Math.cos(yaw);
 }
 
+/**
+ * Signed takeoff line relative to the wave's peeling direction: +1 fully
+ * toward the open shoulder (along the peel), 0 straight to shore, -1 fully
+ * toward the peak/closeout. The shoulder lies on the peelDir side of the
+ * lineup, so board forward.x * peelDir is positive toward the shoulder.
+ */
+export function takeoffLine(yaw: number, peelDir: number): number {
+  return clamp(Math.sin(yaw) * (peelDir >= 0 ? 1 : -1), -1, 1);
+}
+
 export function evaluateCatchGates(
   player: CatchPlayer,
   wave: Wave,
@@ -139,13 +158,18 @@ export function evaluateCatchGates(
   params: Params,
 ): CatchGates {
   const g = catchGenerosity(params);
-  const faceMin = CATCH.faceMin / g;
+  const line = takeoffLine(player.yaw, wave.peelDir);
+  const shoulder = Math.max(0, line);
+  const peak = Math.max(0, -line);
+  const faceMin = (CATCH.faceMin / g) *
+    (1 - CATCH.lineFaceEase * shoulder) * (1 + CATCH.linePeakFacePenalty * peak);
   const foamMax = Math.min(0.9, CATCH.foamMax * g);
   const brokenMax = Math.min(0.9, CATCH.brokenMax * g);
   const faceZone = sample.face >= faceMin && sample.foam <= foamMax && sample.broken <= brokenMax;
   const faceMargin = clamp((sample.face - faceMin) / Math.max(1e-6, 1 - faceMin), 0, 1);
 
-  const tol = Math.min(CATCH.maxHeadingAngle, CATCH.headingAngle * g);
+  const tolBase = Math.min(CATCH.maxHeadingAngle, CATCH.headingAngle * g);
+  const tol = Math.min(CATCH.maxHeadingAngle, tolBase * (1 + CATCH.lineHeadingBonus * shoulder));
   const align = headingAlignment(player.yaw);
   const heading = align >= Math.cos(tol);
   const headingMargin = clamp((align - Math.cos(tol)) / Math.max(1e-6, 1 - Math.cos(tol)), 0, 1);
@@ -200,6 +224,7 @@ export function stepCatchWindow(prev: CatchState, input: CatchStepInput): CatchS
 
   const wSpeed = waveSpeed(wave);
   const gates = evaluateCatchGates(input.player, wave, input.sample, input.params);
+  const shoulder = Math.max(0, takeoffLine(input.player.yaw, wave.peelDir));
   const allGates = gates.faceZone && gates.heading && gates.speed;
   let phase: CatchPhase = prev.phase;
   let approachTime = prev.approachTime;
@@ -221,7 +246,7 @@ export function stepCatchWindow(prev: CatchState, input: CatchStepInput): CatchS
     sustainTime = 0;
     propulsion = prev.propulsion * Math.exp(-dt / (CATCH.propulsionTau * 1.4));
   } else {
-    const tau = CATCH.propulsionTau / Math.sqrt(g);
+    const tau = (CATCH.propulsionTau / Math.sqrt(g)) * (1 - CATCH.lineTauEase * shoulder);
     propulsion = prev.propulsion + (1 - prev.propulsion) * (1 - Math.exp(-dt / tau));
     if (prev.phase === "none") {
       phase = "approach";
@@ -246,7 +271,7 @@ export function stepCatchWindow(prev: CatchState, input: CatchStepInput): CatchS
     if (phase === "propulsion") {
       if (prev.phase !== "propulsion") sustainTime = 0;
       sustainTime += dt;
-      if (sustainTime >= CATCH.sustainTime / g) {
+      if (sustainTime >= (CATCH.sustainTime / g) * (1 - CATCH.lineSustainEase * shoulder)) {
         phase = "takeoff";
         takeoff = true;
       }

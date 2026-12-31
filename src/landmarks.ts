@@ -6,6 +6,7 @@
 import type { Params } from "./params.ts";
 import type { Palette, Rgb } from "./time-color.ts";
 import { wrapAngle } from "./state-machine.ts";
+import { range, rngFromSeed } from "./rng.ts";
 
 export type LandmarkId = "shore" | "headland" | "island";
 
@@ -66,14 +67,109 @@ export function landmarkRelativeBearing(bearing: number, playerYaw: number): num
 export const LANDMARK_BASE = {
   sand: [0.78, 0.70, 0.54] as Rgb,
   land: [0.17, 0.26, 0.21] as Rgb,
-  building: [0.74, 0.70, 0.62] as Rgb,
+  building: [0.70, 0.67, 0.60] as Rgb,
   palm: [0.10, 0.18, 0.14] as Rgb,
   headland: [0.12, 0.16, 0.17] as Rgb,
   island: [0.11, 0.17, 0.16] as Rgb,
   lighthouse: [0.80, 0.78, 0.72] as Rgb,
   night: [0.006, 0.012, 0.020] as Rgb,
-  window: [1.0, 0.5, 0.16] as Rgb,
+  window: [1.0, 0.52, 0.18] as Rgb,
 } as const;
+
+/** Soft warm end of the night-light colour range (the amber end is LANDMARK_BASE.window). */
+export const WINDOW_WARM_SOFT: Rgb = [1.0, 0.82, 0.54];
+/** Single pale-gold lighthouse lantern, distinct from the shore's scattered amber windows. */
+export const LIGHTHOUSE_BEACON_COLOR: Rgb = [1.0, 0.76, 0.42];
+
+/** Centre horizon stays clear: no shore buildings or lit windows inside this band. */
+export const SHORE_CENTRE_CLEAR_X = 70;
+
+export interface ShoreBuilding {
+  x: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+  baseY: number;
+  wing: boolean;
+}
+
+export interface ShoreLight {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  h: number;
+  /** Linear scene colour, already scaled by per-window warmth and brightness. */
+  color: Rgb;
+}
+
+const SHORE_ANCHORS = [-156, -132, -108, -84, 84, 108, 132, 156] as const;
+
+/** Distant shore silhouettes in two loose side clusters, leaving the centre horizon open. */
+export function shoreBuildingLayout(shoreDistance: number, shoreSize: number): ShoreBuilding[] {
+  const sz = Math.max(0.2, shoreSize);
+  const z0 = shoreDistance;
+  const rng = rngFromSeed("inwave-shore-v2");
+  return SHORE_ANCHORS.map((ax) => {
+    const wing = Math.abs(ax) === 132 || Math.abs(ax) === 108;
+    return {
+      x: ax + range(rng, -4, 4) * sz,
+      z: z0 + (wing ? range(rng, 14.5, 17.5) : range(rng, 17, 22)) * sz,
+      w: (wing ? range(rng, 14, 18) : range(rng, 4.6, 8.0)) * sz,
+      h: (wing ? range(rng, 1.5, 2.1) : range(rng, 2.4, 4.5)) * sz,
+      d: (wing ? range(rng, 4.5, 6.0) : range(rng, 4.0, 5.8)) * sz,
+      baseY: (wing ? 1.28 : 1.4) * sz,
+      wing,
+    };
+  });
+}
+
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+
+/**
+ * Sparse, irregular night windows: most of the shore stays dark, a few buildings
+ * carry one or two small warm windows at varied heights, sizes and brightness.
+ * Pure so the mesh builder and tests share one deterministic layout.
+ */
+export function shoreNightLights(shoreDistance: number, shoreSize: number): ShoreLight[] {
+  const sz = Math.max(0.2, shoreSize);
+  const buildings = shoreBuildingLayout(shoreDistance, sz);
+  const rng = rngFromSeed("inwave-shore-lights-v3");
+  const lights: ShoreLight[] = [];
+  for (const b of buildings) {
+    if (rng() > 0.66) continue; // most buildings stay unlit
+    const count = 1 + (rng() < 0.45 ? 1 : 0);
+    for (let k = 0; k < count; k++) {
+      // Mostly small square/tall windows, with the occasional wider lit strip.
+      const wide = rng() < 0.25;
+      const w = (wide ? range(rng, 1.2, 2.0) : range(rng, 0.45, 1.05)) * sz;
+      const h = (wide ? range(rng, 0.38, 0.6) : range(rng, 0.6, 1.2)) * sz;
+      // Two windows on one building take opposite sides and different floors.
+      const side = count === 1 ? 0 : k === 0 ? -1 : 1;
+      const x =
+        b.x +
+        (side === 0
+          ? range(rng, -0.5, 0.5) * Math.max(0.5, b.w - w * 1.7)
+          : side * b.w * 0.24 + range(rng, -0.3, 0.3) * sz);
+      const y = b.baseY + range(rng, 0.18 + k * 0.28, 0.58 + k * 0.24) * Math.max(0.4, b.h - h);
+      const z = b.z - b.d / 2 - 0.05 * sz;
+      const tint = mixRgb(LANDMARK_BASE.window, WINDOW_WARM_SOFT, rng());
+      const brightness = range(rng, 0.25, 1.0);
+      lights.push({
+        x,
+        y,
+        z,
+        w,
+        h,
+        color: [tint[0] * brightness, tint[1] * brightness, tint[2] * brightness],
+      });
+    }
+  }
+  return lights;
+}
 
 function clamp01(x: number): number {
   return x < 0 ? 0 : x > 1 ? 1 : x;
@@ -84,16 +180,27 @@ function smoothstep(a: number, b: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Haze blend 0..1: grows with distance, softens at night so silhouettes stay dark. */
+/** Night strength 0..1 used for landmark window / lighthouse lights. */
+export function landmarkNight(palette: Palette): number {
+  return smoothstep(0.25, 0.85, palette.starAlpha);
+}
+
+/**
+ * Haze blend 0..1: grows with distance, softens at night so silhouettes stay dark,
+ * and thickens under a low sun so the coast dissolves into the warm dusk horizon.
+ */
 export function landmarkHazeAmount(distance: number, palette: Palette, hazeStrength: number): number {
-  const night = smoothstep(0.25, 0.85, palette.starAlpha);
+  const night = landmarkNight(palette);
+  const day = smoothstep(-0.2, 0.02, palette.sunElevation);
+  const lowSun = day * (1 - smoothstep(0.05, 0.6, palette.sunElevation));
   const distFactor = clamp01((distance - 120) / 420);
-  return clamp01(hazeStrength * (0.35 + 0.5 * distFactor) * (1 - 0.45 * night));
+  const duskBoost = 1 + 1.3 * lowSun;
+  return Math.min(0.9, clamp01(hazeStrength * (0.35 + 0.5 * distFactor) * (1 - 0.5 * night) * duskBoost));
 }
 
 /** Flat silhouette colour blended toward the horizon/sky colour by distance and time of day. */
 export function landmarkColor(base: Rgb, distance: number, palette: Palette, hazeStrength: number): Rgb {
-  const night = smoothstep(0.25, 0.85, palette.starAlpha);
+  const night = landmarkNight(palette);
   const haze = landmarkHazeAmount(distance, palette, hazeStrength);
   const nb = LANDMARK_BASE.night;
   const r = base[0] + (nb[0] - base[0]) * night;
@@ -105,9 +212,4 @@ export function landmarkColor(base: Rgb, distance: number, palette: Palette, haz
     g + (sky[1] - g) * haze,
     b + (sky[2] - b) * haze,
   ];
-}
-
-/** Night strength 0..1 used for landmark window / lighthouse lights. */
-export function landmarkNight(palette: Palette): number {
-  return smoothstep(0.25, 0.85, palette.starAlpha);
 }

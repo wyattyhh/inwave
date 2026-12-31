@@ -5,12 +5,17 @@ import {
   HEADLAND_BEARING,
   ISLAND_BEARING,
   LANDMARK_BASE,
+  LIGHTHOUSE_BEACON_COLOR,
+  SHORE_CENTRE_CLEAR_X,
+  WINDOW_WARM_SOFT,
   landmarkBearing,
   landmarkColor,
   landmarkHazeAmount,
   landmarkNight,
   landmarkPlacements,
   landmarkRelativeBearing,
+  shoreBuildingLayout,
+  shoreNightLights,
 } from "../src/landmarks.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 import { paletteAtHour } from "../src/time-color.ts";
@@ -44,9 +49,9 @@ test("bearings change with player yaw and position (true parallax, not glued to 
   const p = landmarkPlacements(P);
   const b0 = landmarkBearing(p.island.x, p.island.z, 0, 0);
   assert.ok(Math.abs(wrapAngle(landmarkRelativeBearing(b0, 0.5) - (b0 - 0.5))) < 1e-9);
-  // Moving sideways changes the bearing to the island.
+  // Moving sideways changes the bearing to the island (smaller at the farther default distance).
   const moved = landmarkBearing(p.island.x, p.island.z, 30, 0);
-  assert.ok(Math.abs(wrapAngle(moved - b0)) > 0.05, "lateral move shifts the bearing");
+  assert.ok(Math.abs(wrapAngle(moved - b0)) > 0.04, "lateral move shifts the bearing");
   // Moving shoreward changes the bearing to the headland.
   const bz0 = landmarkBearing(p.headland.x, p.headland.z, 0, 0);
   const bz1 = landmarkBearing(p.headland.x, p.headland.z, 0, 25);
@@ -93,4 +98,88 @@ test("haze blends toward the horizon colour; night keeps silhouettes dark with a
   // hazeStrength = 0 keeps the flat base colour (tunable).
   const raw = landmarkColor(LANDMARK_BASE.sand, 500, noon, 0);
   assert.ok(dist(raw, LANDMARK_BASE.sand) < 1e-9);
+});
+
+test("default landmark params keep the coast distant, small and hazy", () => {
+  assert.ok(P.shoreDistance >= 200, "shore is far offshore");
+  assert.ok(P.headlandDistance >= 500 && P.islandDistance >= 450, "headland and island are distant");
+  assert.ok(P.shoreSize <= 1 && P.headlandSize <= 1 && P.islandSize <= 1, "silhouettes stay small");
+  assert.ok(P.landmarkHaze >= 0.65, "haze is generous by default");
+  assert.ok(P.landmarkLights > 0 && P.landmarkLights <= 0.9, "night lights are restrained");
+});
+
+test("shore silhouettes and night windows leave the centre horizon clean", () => {
+  const buildings = shoreBuildingLayout(P.shoreDistance, P.shoreSize);
+  const lights = shoreNightLights(P.shoreDistance, P.shoreSize);
+  assert.ok(buildings.length >= 6 && buildings.length <= 10, "a handful of indistinct blocks");
+  for (const b of buildings) {
+    assert.ok(Math.abs(b.x) - b.w / 2 >= SHORE_CENTRE_CLEAR_X, `building at ${b.x} stays off-centre`);
+    assert.ok(b.h <= 5 * P.shoreSize, "small low silhouettes");
+  }
+  for (const light of lights) {
+    assert.ok(Math.abs(light.x) >= SHORE_CENTRE_CLEAR_X, `window at ${light.x} stays off-centre`);
+  }
+});
+
+test("night windows are sparse, varied and warm instead of an even row of dots", () => {
+  const sz = P.shoreSize;
+  const lights = shoreNightLights(P.shoreDistance, P.shoreSize);
+  assert.deepEqual(lights, shoreNightLights(P.shoreDistance, P.shoreSize), "deterministic layout");
+  assert.ok(lights.length >= 5 && lights.length <= 10, `sparse count ${lights.length}`);
+
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const lumas = lights.map((l) => luma(l.color));
+  assert.ok(Math.max(...lumas) / Math.min(...lumas) > 2, "brightness varies from dim to warm");
+  const widths = lights.map((l) => l.w);
+  const aspects = lights.map((l) => l.w / l.h);
+  const ys = lights.map((l) => l.y);
+  assert.ok(Math.max(...widths) - Math.min(...widths) > 0.5 * sz, "window sizes vary");
+  assert.ok(Math.max(...aspects) / Math.min(...aspects) > 2, "window shapes vary");
+  assert.ok(Math.max(...ys) - Math.min(...ys) > 0.8 * sz, "floors vary, not a flat row");
+  for (const l of lights) {
+    assert.ok(l.color[0] > l.color[1] && l.color[1] > l.color[2], "warm window tone");
+    assert.ok(l.color[0] <= 1, "window brightness never clips");
+  }
+  // Two windows on the same building never merge into one bright blob.
+  for (let i = 0; i < lights.length; i++) {
+    for (let j = i + 1; j < lights.length; j++) {
+      const a = lights[i];
+      const b = lights[j];
+      const overlap =
+        Math.abs(a.z - b.z) < 1e-6 &&
+        Math.abs(a.x - b.x) < (a.w + b.w) / 2 &&
+        Math.abs(a.y - b.y) < (a.h + b.h) / 2;
+      assert.equal(overlap, false, "lit windows stay separated");
+    }
+  }
+  // Single pale-gold lighthouse lantern, distinct from the shore's amber windows.
+  assert.ok(LIGHTHOUSE_BEACON_COLOR[1] / LIGHTHOUSE_BEACON_COLOR[0] > 0.65, "pale warm beacon");
+  assert.ok(LANDMARK_BASE.window[1] / LANDMARK_BASE.window[0] < 0.6, "amber shore windows");
+});
+
+test("haze thickens under a low sun, dissolving the sunset coast while night stays dark", () => {
+  const noon = paletteAtHour(12);
+  const sunset = paletteAtHour(18.2);
+  const night = paletteAtHour(22);
+  const shoreD = P.shoreDistance + 20;
+  const haze = P.landmarkHaze;
+
+  assert.ok(
+    landmarkHazeAmount(shoreD, sunset, haze) > landmarkHazeAmount(shoreD, noon, haze) + 0.3,
+    "low sun adds haze",
+  );
+  assert.ok(
+    landmarkHazeAmount(shoreD, night, haze) < landmarkHazeAmount(shoreD, noon, haze),
+    "night keeps silhouettes",
+  );
+  assert.ok(landmarkHazeAmount(900, sunset, 1) <= 0.9, "haze is capped");
+
+  const dist = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+  const sunsetCoast = landmarkColor(LANDMARK_BASE.building, shoreD, sunset, haze);
+  const noonCoast = landmarkColor(LANDMARK_BASE.building, shoreD, noon, haze);
+  assert.ok(dist(sunsetCoast, sunset.skyHorizon) < 0.18, "sunset coast melts into the warm horizon");
+  assert.ok(dist(noonCoast, noon.skyHorizon) < 0.4, "noon coast stays soft");
+  const nightCoast = landmarkColor(LANDMARK_BASE.building, shoreD, night, haze);
+  const luma = (c) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+  assert.ok(luma(nightCoast) < 0.05, "night coast stays a dark silhouette");
 });

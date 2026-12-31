@@ -136,6 +136,10 @@ export class PointerDrag {
     el.addEventListener("pointercancel", this.onUp);
     el.addEventListener("lostpointercapture", this.onLostCapture);
     window.addEventListener("blur", this.onBlur);
+    // Fallback when pointer capture is unavailable: the release may land on
+    // the window instead of the element.
+    window.addEventListener("pointerup", this.onUp);
+    window.addEventListener("pointercancel", this.onUp);
   }
 
   private viewportMin(): number {
@@ -169,6 +173,12 @@ export class PointerDrag {
 
   private onMove = (e: PointerEvent): void => {
     if (e.pointerId !== this.pointerId) return;
+    // Stale mouse drag after the button was released outside the window
+    // without a delivered pointerup (capture unavailable): stop steering.
+    if (e.pointerType === "mouse" && e.buttons === 0) {
+      this.release();
+      return;
+    }
     const now = performance.now();
     const dt = Math.max((now - this.lastTime) / 1000, 1 / 240);
     const step = Math.hypot(e.clientX - this.lastX, e.clientY - this.lastY);
@@ -219,6 +229,29 @@ export class PointerDrag {
 
   /** Latest continuous frame; the release edge is reported exactly once. */
   sample(): DragFrame {
+    if (this.pointerId !== null) {
+      const now = performance.now();
+      const dt = (now - this.lastTime) / 1000;
+      if (dt > 0) {
+        // Keep settling toward the last known pointer position (and let speed
+        // decay) even when no pointermove arrives while the finger rests.
+        const k = 1 - Math.exp(-dt / 0.05);
+        this.smoothX += (this.lastX - this.pressX - this.smoothX) * k;
+        this.smoothY += (this.lastY - this.pressY - this.smoothY) * k;
+        this.velocityPx *= Math.exp(-dt / 0.09);
+        this.lastTime = now;
+        this.frame = buildDragFrame(
+          true,
+          this.smoothX,
+          this.smoothY,
+          this.velocityPx,
+          this.viewportMin(),
+          this.pressX,
+          this.pressY,
+          this.pointerId,
+        );
+      }
+    }
     const out = this.frame;
     if (this.releasePending) {
       out.released = true;
@@ -236,5 +269,7 @@ export class PointerDrag {
     this.el.removeEventListener("pointercancel", this.onUp);
     this.el.removeEventListener("lostpointercapture", this.onLostCapture);
     window.removeEventListener("blur", this.onBlur);
+    window.removeEventListener("pointerup", this.onUp);
+    window.removeEventListener("pointercancel", this.onUp);
   }
 }

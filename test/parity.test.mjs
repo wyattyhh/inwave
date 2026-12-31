@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   DEFAULT_PARAMS,
+  SEA_HEAVE_TERMS,
   WaveField,
   seaHeight,
 } from "../src/wave.ts";
@@ -78,4 +79,29 @@ test("scene consumes the generated GLSL and shared wave list (no divergent shade
   assert.match(scene, /sampleWaveGlsl\(/);
   assert.doesNotMatch(scene, /uWaveMeta/);
   assert.equal(MAX_WAVES, 8);
+});
+
+test("sea heave directions are spread (no near-parallel striping pair)", () => {
+  // Crest orientation is the wavevector direction mod 180 deg. Two terms
+  // closer than 20 deg produce standing stripe moire in the noon glitter
+  // (the old terms 1 and 3 ran parallel within ~1 deg).
+  const dirs = SEA_HEAVE_TERMS.map(
+    (t) => (Math.atan2(t.kz, t.kx) * 180) / Math.PI,
+  );
+  assert.equal(dirs.length, 4);
+  const minGap = 20;
+  for (let i = 0; i < dirs.length; i++) {
+    for (let j = i + 1; j < dirs.length; j++) {
+      const gap = (Math.abs(dirs[i] - dirs[j]) % 180);
+      const oriented = Math.min(gap, 180 - gap);
+      assert.ok(
+        oriented >= minGap,
+        `heave terms ${i} and ${j} are near-parallel: ${dirs[i].toFixed(2)} vs ${dirs[j].toFixed(2)} deg (gap ${oriented.toFixed(2)} < ${minGap})`,
+      );
+    }
+  }
+  // Every term still travels shoreward (positive kz), as before the fix.
+  for (const t of SEA_HEAVE_TERMS) {
+    assert.ok(t.kz > 0, `heave term kz must stay positive, got ${t.kz}`);
+  }
 });

@@ -904,8 +904,13 @@ export class WaveField {
 export const SEA_HEAVE_TERMS = [
   { amp: 0.115, kx: 0.071, kz: 0.113, omega: 0.56, phase: 0 },
   { amp: 0.075, kx: -0.094, kz: 0.079, omega: 0.47, phase: 1.7 },
-  { amp: 0.043, kx: 0.19, kz: 0.21, omega: 1.08, phase: 3.1 },
-  { amp: 0.024, kx: -0.31, kz: 0.27, omega: 1.51, phase: 0.4 },
+  // Directions are spread across a fan (min pairwise gap >= 20 deg, mod 180).
+  // Terms 1 and 3 used to run parallel within ~1 deg, producing standing
+  // stripe moire in the noon glitter. Amplitudes, wavelengths (|k|), omegas
+  // and phases are unchanged; only the propagation direction rotated.
+  // Directions: 57.9, 140.0, 35.0, 115.0 deg.
+  { amp: 0.043, kx: 0.232, kz: 0.1624, omega: 1.08, phase: 3.1 },
+  { amp: 0.024, kx: -0.1737, kz: 0.3726, omega: 1.51, phase: 0.4 },
 ] as const;
 
 export function seaHeight(x: number, z: number, t: number, heave = 1): number {

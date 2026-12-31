@@ -95,7 +95,9 @@ export function createRideState(t = 0): RideState {
     targetYaw: SHORE_YAW,
     targetSpeed: 0,
     exit: null,
-    elapsed: Math.max(0, t),
+    // Elapsed ride time starts at zero when RIDING begins; the caller's
+    // absolute clock time `t` must never leak into the ride timer.
+    elapsed: 0,
   };
 }
 
@@ -171,7 +173,11 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   );
   const along = peelDir * (ctx.x - wave.peakX);
   const shoulderLen = Math.max(wave.shoulderLength, 1);
-  const shoulderPos = clamp((along - frontAlong) / shoulderLen, 0, 1);
+  // Position across the currently rideable wall: 0 at the breaking-front
+  // pocket, 1 at the shoulder end. The wall shrinks as the front peels, so
+  // normalise by the remaining distance rather than the original length.
+  const remainingShoulder = Math.max(shoulderLen - frontAlong, 1e-3);
+  const shoulderPos = clamp((along - frontAlong) / remainingShoulder, 0, 1);
 
   // Downhill slope of the shared analytic face in the shoreward direction.
   const eps = 0.8;

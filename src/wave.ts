@@ -548,28 +548,31 @@ const QUALITY_BANDS: Record<
     consistency: [0.45, 0.8],
   },
   weak: {
-    peelAngle: [0.25, 0.45],
+    // <= 30 deg: below the documented rideable peel floor (30 deg at defaults 2..70).
+    peelAngle: [0.25, (30 - 2) / (70 - 2)],
     peelSpeed: [0.05, 0.45],
     steepness: [0.1, 0.5],
     shoulderLength: [0.1, 0.45],
     consistency: [0.3, 0.7],
   },
   average: {
-    peelAngle: [0.45, 0.65],
+    // 30-40 deg: rideable floor to the documented good-wave threshold.
+    peelAngle: [(30 - 2) / (70 - 2), (40 - 2) / (70 - 2)],
     peelSpeed: [0.3, 0.7],
     steepness: [0.3, 0.7],
     shoulderLength: [0.3, 0.65],
     consistency: [0.45, 0.85],
   },
   good: {
-    peelAngle: [0.65, 0.88],
+    // 40-66 deg: exactly the documented good-wave peel range (shared with exceptional).
+    peelAngle: [(40 - 2) / (70 - 2), 0.85],
     peelSpeed: [0.25, 0.65],
     steepness: [0.4, 0.8],
     shoulderLength: [0.5, 0.85],
     consistency: [0.6, 0.95],
   },
   exceptional: {
-    peelAngle: [0.78, 0.98],
+    peelAngle: [0.72, (66 - 2) / (70 - 2)],
     peelSpeed: [0.15, 0.5],
     steepness: [0.45, 0.85],
     shoulderLength: [0.72, 1],
@@ -721,33 +724,83 @@ export function isCloseout(w: Wave): boolean {
 // Living wave field (deterministic per seed)
 // ---------------------------------------------------------------------------
 
+const WAVE_GEN_KEYS: readonly (keyof Params)[] = [
+  "wavesPerSetMin",
+  "wavesPerSetMax",
+  "waveGapMin",
+  "waveGapMax",
+  "lullMin",
+  "lullMax",
+  "goodWaveShare",
+  "peelAngleMin",
+  "peelAngleMax",
+  "peelSpeedMin",
+  "peelSpeedMax",
+  "heightMin",
+  "heightMax",
+  "steepnessMin",
+  "steepnessMax",
+  "shoulderLengthMin",
+  "shoulderLengthMax",
+  "consistencyMin",
+  "consistencyMax",
+  "periodMin",
+  "periodMax",
+  "peakJitter",
+  "peelDir",
+];
+
+function waveGenParamsChanged(a: Params, b: Params): boolean {
+  return WAVE_GEN_KEYS.some((key) => a[key] !== b[key]);
+}
+
 export class WaveField {
   private params: Params;
   private rng: Rng;
   private readonly seedLabel: string;
+  private readonly seedInput: string | number;
   private waves: Wave[] = [];
   private nextArrival = 20;
   private nextIndex = 0;
   private setIndex = 0;
-  private readonly peakOrigin: number;
-  private readonly peakJitter: number;
-  private readonly peelDir: number;
+  private horizon = 0;
+  private peakOrigin = 0;
+  private peakJitter = 0;
+  private peelDir = -1;
 
   constructor(params: Params, seed: string | number = "inwave") {
     this.params = { ...params };
+    this.seedInput = seed;
     this.seedLabel = String(seed);
     this.rng = rngFromSeed(seed);
-    this.peelDir = params.peelDir >= 0 ? 1 : -1;
-    this.peakOrigin = -this.peelDir * (22 + (params.peakJitter * 4) / 18);
-    this.peakJitter = (params.peakJitter * 3.2) / 18;
+    this.applyDerivedParams();
     this.ensureUntil(1800);
   }
 
+  private applyDerivedParams(): void {
+    this.peelDir = this.params.peelDir >= 0 ? 1 : -1;
+    this.peakOrigin = -this.peelDir * (22 + (this.params.peakJitter * 4) / 18);
+    this.peakJitter = (this.params.peakJitter * 3.2) / 18;
+  }
+
   setParams(p: Params): void {
-    this.params = { ...p };
+    const next = { ...p };
+    const changed = waveGenParamsChanged(this.params, next);
+    this.params = next;
+    if (!changed) return;
+    // Regenerate deterministically from the seed so live ?tune edits to set
+    // rhythm, good-wave share and geometry ranges apply immediately.
+    this.rng = rngFromSeed(this.seedInput);
+    this.waves = [];
+    this.nextArrival = 20;
+    this.nextIndex = 0;
+    this.setIndex = 0;
+    this.applyDerivedParams();
+    this.ensureUntil(this.horizon);
   }
 
   private ensureUntil(limit: number): void {
+    if (limit > this.horizon) this.horizon = limit;
     const p = this.params;
     const setMin = Math.max(1, Math.floor(p.wavesPerSetMin));
     const setMax = Math.max(setMin, Math.floor(p.wavesPerSetMax));

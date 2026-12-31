@@ -28,6 +28,12 @@ const HEAVE_STIFFNESS = 14;
 const HEAVE_DAMPING = 4.2;
 const TILT_STIFFNESS = 18;
 const TILT_DAMPING = 4.6;
+// The nose deck must stay on the water outside deliberate pearl/turtle
+// states. This matches the visual deck probe (1.08 m ahead of the origin,
+// 0.075 m deck rocker) with a small positive clearance.
+const NOSE_PROBE = 1.08;
+const NOSE_DECK_OFFSET = 0.075;
+const NOSE_CLEARANCE = 0.025;
 
 /**
  * Advance the board one step.
@@ -62,9 +68,40 @@ export function stepBoard(
   const h = spring(state.heave, state.heaveVel, targetHeave, HEAVE_STIFFNESS, HEAVE_DAMPING);
   const p = spring(state.pitch, state.pitchVel, targetPitch, TILT_STIFFNESS, TILT_DAMPING);
   const r = spring(state.roll, state.rollVel, targetRoll, TILT_STIFFNESS, TILT_DAMPING);
+
+  let heave = h.value;
+  let heaveVel = h.vel;
+  let pitch = p.value;
+  let pitchVel = p.vel;
+
+  // Buoyancy guard: a steep, fast-moving face (seated pull-around, automatic
+  // chase) can outrun the spring-damper and push the bow under. Keep the nose
+  // deck above the local surface; lifting the bow also converts the excess
+  // into upward pitch/heave velocity so the recovery reads as buoyancy, not a
+  // single-frame snap. Only an explicit pearl/turtle state may submerge it.
+  const noseProbeHeight = Math.max(
+    nose,
+    heightAt(0, -NOSE_PROBE),
+    heightAt(0, -0.96),
+  );
+  const noseDeckY = heave + Math.sin(pitch) * NOSE_PROBE + NOSE_DECK_OFFSET;
+  const noseFloor = noseProbeHeight + NOSE_CLEARANCE;
+  if (noseDeckY < noseFloor) {
+    const deficit = noseFloor - noseDeckY;
+    heave += deficit * 0.6;
+    pitch += deficit * 0.45;
+    pitchVel += deficit * 2.0;
+    heaveVel += deficit * 1.0;
+    const corrected = heave + Math.sin(pitch) * NOSE_PROBE + NOSE_DECK_OFFSET;
+    if (corrected < noseFloor) heave += noseFloor - corrected;
+  }
+
   return {
-    heave: h.value, heaveVel: h.vel,
-    pitch: p.value, pitchVel: p.vel,
-    roll: r.value, rollVel: r.vel,
+    heave,
+    heaveVel,
+    pitch,
+    pitchVel,
+    roll: r.value,
+    rollVel: r.vel,
   };
 }

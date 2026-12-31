@@ -303,3 +303,138 @@ test("active wave list is capped and deterministic for GPU upload", () => {
     assert.equal(packed.count, active.length);
   }
 });
+
+test("10-minute multi-seed schedule and readability audit matches design intent", () => {
+  const params = cloneParams(DEFAULT_PARAMS);
+  const seeds = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
+  const windowSeconds = 600;
+  const perSeed = [];
+  const pooled = [];
+  for (const seed of seeds) {
+    // Match WaveField's first arrival (20 s) and set schedule exactly.
+    const waves = generateWaves(params, rngFromSeed(seed), 500, 20, seed).filter(
+      (w) => w.arrival >= 0 && w.arrival < windowSeconds,
+    );
+    pooled.push(...waves);
+    const n = waves.length;
+    const lulls = [];
+    const gaps = [];
+    for (let i = 1; i < waves.length; i++) {
+      const gap = waves[i].arrival - waves[i - 1].arrival;
+      if (waves[i].setIndex === waves[i - 1].setIndex) gaps.push(gap);
+      else lulls.push(gap);
+    }
+    perSeed.push({
+      seed,
+      n,
+      wavesPerMinute: n / (windowSeconds / 60),
+      good: waves.filter(isGoodWave).length / n,
+      closeout: waves.filter(isCloseout).length / n,
+      peelInGoodRange: waves.filter((w) => w.peelAngle >= 40 - 1e-9 && w.peelAngle <= 66 + 1e-9).length / n,
+      lullAvg: lulls.reduce((s, v) => s + v, 0) / lulls.length,
+      lullMin: Math.min(...lulls),
+      lullMax: Math.max(...lulls),
+      gapMin: Math.min(...gaps),
+      gapMax: Math.max(...gaps),
+    });
+  }
+
+  const avg = (f) => perSeed.reduce((s, r) => s + f(r), 0) / perSeed.length;
+  const total = pooled.length;
+  const pooledShare = (pred) => pooled.filter(pred).length / total;
+  const qualityCounts = Object.fromEntries(QUALITY_ORDER.map((q) => [q, pooled.filter((w) => w.quality === q).length]));
+  const expectedShares = qualityShares(params.goodWaveShare);
+
+  // Schedule: 3-5 waves/set, 8-14 s in-set gaps, 20-45 s lulls, ~3-4 waves/min.
+  assert.ok(perSeed.every((r) => r.wavesPerMinute >= 2.8 && r.wavesPerMinute <= 4.6), "waves per minute per seed");
+  const wavesPerMinute = avg((r) => r.wavesPerMinute);
+  assert.ok(wavesPerMinute > 3.2 && wavesPerMinute < 4.2, `mean waves/min ${wavesPerMinute}`);
+  assert.ok(avg((r) => r.lullAvg) >= 28 && avg((r) => r.lullAvg) <= 37, "mean lull near 32.5 s");
+  for (const r of perSeed) {
+    assert.ok(r.lullMin >= params.lullMin - 1e-9, `${r.seed} lull min ${r.lullMin}`);
+    assert.ok(r.lullMax <= params.lullMax + 1e-9, `${r.seed} lull max ${r.lullMax}`);
+    assert.ok(r.gapMin >= params.waveGapMin - 1e-9, `${r.seed} gap min ${r.gapMin}`);
+    assert.ok(r.gapMax <= params.waveGapMax + 1e-9, `${r.seed} gap max ${r.gapMax}`);
+  }
+  for (const w of pooled) {
+    assert.ok(w.setSize >= params.wavesPerSetMin && w.setSize <= params.wavesPerSetMax);
+  }
+
+  // Quality-class distribution from the documented shares, within 10-minute sampling noise.
+  assert.ok(Math.abs(pooledShare(isGoodWave) - params.goodWaveShare) < 0.05, `good share ${pooledShare(isGoodWave)}`);
+  for (const q of QUALITY_ORDER) {
+    assert.ok(
+      Math.abs(qualityCounts[q] / total - expectedShares[q]) < 0.04,
+      `${q} share ${qualityCounts[q] / total} vs ${expectedShares[q]}`,
+    );
+  }
+  const closeoutShare = pooledShare(isCloseout);
+  assert.ok(closeoutShare > 0.1 && closeoutShare < 0.25, `closeout share ${closeoutShare}`);
+
+  // Readability: the documented good-wave range is peel 40-66 deg; quality
+  // labels must agree with it instead of drifting above/below the range.
+  const closeoutWaves = pooled.filter(isCloseout);
+  assert.ok(closeoutWaves.every((w) => w.peelAngle < 20), "closeout waves peel near 0 deg");
+  const goodWaves = pooled.filter(isGoodWave);
+  assert.ok(
+    goodWaves.every((w) => w.peelAngle >= 40 - 1e-9 && w.peelAngle <= 66 + 1e-9),
+    "good/exceptional waves stay inside the documented 40-66 deg peel range",
+  );
+  const otherInGoodRange = pooled.filter(
+    (w) => !isGoodWave(w) && w.peelAngle >= 40 - 1e-9 && w.peelAngle <= 66 + 1e-9,
+  );
+  assert.equal(otherInGoodRange.length, 0, "non-good classes stay below the 40 deg good threshold");
+  assert.ok(
+    Math.abs(pooledShare((w) => w.peelAngle >= 40 && w.peelAngle <= 66) - params.goodWaveShare) < 0.05,
+    "peel-angle-defined good share matches goodWaveShare",
+  );
+
+  // Peel speed vs catch difficulty: faster peel must shorten the clean
+  // shoulder lifetime (shoulderLength / peelSpeed), and higher quality
+  // classes must not peel faster than lower-quality rideable classes.
+  const mean = (arr) => arr.reduce((s, v) => s + v, 0) / arr.length;
+  const classMeanSpeed = Object.fromEntries(
+    QUALITY_ORDER.map((q) => [q, mean(pooled.filter((w) => w.quality === q).map((w) => w.peelSpeed))]),
+  );
+  assert.ok(classMeanSpeed.closeout > classMeanSpeed.average, "closeout peels faster than average");
+  assert.ok(classMeanSpeed.average > classMeanSpeed.good, "average peels faster than good");
+  assert.ok(classMeanSpeed.good > classMeanSpeed.exceptional, "good peels faster than exceptional");
+  const xs = pooled.map((w) => w.peelSpeed);
+  const ys = pooled.map((w) => w.shoulderLength / w.peelSpeed);
+  const mx = mean(xs);
+  const my = mean(ys);
+  let num = 0;
+  let dx = 0;
+  let dy = 0;
+  for (let i = 0; i < pooled.length; i++) {
+    num += (xs[i] - mx) * (ys[i] - my);
+    dx += (xs[i] - mx) ** 2;
+    dy += (ys[i] - my) ** 2;
+  }
+  const corr = num / Math.sqrt(dx * dy);
+  assert.ok(corr < -0.5, `peelSpeed vs clean-shoulder lifetime correlation ${corr}`);
+});
+
+test("setParams applies schedule and quality changes to live wave field", () => {
+  const original = cloneParams(DEFAULT_PARAMS);
+  const field = new WaveField(original, "live-tune");
+  const before = field.wavesAt(60).map((w) => [w.id, w.arrival, w.quality]);
+  assert.ok(before.length > 0);
+
+  const tuned = cloneParams(DEFAULT_PARAMS);
+  tuned.wavesPerSetMin = 1;
+  tuned.wavesPerSetMax = 1;
+  tuned.lullMin = 5;
+  tuned.lullMax = 5;
+  tuned.goodWaveShare = 1;
+  field.setParams(tuned);
+  const after = field.wavesAt(0);
+  assert.ok(after.length > 0);
+  assert.ok(after.every((w) => w.quality === "good" || w.quality === "exceptional"), "new good share applied");
+  for (let i = 1; i < after.length; i++) {
+    assert.ok(Math.abs(after[i].arrival - after[i - 1].arrival - 5) < 1e-9, "new single-wave set lull applied");
+  }
+  // Same params again is a no-op and leaves the sequence untouched.
+  field.setParams(cloneParams(tuned));
+  assert.deepEqual(field.wavesAt(0).map((w) => w.id), after.map((w) => w.id));
+});

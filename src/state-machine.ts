@@ -46,11 +46,14 @@ export interface StateContext {
 export function resolveState(prev: SurferState, ctx: StateContext): SurferState {
   if (prev === "RIDING") return "RIDING";
   if (prev === "PUSH_OVER" || prev === "TURTLE_ROLL") return prev;
-  if (prev === "LIE_DOWN" || prev === "CHASE") return prev;
+  // Established propulsion (catch window) and a fresh pull-down abort are the
+  // two events that interrupt the automatic lie-down / chase; idle, paddle and
+  // positioning keep the hands-free chase on its committed line.
   if (prev === "TAKEOFF" || ctx.takeoff) return "TAKEOFF";
   if (ctx.action === "turn" && !ctx.turnDisconnected && !ctx.turnAtShore) {
     return "TURNING";
   }
+  if (prev === "LIE_DOWN" || prev === "CHASE") return prev;
   if (ctx.action === "paddle") return "PADDLE";
   if (ctx.action === "positioning") return "POSITIONING";
   return "LINEUP";

@@ -814,9 +814,10 @@ export function stepSurfer(
   }
 
   // Automatic paddle-back runs on idle input; any fresh drag lets the player
-  // take over again immediately (no lock-out, seamless loop).
+  // take over again immediately (no lock-out, seamless loop). A pointer held
+  // still inside the dead zone is not a drag and must not cancel the return.
   if (prev.mode === "PADDLE" && prev.paddleBack?.active) {
-    if (!input.active) {
+    if (!input.active || input.action === "idle") {
       return stepPaddleBack(
         prev,
         input,

@@ -250,21 +250,22 @@ function catmull(p0: number, p1: number, p2: number, p3: number, t: number): num
 // wristFlex is palmar wrist flexion relative to the forearm axis (keeps hand flat as a paddle).
 // u = 0 catch (fingertips pierce), 0.04..0.30 underwater pull, ~0.375 release, 0.45..0.85 aerial recovery.
 const ARM_KEYS: readonly (readonly number[])[] = [
-  [0.44, -0.30, 0.095, 48.0, -14.0, 0.94, 0.16, -0.02, 0.04, 0.07], // 0 catch: fingers knife down ahead of the rail
-  [0.455, -0.275, 0.084, 52.0, -20.0, 0.92, 0.14, 0.0, 0.05, 0.08], // 1 early pull: open hand buried to the knuckles
-  [0.47, -0.20, 0.088, 56.0, -20.0, 0.88, 0.12, 0.02, 0.05, 0.08], // 2 mid pull: hand drives back underwater
-  [0.47, -0.155, 0.105, 60.0, -8.0, 0.70, 0.08, 0.01, 0.07, 0.11], // 3 release: palm lifts, fingertips exit last
-  [0.45, -0.17, 0.30, 64.0, 20.0, 0.10, -0.10, -0.16, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
-  [0.43, -0.21, 0.33, 58.0, 18.0, 0.08, -0.14, -0.20, 0.04, 0.08], // 5 aerial swing forward, open relaxed hand
-  [0.42, -0.27, 0.27, 52.0, 8.0, 0.14, -0.07, -0.08, 0.05, 0.09], // 6 reach forward relaxed above surface
-  [0.43, -0.29, 0.17, 50.0, -6.0, 0.42, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
+  [0.42, -0.52, 0.095, 48.0, -14.0, 0.94, 0.16, -0.02, 0.04, 0.07], // 0 catch: fingers knife down ahead of the rail
+  [0.435, -0.50, 0.084, 52.0, -20.0, 0.92, 0.14, 0.0, 0.05, 0.08], // 1 early pull: open hand buried to the knuckles
+  [0.44, -0.45, 0.088, 56.0, -20.0, 0.88, 0.12, 0.02, 0.05, 0.08], // 2 mid pull: hand drives back underwater
+  [0.44, -0.40, 0.105, 60.0, -8.0, 0.70, 0.08, 0.01, 0.07, 0.11], // 3 release: palm lifts, fingertips exit last
+  [0.43, -0.42, 0.30, 64.0, 20.0, 0.10, -0.10, -0.16, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
+  [0.41, -0.45, 0.33, 58.0, 18.0, 0.08, -0.14, -0.20, 0.04, 0.08], // 5 aerial swing forward, open relaxed hand
+  [0.40, -0.50, 0.27, 52.0, 8.0, 0.14, -0.07, -0.08, 0.05, 0.09], // 6 reach forward relaxed above surface
+  [0.41, -0.52, 0.17, 50.0, -6.0, 0.42, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
 ];
 
-const REST_VALUES = [0.45, -0.28, 0.105, 50.0, -10.0, 0.16, 0.08, 0.0, 0.03, 0.05];
+const REST_VALUES = [0.42, -0.48, 0.105, 50.0, -10.0, 0.16, 0.08, 0.0, 0.03, 0.05];
 
-// Seated hands resting on the rails beside the knees: elbows out and back,
-// relaxed palms on the deck edge, forearms entering the frame from below.
-const SIT_ARM_VALUES = [0.255, -0.1, 0.125, -60.0, -70.0, 0.35, 0.16, 0.0, 0.12, 0.18];
+// Seated hands resting on the rails just ahead of the knees: elbows drop
+// below the frame so the forearms enter from the bottom corners, palms on
+// the deck edge, wrists never cropped.
+const SIT_ARM_VALUES = [0.26, -0.20, 0.105, -55.0, -75.0, 0.35, 0.16, 0.0, 0.12, 0.18];
 
 export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
   const n = ARM_KEYS.length;
@@ -366,15 +367,17 @@ function computeCanonicalBoneMatrices(
   const mcp = paramsArr[8]!;
   const pip = paramsArr[9]!;
 
-  // Prone: shoulders just below the bottom frame edge, inboard of the rail.
-  // Sitting: shoulders rise with the torso so the upper arms and forearms
-  // enter the frame from the bottom corners (never cropped at the wrist).
+  // Prone: shoulders on the deck-level chest, at the top of the board arc so
+  // the stroke hands stay visible ahead of the first-person camera.
+  // Sitting: shoulders at the chest top under the head camera so the upper
+  // arms and forearms enter the frame from the bottom corners (never cropped
+  // at the wrist).
   const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
   vS.set(
-    (0.21 * (1 - sitS) + 0.19 * sitS) * widthScale + turnSpread * 0.3,
-    0.13 * (1 - sitS) + 0.42 * sitS,
-    0.13 * (1 - sitS) + 0.34 * sitS,
+    (0.20 * (1 - sitS) + 0.19 * sitS) * widthScale + turnSpread * 0.3,
+    0.20 * (1 - sitS) + 0.48 * sitS,
+    0.0 * (1 - sitS) - 0.02 * sitS,
   );
 
   vW.set(

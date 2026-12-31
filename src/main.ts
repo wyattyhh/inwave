@@ -63,7 +63,10 @@ canvas.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
 const field = new WaveField(params, seed);
-const scene = createScene(canvas, params);
+// ?monkey=1: third-person monkey surfer prototype riding the same wave,
+// physics, input and state machine; the default first-person view is unchanged.
+const monkeyMode = search.has("monkey");
+const scene = createScene(canvas, params, { monkey: monkeyMode });
 const drag = new PointerDrag(canvas);
 let surfer = createSurfer();
 let lastFrameNow = performance.now();

@@ -14,23 +14,28 @@
 
 import type { Wave, WaveSample } from "./wave.ts";
 import type { Params } from "./params.ts";
-import { sampleWave, waveSpeed } from "./wave.ts";
+import { LIFECYCLE, sampleWave, waveSpeed } from "./wave.ts";
 
 export type CatchPhase = "none" | "approach" | "propulsion" | "takeoff";
 
 export const CATCH = {
-  faceMin: 0.28,
-  foamMax: 0.35,
-  brokenMax: 0.45,
-  headingAngle: (55 * Math.PI) / 180,
+  faceMin: 0.16,
+  foamMax: 0.55,
+  brokenMax: 0.5,
+  headingAngle: (60 * Math.PI) / 180,
   maxHeadingAngle: (80 * Math.PI) / 180,
-  speedRatio: 0.32,
-  minSpeed: 0.35,
-  approachMin: 0.12, // s
-  propulsionTau: 0.36, // s
-  propulsionEstablish: 0.55,
-  sustainTime: 0.7, // s at generosity 1
-  reachRatio: 0.94, // required speed never exceeds this share of paddleSpeed
+  speedRatio: 0.24,
+  minSpeed: 0.25,
+  approachMin: 0.08, // s
+  propulsionTau: 0.24, // s
+  propulsionEstablish: 0.34,
+  sustainTime: 0.35, // s at generosity 1
+  reachRatio: 0.85, // required speed never exceeds this share of paddleSpeed
+  // Catch-only peel ease: the rendered wave keeps its true peel speed, while
+  // the catch window samples the same analytic equation with the breaking
+  // front advancing this much slower, so a fixed-lineup paddler is not closed
+  // out by whitewater before the face reaches them.
+  peelScale: 0.55,
   // Angled-takeoff line balance, relative to the wave's peel direction: the
   // open shoulder is the natural line, so a takeoff angled toward it earns
   // heading/face tolerance and earlier propulsion. The peak/closeout side
@@ -38,16 +43,16 @@ export const CATCH = {
   lineHeadingBonus: 0.25,
   lineFaceEase: 0.35,
   linePeakFacePenalty: 0.5,
-  lineTauEase: 0.35,
-  lineSustainEase: 0.5,
+  lineTauEase: 0.5,
+  lineSustainEase: 0.7,
   // Wave steepness from the same analytic wave equation: a flat, weak face
   // takes longer to establish wave propulsion than a steep face. Constant
   // over the window, so it never flickers the gates mid-catch.
   steepRef: 0.8,
-  steepFloor: 0.6,
-  steepCeil: 1.1,
-  steepTauGain: 0.5,
-  steepSustainGain: 0.5,
+  steepFloor: 0.5,
+  steepCeil: 1.15,
+  steepTauGain: 0.9,
+  steepSustainGain: 0.9,
 } as const;
 
 export interface CatchGates {
@@ -318,7 +323,17 @@ export function stepCatchWindow(prev: CatchState, input: CatchStepInput): CatchS
   };
 }
 
-/** CPU face sample helper, identical to the rendered field query. */
+/**
+ * CPU face sample for the catch window. Uses the same analytic wave query as
+ * the rendered field, but advances the peel front at `CATCH.peelScale` of the
+ * wave's true peel speed so the catch window closes slightly later than the
+ * visible whitewater. Crest timing, face shape and wave speed are unchanged.
+ */
 export function sampleCatch(wave: Wave, x: number, z: number, t: number): WaveSample {
-  return sampleWave(wave, x, z, t);
+  const peelSpeed = Math.max(0.05, wave.peelSpeed * CATCH.peelScale);
+  if (peelSpeed >= wave.peelSpeed - 1e-9) return sampleWave(wave, x, z, t);
+  const breakEnd = wave.breakStart + wave.shoulderLength / peelSpeed;
+  const closeEnd = breakEnd + LIFECYCLE.closeDuration;
+  const endTime = closeEnd + LIFECYCLE.dissipateDuration;
+  return sampleWave({ ...wave, peelSpeed, breakEnd, closeEnd, endTime }, x, z, t);
 }

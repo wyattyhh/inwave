@@ -18,6 +18,10 @@
 //                 world-fixed shoulder end (peakX + peelDir * shoulderLength)
 //   whitewater    broken part behind the breaking front, ageing from blanket
 //                 through tearing and lace to veil by time-since-breaking
+//   swell line    the crest line itself continues as unbroken rolling swell
+//                 across the whole view on both sides of the breaking
+//                 section (same period and travel speed); foam only where
+//                 the wave is actually breaking
 //
 // Rendering and gameplay read these same equations. src/render/wave-glsl.ts
 // generates the GLSL mirror from WAVE_SHAPE / LIFECYCLE / SEA_HEAVE_TERMS and
@@ -95,6 +99,12 @@ export const WAVE_SHAPE = {
   faceApproachEnd: 26,
   approachHeight: 0.25,
   formingHeight: 0.75,
+  // Unbroken swell row: the crest line continues as rolling swell across the
+  // whole view on both sides of the breaking section (same period, same
+  // travel speed — the same wave), so the sea beside the rideable wall is a
+  // continuing swell line, never calm flat water. Foam stays gated to the
+  // broken section only. Fraction of the wave's own height the row carries.
+  swellShare: 0.35,
 } as const;
 
 export const LIFECYCLE = {
@@ -407,7 +417,6 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
     (1 - 0.9 * smoothstep(0, s.shoulderBack, -along)) *
     (1 - smoothstep(s.shoulderBack, s.shoulderBack + s.shoulderBackFade, -along));
   const envelope = along >= 0 ? envAhead : envBehind;
-  if (envelope <= 0.005) return zeroSample();
 
   const lump =
     1 - (1 - w.consistency) * s.consistencyLump * (0.5 - 0.5 * Math.cos(along * s.lumpFreq));
@@ -425,11 +434,39 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
     s.approachHeight * smoothstep(lifeStart, formStart, t) +
     s.formingHeight * smoothstep(formStart, w.breakStart, t);
 
+  const shoal =
+    s.shoalBase + s.shoalGain * smoothstep(w.arrival - s.shoalStart, w.arrival - s.shoalEnd, t);
+
   const widthFace =
     Math.max(wavelength * s.faceRatio, s.faceMin) / (s.steepBase + s.steepGain * w.steepness);
   const widthBack = Math.max(wavelength * s.backRatio, s.backMin);
   const width = d > 0 ? widthFace : widthBack;
   const profile = Math.exp(-(d * d) / (width * width));
+
+  // Unbroken swell row along the crest line: rounded profile (back width) so
+  // it reads as rolling swell, modulated by the same consistency lump and
+  // lifecycle height as the breaking section.
+  const profileSwell = Math.exp(-(d * d) / (widthBack * widthBack));
+  const swell =
+    w.height * s.heightScale * s.swellShare * shoal * profileSwell * lump * lifeHeight * dissipate;
+
+  if (envelope <= 0.005) {
+    // Outside the breaking/rideable section the crest line still carries the
+    // unbroken swell row (see swellShare) — the swell line continues along
+    // the whole crest with the same rhythm; no foam, no face, no whitewater.
+    const passTime = w.breakStart + Math.max(along, 0) / peelSpeed;
+    return {
+      height: swell,
+      steepness: 0,
+      foam: 0,
+      face: 0,
+      crest: 0,
+      foamAge: Math.max(0, t - passTime),
+      behindFront,
+      envelope: 0,
+      broken: 0,
+    };
+  }
 
   const faceBand =
     smoothstep(s.faceStart, s.faceFull, d) *
@@ -471,8 +508,6 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
     1,
   );
 
-  const shoal =
-    s.shoalBase + s.shoalGain * smoothstep(w.arrival - s.shoalStart, w.arrival - s.shoalEnd, t);
   const spent = smoothstep(0, 1, foamAge / s.foamVeilAge);
   const heightFactor =
     unbroken * closingFade +
@@ -491,7 +526,7 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
     lifeHeight;
 
   return {
-    height: base + billow,
+    height: base + billow + swell,
     steepness,
     foam,
     face,

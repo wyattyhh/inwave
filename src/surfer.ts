@@ -32,6 +32,7 @@ import {
 } from "./movement.ts";
 import {
   createCatchState,
+  sampleCatch,
   stepCatchWindow,
   type CatchState,
 } from "./catch-window.ts";
@@ -142,7 +143,23 @@ export const CHASE = {
   speedTauUp: 0.42,
   speedTauDown: 0.6,
   effort: 1.15,
+  /** Small heading bias toward the open shoulder during the automatic chase (rad). */
+  shoulderAssist: 0.18,
 } as const;
+
+/** Auto-chase heading: committed/manual line with a slight shoulder-ward bias. */
+export function chaseHeadingYaw(
+  chaseAngle: number,
+  peelDir: number,
+  params: Params,
+): number {
+  const maxAngle = Math.max(0, params.chaseAngleMax);
+  const shoulderSign = peelDir >= 0 ? -1 : 1;
+  const towardPeak = Math.max(0, -shoulderSign * chaseAngle);
+  const weight = maxAngle > 1e-6 ? clamp(1 - towardPeak / maxAngle, 0, 1) : 1;
+  const target = clamp(chaseAngle + shoulderSign * CHASE.shoulderAssist * weight, -maxAngle, maxAngle);
+  return wrapAngle(Math.PI + target);
+}
 
 export function createSurfer(): SurferState {
   return {
@@ -192,7 +209,7 @@ function selectCatchCandidate(
   let best: Candidate | null = null;
   let bestScore = 1e-4;
   for (const wave of waves) {
-    const sample = sampleWave(wave, x, z, t);
+    const sample = sampleCatch(wave, x, z, t);
     if (keepId !== null && wave.id === keepId && (sample.face > 0.005 || sample.foam > 0.005)) {
       return { wave, sample };
     }
@@ -913,7 +930,7 @@ export function stepSurfer(
   if (mode === "TAKEOFF" && baseRideWave) {
     candidate = {
       wave: baseRideWave,
-      sample: sampleWave(baseRideWave, prev.locomotion.x, prev.locomotion.z, t),
+      sample: sampleCatch(baseRideWave, prev.locomotion.x, prev.locomotion.z, t),
     };
   } else {
     const keepId = baseCatch.phase !== "none" ? baseCatch.waveId : null;
@@ -968,9 +985,10 @@ export function stepSurfer(
       targetSpeed = chaseSpeed * (0.34 + 0.38 * progress + 0.42 * pulse);
       effort = 0.05 + 0.1 * pulse;
     }
+    const peelDir = candidate ? candidate.wave.peelDir : params.peelDir >= 0 ? 1 : -1;
     const assist: AssistDrive = {
       targetSpeed,
-      desiredYaw: wrapAngle(Math.PI + chaseAngle),
+      desiredYaw: chaseHeadingYaw(chaseAngle, peelDir, params),
       maxYawRate: params.turnRate * CHASE.maxYawRateScale,
       effort,
       speedTauUp: CHASE.speedTauUp,
@@ -1173,25 +1191,26 @@ export function stepSurfer(
     gazePitchTarget = mode === "LIE_DOWN"
       ? BASE_GAZE_PITCH + (SIT_GAZE_PITCH - BASE_GAZE_PITCH) * clamp(1 - lieTime / 0.65, 0, 1)
       : BASE_GAZE_PITCH;
+    const peelDir = candidate ? candidate.wave.peelDir : params.peelDir >= 0 ? 1 : -1;
     const activeDrag = input.active && input.action !== "turn";
     if (activeDrag) {
       const cl = chaseLook(offsetX, bias, maxYaw, maxAngle);
       chaseAngle = clamp(cl.angle, -maxAngle, maxAngle);
-      desiredYaw = wrapAngle(Math.PI + chaseAngle);
       glanceTarget = cl.glance;
     } else {
-      // Release / consumed pull: the board keeps its committed line, the
-      // gaze eases back forward along it (with only the subtle peak bias).
-      desiredYaw = wrapAngle(Math.PI + chaseAngle);
+      // Release / consumed pull: the board keeps its committed line (plus the
+      // slight shoulder-ward auto-chase bias), the gaze eases back forward
+      // along it with only the subtle peak bias.
       glanceTarget = amplifiedLook(0, bias, maxYaw);
     }
+    desiredYaw = chaseHeadingYaw(chaseAngle, peelDir, params);
     // Looking back over the shoulder lifts the eyes to the incoming wave face
     // and crest instead of the water just ahead of the board.
     if (mode === "CHASE") {
       const lookBack = clamp(Math.abs(glanceTarget) / Math.max(0.2, maxYaw), 0, 1);
       gazePitchTarget -= 0.3 * lookBack;
     }
-    bodyTargetYaw = wrapAngle(Math.PI + chaseAngle);
+    bodyTargetYaw = desiredYaw;
     if (mode === "LIE_DOWN") kickTarget = kickPulse(lieTime);
   } else if (mode === "TAKEOFF") {
     sitTarget = 0;

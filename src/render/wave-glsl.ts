@@ -156,7 +156,6 @@ vec4 sampleWaveGlsl(vec4 core, vec4 peel, vec4 misc, vec2 p, float t) {
   float along = misc.z * (p.x - peel.x);
   float behindFront = frontAlong - along;
   float envelope = waveEnvelopeGlsl(peel, misc, p.x);
-  if (envelope <= 0.005) return vec4(0.0);
   float lump = waveLumpGlsl(peel, misc, p.x);
   float breakAge = t - misc.y;
   float brokenGate = smoothstepGlsl(0.0, ${f(s.brokenRise)}, breakAge);
@@ -167,10 +166,14 @@ vec4 sampleWaveGlsl(vec4 core, vec4 peel, vec4 misc, vec2 p, float t) {
   float closingFade = 1.0 - smoothstepGlsl(breakEnd, closeEnd, t);
   float dissipate = 1.0 - smoothstepGlsl(closeEnd, endTime, t);
   float lifeHeight = ${f(s.approachHeight)} * smoothstepGlsl(lifeStart, formStart, t) + ${f(s.formingHeight)} * smoothstepGlsl(formStart, misc.y, t);
+  float shoal = ${f(s.shoalBase)} + ${f(s.shoalGain)} * smoothstepGlsl(core.x - ${f(s.shoalStart)}, core.x - ${f(s.shoalEnd)}, t);
   float widthFace = max(wavelength * ${f(s.faceRatio)}, ${f(s.faceMin)}) / (${f(s.steepBase)} + ${f(s.steepGain)} * core.w);
   float widthBack = max(wavelength * ${f(s.backRatio)}, ${f(s.backMin)});
   float width = d > 0.0 ? widthFace : widthBack;
   float profile = exp(-(d * d) / (width * width));
+  float profileSwell = exp(-(d * d) / (widthBack * widthBack));
+  float swell = core.y * ${f(s.heightScale)} * ${f(s.swellShare)} * shoal * profileSwell * lump * lifeHeight * dissipate;
+  if (envelope <= 0.005) return vec4(swell, 0.0, 0.0, 0.0);
   float faceBand = smoothstepGlsl(${f(s.faceStart)}, ${f(s.faceFull)}, d) * (1.0 - smoothstepGlsl(widthFace * ${f(s.faceBandStart)}, widthFace * ${f(s.faceBandEnd)}, d));
   float approachGate = ${f(s.faceApproachLo)} + ${f(s.faceApproachGain)} * smoothstepGlsl(${f(s.faceApproachStart)}, ${f(s.faceApproachEnd)}, -crestZ);
   float face = clamp(faceBand * envelope * unbroken * approachGate * closingFade, 0.0, 1.0);
@@ -184,14 +187,13 @@ vec4 sampleWaveGlsl(vec4 core, vec4 peel, vec4 misc, vec2 p, float t) {
   float dzGate = exp(-(foamDz * foamDz) / (shoreWidth * shoreWidth));
   float foamFade = 1.0 - smoothstepGlsl(${f(s.foamVeilAge)}, ${f(s.foamVeilAge)} * ${f(s.foamFadeSpan)}, foamAge);
   float foam = clamp(broken * envelope * dzGate * foamFade * dissipate, 0.0, 1.0);
-  float shoal = ${f(s.shoalBase)} + ${f(s.shoalGain)} * smoothstepGlsl(core.x - ${f(s.shoalStart)}, core.x - ${f(s.shoalEnd)}, t);
   float spent = smoothstepGlsl(0.0, 1.0, foamAge / ${f(s.foamVeilAge)});
   float heightFactor = unbroken * closingFade + broken * (1.0 - ${f(s.spentCollapseBase)} - ${f(s.spentCollapseGain)} * spent) * dissipate;
   float base = core.y * ${f(s.heightScale)} * shoal * profile * envelope * lump * lifeHeight * heightFactor;
   float billowWidth = foamHalfWidth * ${f(s.billowWidthRatio)};
   float billowDz = (d - ${f(s.foamCenter)}) / billowWidth;
   float billow = ${f(s.billowHeight)} * broken * envelope * exp(-foamAge / ${f(s.billowDecay)}) * exp(-(billowDz * billowDz)) * dissipate * lifeHeight;
-  float height = base + billow;
+  float height = base + billow + swell;
   return vec4(height, steepness, foam, face);
 }
 
@@ -209,13 +211,13 @@ vec4 waveInfoGlsl(vec4 core, vec4 peel, vec4 misc, vec2 p, float t) {
   float endTime = closeEnd + ${f(L.dissipateDuration)};
   if (t < lifeStart || t > endTime) return vec4(0.0);
   float envelope = waveEnvelopeGlsl(peel, misc, p.x);
-  if (envelope <= 0.005) return vec4(0.0);
   float peelSpeed = max(peel.z, 0.05);
   float along = waveAlongGlsl(peel, misc, p.x);
   float frontAlong = clamp(peelSpeed * (t - misc.y), 0.0, peel.w);
   float behindFront = frontAlong - along;
   float passTime = misc.y + max(along, 0.0) / peelSpeed;
   float foamAge = max(0.0, t - passTime);
+  if (envelope <= 0.005) return vec4(foamAge, behindFront, 0.0, 0.0);
   float crest = waveCrestGlsl(core, peel, misc, p, t);
   return vec4(foamAge, behindFront, envelope, crest);
 }

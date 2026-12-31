@@ -19,6 +19,9 @@ import {
 } from "./wave.ts";
 import { MAX_WAVES, packWaves, seaHeightGlsl, waveFieldGlsl } from "./render/wave-glsl.ts";
 import { createLandmarkField } from "./landmark-mesh.ts";
+// Third-person monkey surfer prototype (?monkey=1): lazily imported so the
+// default first-person bundle stays unchanged.
+import type { MonkeyRig } from "./monkey.ts";
 
 const WAVE_GLSL = waveFieldGlsl();
 const SEA_GLSL = seaHeightGlsl();
@@ -238,7 +241,10 @@ void main() {
   float goldWarmth = 1.0 - smoothstep(0.08, 0.45, uSunDir.y);
   vec3 deepTone = uSeaDeep * mix(vec3(0.22, 0.4, 0.38), vec3(0.28, 0.52, 0.46), sunHigh);
   vec3 shallowTone = uSeaShallow * mix(vec3(0.2, 0.32, 0.32), vec3(0.3, 0.6, 0.56), sunHigh);
-  float crestLift = smoothstep(-0.3, 2.2, vHeight);
+  // Height bands span the taller default walls (heightMin 1.2 / heightMax
+  // 2.8 -> peaks well past 5 m) so the trough-to-lip gradient still reads
+  // across the whole face instead of saturating halfway up.
+  float crestLift = smoothstep(-0.4, 3.4, vHeight);
   float facetLight = clamp(dot(n, lightVec), 0.0, 1.0);
   float toneMix = clamp(crestLift * 0.22 + (facetLight - 0.68) * 0.95, 0.0, 0.46);
   vec3 col = mix(deepTone, shallowTone, toneMix);
@@ -250,7 +256,7 @@ void main() {
   float slopeFace = smoothstep(0.05, 0.38, nGeo.z);
   float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace), 0.0, 1.0);
   float faceBlend = smoothstep(0.08, 0.6, faceMask);
-  float faceLift = smoothstep(0.2, 2.4, vHeight);
+  float faceLift = smoothstep(0.2, 3.6, vHeight);
   vec3 faceDarkBase = uFaceDark * mix(vec3(0.2, 0.16, 0.17), vec3(0.24, 0.2, 0.2), sunHigh) * (1.0 + lowSunAmt * 2.4);
   vec3 faceLipTint = uFaceDark * mix(vec3(0.42, 0.48, 0.5), vec3(0.5, 0.58, 0.55), sunHigh) * (1.0 + lowSunAmt * 1.1);
   vec3 faceTone = mix(faceDarkBase, faceLipTint, faceLift * 0.85);
@@ -808,7 +814,12 @@ function createSeaGeometry(nx = 176, nz = 280): THREE.BufferGeometry {
   return geometry;
 }
 
-export function createScene(canvas: HTMLCanvasElement, params: Params) {
+export function createScene(
+  canvas: HTMLCanvasElement,
+  params: Params,
+  opts?: { monkey?: boolean },
+) {
+  const monkeyMode = opts?.monkey === true;
   // Review-only look-pitch override for deterministic body-reveal captures:
   // ?pitch=<rad> (static) or window.__inwavePitch (runtime). Normal play
   // never sets either, so gameplay is unchanged.
@@ -1082,6 +1093,17 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   boardGroup.updateMatrixWorld(true);
   bindArm(leftArm, boardGroup);
   bindArm(rightArm, boardGroup);
+
+  // Monkey surfer prototype rig (third-person child of the board; only built
+  // and shown under ?monkey=1, first-person default is untouched).
+  let monkey: MonkeyRig | null = null;
+  if (monkeyMode) {
+    void import("./monkey.ts").then(({ createMonkeyRig }) => {
+      monkey = createMonkeyRig();
+      monkey.root.visible = true;
+      boardGroup.add(monkey.root);
+    });
+  }
 
   // --- First-person body presence: torso, straddling legs, soft shadows -----
   const torsoGeometry = new THREE.CapsuleGeometry(0.17, 0.26, 4, 14);
@@ -1414,6 +1436,30 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       // Board transform is final for this frame: legs/arms need current world
       // positions to sit on the local waterline.
       boardGroup.updateMatrixWorld(true);
+
+      // simDt < 0 means "caller did not supply one": fall back to frame dt.
+      // An explicit 0 freezes pose / stroke animation (review still captures).
+      const animDt = simDt >= 0 ? simDt : dt;
+
+      // Monkey prototype consumes the same state the first-person body reads:
+      // one movement/pose source of truth, monkey adds only appearance.
+      if (monkey) {
+        monkey.step({
+          mode: view ? view.mode : "LINEUP",
+          t,
+          dt: animDt,
+          yaw,
+          gazeYaw: view ? view.gazeYaw : yaw,
+          lean: view ? view.lean : 0,
+          weightShift: view ? view.weightShift : 0,
+          turnRate: mov.turnRate,
+          speed: view ? view.speed : mov.speed,
+          effort: mov.effort,
+          kick,
+          popUp,
+          strokePhase: mov.strokePhase,
+        });
+      }
       const localWaterAt = (lx: number, lz: number): number => {
         legWaterProbe.set(lx, 0, lz).applyMatrix4(boardGroup.matrixWorld);
         legWaterProbe.y = heightAt(legWaterProbe.x, legWaterProbe.z, t);
@@ -1439,7 +1485,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       const bendW = Math.min(1, bodySit + popUpS);
       const spineBend = Math.max(0, lookPitchEff - 0.45) * 0.5 * bendW;
       const torsoBob = Math.sin(t * 0.7) * 0.004 * bodySit;
-      torsoMesh.visible = true;
+      torsoMesh.visible = !monkeyMode;
       torsoMesh.scale.set(1, 1, 1);
       torsoMesh.position.set(
         0,
@@ -1461,7 +1507,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       const portraitView = camera.aspect < 1;
       const legSpread = portraitView ? 0.86 : 1;
       const feetFade = THREE.MathUtils.smoothstep(popUp, 0.28, 0.72);
-      const legsVisible = (legSitS > 0.015 || popUpS > 0.02) && popUp < 0.95;
+      const legsVisible = (legSitS > 0.015 || popUpS > 0.02) && popUp < 0.95 && !monkeyMode;
       for (let li = 0; li < legRigs.length; li++) {
         const leg = legRigs[li]!;
         leg.thigh.visible = legsVisible;
@@ -1585,6 +1631,24 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         }
       }
       const portrait = camera.aspect < 1;
+      if (monkeyMode) {
+        // Third-person prototype camera: behind and above the board, monkey
+        // fully in frame, horizon kept level, subtle roll following the board.
+        const fwdX = Math.sin(yaw);
+        const fwdZ = -Math.cos(yaw);
+        const dist = portrait ? 4.4 : 3.3;
+        const height = portrait ? 2.15 : 1.6;
+        camera.position.set(
+          px - fwdX * dist,
+          boardGroup.position.y + height,
+          pz - fwdZ * dist,
+        );
+        camera.up.set(0, 1, 0);
+        const focusY = boardGroup.position.y + 0.42 + 0.35 * popUp;
+        camera.lookAt(px + fwdX * 0.6, focusY, pz + fwdZ * 0.6);
+        camera.rotateZ(-board.roll * 0.25 - poseLean * 0.25);
+        camera.updateMatrixWorld(true);
+      } else {
       // First-person head on the board: the camera rides at the head of the
       const proneY = 0.42; // ~0.35 above deck
       const sitY = 0.92; // ~0.85 above deck
@@ -1648,19 +1712,17 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         (-board.roll * 0.30 - poseLean * 0.42 - Math.sin(turtleRoll) * 0.22) * (1 - 0.7 * lookBack),
       );
       camera.updateMatrixWorld(true);
+      }
 
-      // simDt < 0 means "caller did not supply one": fall back to frame dt.
-      // An explicit 0 freezes pose / stroke animation (review still captures).
-      const animDt = simDt >= 0 ? simDt : dt;
       stepMovement(animDt, t);
 
       // Hands disappear from view as the pop-up rises to standing height;
       // feet fade in on the deck once the surfer is standing.
-      const armsVisible = popUp < 0.58;
+      const armsVisible = popUp < 0.58 && !monkeyMode;
       leftArm.group.visible = armsVisible;
       rightArm.group.visible = armsVisible;
       const feetOpacity = THREE.MathUtils.smoothstep(popUp, 0.28, 0.72);
-      feetGroup.visible = feetOpacity > 0.01;
+      feetGroup.visible = feetOpacity > 0.01 && !monkeyMode;
       footMaterial.opacity = feetOpacity;
       footOutlineMat.opacity = 0.72 * feetOpacity;
       shinMaterial.opacity = feetFade;
@@ -1682,7 +1744,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       const accelReach = THREE.MathUtils.clamp(mov.acceleration * 0.12, -0.04, 0.05);
       const cycleParams = new Array<number>(10).fill(0);
 
-      for (let idx = 0; idx < 2; idx++) {
+      if (monkeyMode) {
+        // No first-person hands in the monkey view: no phantom finger foam.
+        for (let k = 0; k < 20; k++) handSplashUniform[k]!.set(0, 0, 0.01, 0);
+      }
+      for (let idx = 0; idx < (monkeyMode ? 0 : 2); idx++) {
         const rig = idx === 0 ? leftArm : rightArm;
         const rawU = mov.strokePhase + (rig.side > 0 ? mov.armOffset : 0);
         const u = rawU - (warpA * Math.sin(rawU * Math.PI * 2)) / (Math.PI * 2);
@@ -1749,6 +1815,28 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
             const k = kick * (0.6 + 0.4 * Math.max(0, alt));
             bodySplashUniform[4 + li]!.set(foot.x, foot.z, 0.13 + 0.11 * k, 0.85 * k * (1 - 0.25 * bodyNight));
           }
+        }
+      }
+
+      // Monkey kick/paddle splash at the monkey's own foot positions.
+      if (monkeyMode && monkey) {
+        const mk = Math.max(
+          kick,
+          THREE.MathUtils.clamp((externalMovement?.effort ?? 0) * 0.35 - 0.2, 0, 0.9),
+        );
+        if (mk > 0.06) {
+          bodySplashUniform[4]!.set(
+            monkey.footWorld[0]!.x,
+            monkey.footWorld[0]!.z,
+            0.11 + 0.1 * mk,
+            0.75 * mk,
+          );
+          bodySplashUniform[5]!.set(
+            monkey.footWorld[1]!.x,
+            monkey.footWorld[1]!.z,
+            0.11 + 0.1 * mk,
+            0.75 * mk,
+          );
         }
       }
 

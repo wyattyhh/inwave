@@ -84,3 +84,4 @@ Keep working through milestones without waiting to be told: dispatch next slice 
 - Agents do not screenshot-iterate: no capture loops, no acceptance matrices, no before/after strips. A visual task may take at most ONE final screenshot to sanity-check it is not broken/blank. Lucy screenshots harshly after merge to preview and sends concrete visual feedback for one fix round if needed.
 - Agents run typecheck + targeted tests for touched files; full suite (incl. soak) is Lucy's batch gate before push, not per task.
 - Rationale: screenshot iteration is the main credit/time sink; one harsh external check beats agent self-judged frames.
+- Lucy acceptance is player-view only: default forward camera as a visitor sees it (sit idle facing sea, drag-down turn, auto-chase, ride, paddle-back; landscape + portrait; noon + night). No debug angles, no down-45/down-80 matrices. If it does not read in the player's forward view, it fails regardless of agent acceptance shots.

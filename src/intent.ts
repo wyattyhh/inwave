@@ -16,6 +16,8 @@ export interface IntentState {
   distance: number;
   /** Smoothed pointer speed (reference widths per second, 0..4). */
   pointerSpeed: number;
+  /** Low-passed horizontal drag offset in reference widths (+right, -left). */
+  offsetX: number;
   /** Smoothed forward paddle throttle 0..1. */
   forward: number;
   /** Smoothed lateral positioning steer -1..1. */
@@ -36,6 +38,7 @@ export function createIntent(): IntentState {
     dirY: 0,
     distance: 0,
     pointerSpeed: 0,
+    offsetX: 0,
     forward: 0,
     lateral: 0,
     turn: 0,
@@ -90,6 +93,10 @@ export function stepIntent(prev: IntentState, input: DragFrame, dt: number): Int
   const dirY = prev.dirY + (dy - prev.dirY) * k;
   const distance = prev.distance + ((active ? input.distance : 0) - prev.distance) * k;
   const pointerSpeed = prev.pointerSpeed + (input.speed - prev.pointerSpeed) * (1 - Math.exp(-step * 8));
+  // Low-pass the horizontal offset so look-back / angle targets never inherit
+  // per-frame pointer noise; the dead zone is applied later by glanceAmount.
+  const targetOffsetX = active && input.refPx > 0 ? input.dx / input.refPx : 0;
+  const offsetX = prev.offsetX + (targetOffsetX - prev.offsetX) * (1 - Math.exp(-step * 10));
   const release = prev.release + ((active ? 0 : 1) - prev.release) * kr;
 
   return {
@@ -99,6 +106,7 @@ export function stepIntent(prev: IntentState, input: DragFrame, dt: number): Int
     dirY,
     distance,
     pointerSpeed,
+    offsetX,
     forward,
     lateral,
     turn,

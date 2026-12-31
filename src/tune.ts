@@ -21,6 +21,8 @@ export const TUNE_GROUPS = [
   "Wave generation",
   "Scene",
   "Feel",
+  "Chase & glance",
+  "Landmarks",
   "Sound & atmosphere",
 ] as const;
 
@@ -73,6 +75,22 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   { key: "gazeYawRange", label: "Gaze yaw range (rad)", group: "Feel", min: 0.3, max: 1.4, step: 0.02 },
   { key: "gazePitchRange", label: "Gaze pitch range (rad)", group: "Feel", min: 0.2, max: 1.1, step: 0.02 },
   { key: "pushOverHeight", label: "Push-over height (m)", group: "Feel", min: 0.4, max: 2.5, step: 0.05 },
+  { key: "sitShuffleScale", label: "Seated shuffle speed", group: "Feel", min: 0.15, max: 1, step: 0.05 },
+  // Chase & glance
+  { key: "glanceMaxYaw", label: "Glance cap (rad)", group: "Chase & glance", min: 0.4, max: 2.2, step: 0.02 },
+  { key: "glanceBias", label: "Peak head bias (rad)", group: "Chase & glance", min: 0, max: 0.4, step: 0.01 },
+  { key: "chaseAngleMax", label: "Takeoff angle cap (rad)", group: "Chase & glance", min: 0, max: 1.05, step: 0.01 },
+  { key: "chaseEffort", label: "Auto-chase effort x", group: "Chase & glance", min: 0.6, max: 1.3, step: 0.01 },
+  { key: "chaseMaxTime", label: "Chase timeout (s)", group: "Chase & glance", min: 2, max: 12, step: 0.1 },
+  // Landmarks
+  { key: "shoreDistance", label: "Shore distance (m)", group: "Landmarks", min: 120, max: 320, step: 5 },
+  { key: "shoreSize", label: "Shore size x", group: "Landmarks", min: 0.4, max: 2.2, step: 0.05 },
+  { key: "headlandDistance", label: "Headland distance (m)", group: "Landmarks", min: 260, max: 640, step: 10 },
+  { key: "headlandSize", label: "Headland size x", group: "Landmarks", min: 0.3, max: 2.2, step: 0.05 },
+  { key: "islandDistance", label: "Island distance (m)", group: "Landmarks", min: 240, max: 640, step: 10 },
+  { key: "islandSize", label: "Island size x", group: "Landmarks", min: 0.3, max: 2.2, step: 0.05 },
+  { key: "landmarkHaze", label: "Landmark haze", group: "Landmarks", min: 0, max: 1, step: 0.02 },
+  { key: "landmarkLights", label: "Landmark night lights", group: "Landmarks", min: 0, max: 1, step: 0.05 },
   // Sound & atmosphere
   { key: "soundVolume", label: "Ocean sound volume", group: "Sound & atmosphere", min: 0, max: 1, step: 0.02 },
   { key: "nightLift", label: "Night lift", group: "Sound & atmosphere", min: 0.7, max: 1.6, step: 0.02 },

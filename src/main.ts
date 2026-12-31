@@ -258,6 +258,8 @@ function frame(now: number) {
       bodyYaw: pose.bodyYaw,
       popUp: pose.popUp,
       roll: pose.roll,
+      sit: pose.sit,
+      kick: pose.kick,
       mode: surfer.mode,
     });
 
@@ -289,6 +291,10 @@ function frame(now: number) {
       reviewState.strokes = surfer.paddleBack?.strokesDone ?? 0;
       reviewState.encounter = surfer.encounter?.kind ?? "";
       reviewState.roll = pose.roll;
+      reviewState.sit = pose.sit;
+      reviewState.kick = pose.kick;
+      reviewState.chaseAngle = surfer.chaseAngle;
+      reviewState.turnBack = surfer.turnBack;
       reviewState.strokePhase = scene.getStrokePhase();
       reviewState.hint = hintState.phase;
       reviewState.sound = soundState.enabled;

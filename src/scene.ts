@@ -18,12 +18,92 @@ import {
   type WaveField,
 } from "./wave.ts";
 import { MAX_WAVES, packWaves, seaHeightGlsl, waveFieldGlsl } from "./render/wave-glsl.ts";
+import { createLandmarkField } from "./landmark-mesh.ts";
 
 const WAVE_GLSL = waveFieldGlsl();
 const SEA_GLSL = seaHeightGlsl();
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
+const BODY_UP = new THREE.Vector3(0, 1, 0);
+const bodySegDir = new THREE.Vector3();
+const legWaterPoints = Array.from({ length: 4 }, () => new THREE.Vector3());
+const legTintLocal = Array.from({ length: 2 }, () => new THREE.Vector3());
+const legTintWorld = new THREE.Vector3();
+const legWaterProbe = new THREE.Vector3();
+function placeSegment(
+  mesh: THREE.Mesh,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  geomLen = 0,
+): void {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  mesh.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+  bodySegDir.set(dx / len, dy / len, dz / len);
+  mesh.quaternion.setFromUnitVectors(BODY_UP, bodySegDir);
+  // Fit a capsule of known total length to the segment so limb joints never
+  // open a gap when the pose blends (sitting <-> tucked prone).
+  if (geomLen > 0) mesh.scale.set(1, len / geomLen, 1);
+}
+// Smooth lofted limb (tapered elliptical rings along +Y with rounded caps) so
+// a boardshort thigh reads as a real thigh instead of a capsule stick.
+function makeLimbGeometry(
+  length: number,
+  profile: readonly (readonly [number, number])[],
+  radial: number,
+  flatten: number,
+): THREE.BufferGeometry {
+  const rows = 16;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  const radiusAt = (t: number): number => {
+    let i = 0;
+    while (i < profile.length - 2 && t > profile[i + 1]![0]!) i++;
+    const a = profile[i]!;
+    const b = profile[i + 1]!;
+    const u = THREE.MathUtils.clamp((t - a[0]!) / Math.max(1e-5, b[0]! - a[0]!), 0, 1);
+    const sm = u * u * (3 - 2 * u);
+    return a[1]! + (b[1]! - a[1]!) * sm;
+  };
+  for (let i = 0; i <= rows; i++) {
+    const t = i / rows;
+    const r = Math.max(0.001, radiusAt(t));
+    for (let j = 0; j < radial; j++) {
+      const a = (j / radial) * Math.PI * 2;
+      pos.push(Math.cos(a) * r, (t - 0.5) * length, Math.sin(a) * r * flatten);
+    }
+  }
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < radial; j++) {
+      const a = i * radial + j;
+      const b = i * radial + ((j + 1) % radial);
+      const c = (i + 1) * radial + j;
+      const d = (i + 1) * radial + ((j + 1) % radial);
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const capTop = pos.length / 3;
+  pos.push(0, length * 0.5 + radiusAt(1) * 0.35, 0);
+  const capBot = capTop + 1;
+  pos.push(0, -length * 0.5 - radiusAt(0) * 0.35, 0);
+  for (let j = 0; j < radial; j++) {
+    const j1 = (j + 1) % radial;
+    idx.push(rows * radial + j, capTop, rows * radial + j1);
+    idx.push(j1, capBot, j);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
 const WARM_LIGHT = new THREE.Color(1.0, 0.84, 0.66);
 const MOON_LIGHT = new THREE.Color(0.62, 0.76, 1.0);
 const MOON_AMBIENT = new THREE.Color(0.34, 0.48, 0.72);
@@ -74,6 +154,7 @@ uniform float uGlitterStrength;
 uniform float uWaveFade;
 uniform float uStarAlpha;
 uniform vec4 uHandSplash[20]; // per hand: 4 finger-entry puffs + 1 palm contact patch + 5 wake churn patches
+uniform vec4 uBodySplash[8]; // seated leg waterline contact + feet-kick splash patches
 uniform vec2 uBoardPos;
 uniform float uBoardYaw;
 varying vec3 vWorld;
@@ -405,6 +486,21 @@ void main() {
     }
   }
 
+  // Seated leg waterline contact foam and feet-kick splash patches.
+  for (int bIdx = 0; bIdx < 8; bIdx++) {
+    vec4 bs = uBodySplash[bIdx];
+    if (bs.w > 0.01) {
+      float dBody = length(vWorld.xz - bs.xy);
+      float bodyNoise = noise2(vWorld.xz * 72.0 + vec2(uTime * 1.5, -uTime * 1.3)) * 0.62 +
+        noise2(vWorld.xz * 165.0 - vec2(uTime * 2.2, uTime * 1.8)) * 0.38;
+      float brad = bs.z * (0.86 + 0.32 * bodyNoise);
+      float bOuter = 1.0 - smoothstep(brad * 0.70, brad * 0.98, dBody);
+      float bCore = 1.0 - smoothstep(0.0, brad * 0.50, dBody);
+      float bAlpha = bOuter * (0.56 + 0.30 * smoothstep(0.42, 0.54, bodyNoise) + 0.24 * bCore) * bs.w;
+      col = mix(col, uFoam, clamp(bAlpha, 0.0, 0.95));
+    }
+  }
+
   // Warm low-sun sheen / broad moonlit sheen on open water (kept broad and
   // restrained so the wave silhouette and whitewater structure stay readable).
   vec3 sunDir = normalize(uSunDir);
@@ -583,6 +679,8 @@ export type SurferMovementMode =
   | "POSITIONING"
   | "TURNING"
   | "PADDLE"
+  | "LIE_DOWN"
+  | "CHASE"
   | "TAKEOFF"
   | "RIDING"
   | "PUSH_OVER"
@@ -612,6 +710,10 @@ export interface SurferViewState {
   bodyYaw: number;
   popUp: number;
   roll: number;
+  /** Sitting blend 0 (prone) .. 1 (sitting on the board facing the sea). */
+  sit: number;
+  /** Feet-kick pulse 0..1 during the lie-down start. */
+  kick: number;
   mode: SurferMovementMode;
 }
 
@@ -674,9 +776,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   }
 
   const handSplashUniform = Array.from({ length: 20 }, () => new THREE.Vector4());
+  const bodySplashUniform = Array.from({ length: 8 }, () => new THREE.Vector4());
   const seaUniforms = {
     uTime: { value: 0 },
     uHandSplash: { value: handSplashUniform },
+    uBodySplash: { value: bodySplashUniform },
     uWaveFade: { value: 0 },
     uWaveCount: { value: 0 },
     uWaveCore: { value: waveCore },
@@ -728,6 +832,10 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   sky.frustumCulled = false;
   sky.renderOrder = -10;
   scene.add(sky);
+
+  // World-fixed distant landmarks (shore behind, headland left, island right).
+  const landmarkField = createLandmarkField();
+  scene.add(landmarkField.group);
 
   const sunLight = new THREE.DirectionalLight(0xfff2d2, 1.6);
   sunLight.position.set(20, 40, -30);
@@ -823,6 +931,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   toonRamp.generateMipmaps = false;
   toonRamp.needsUpdate = true;
   const skinMaterial = new THREE.MeshToonMaterial({ color: 0xc98f6c, gradientMap: toonRamp });
+  // Flat colour-block outfit: dark teal rashguard for torso and long sleeves,
+  // charcoal-teal boardshorts for thighs, skin only hands / feet / lower legs.
+  const rashMaterial = new THREE.MeshToonMaterial({ color: 0x1c4652, gradientMap: toonRamp });
+  const shortsMaterial = new THREE.MeshToonMaterial({ color: 0x12303b, gradientMap: toonRamp });
+  const bodySkinMaterial = new THREE.MeshToonMaterial({ color: 0xc98f6c, gradientMap: toonRamp });
 
   // Standing feet: flat-colour outlined feet on the deck, revealed by the
   // automatic pop-up and visible when looking down at the board.
@@ -897,12 +1010,114 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
   feetGroup.visible = false;
   boardGroup.add(feetGroup);
 
-  const leftArm = createArm(-1, skinMaterial);
-  const rightArm = createArm(1, skinMaterial);
+  const leftArm = createArm(-1, skinMaterial, rashMaterial);
+  const rightArm = createArm(1, skinMaterial, rashMaterial);
   boardGroup.add(leftArm.group, rightArm.group);
   boardGroup.updateMatrixWorld(true);
   bindArm(leftArm, boardGroup);
   bindArm(rightArm, boardGroup);
+
+  // --- First-person body presence: torso, straddling legs, soft shadows -----
+  const torsoGeometry = new THREE.CapsuleGeometry(0.17, 0.26, 4, 14);
+  torsoGeometry.scale(1.15, 1, 0.68);
+  const torsoMesh = new THREE.Mesh(torsoGeometry, rashMaterial);
+  torsoMesh.frustumCulled = false;
+  boardGroup.add(torsoMesh);
+
+  // Sitting legs: boardshort thighs slope from the hip down to knees at the
+  // waterline; shins stay submerged (only a faint underwater tint and a foam
+  // ring at the waterline), and the foot top / toes peek at the surface beside
+  // the board. Prone blends the same rig back along the tail for the kick.
+  const THIGH_GEOM_LEN = 0.42;
+  const thighGeometry = makeLimbGeometry(
+    THIGH_GEOM_LEN,
+    [
+      [0.0, 0.054],
+      [0.12, 0.071],
+      [0.3, 0.078],
+      [0.55, 0.072],
+      [0.78, 0.062],
+      [0.92, 0.056],
+      [1.0, 0.05],
+    ],
+    14,
+    0.92,
+  );
+  const kneeGeometry = new THREE.SphereGeometry(0.046, 14, 10);
+  kneeGeometry.scale(1, 0.88, 1.05);
+  interface LegRig {
+    side: number;
+    thigh: THREE.Mesh;
+    knee: THREE.Mesh;
+    foot: THREE.Mesh;
+    tint: THREE.Mesh | null;
+  }
+  const legRigs: LegRig[] = [];
+  for (const side of [-1, 1] as const) {
+    const thigh = new THREE.Mesh(thighGeometry, shortsMaterial);
+    const knee = new THREE.Mesh(kneeGeometry, bodySkinMaterial);
+    const foot = new THREE.Mesh(footGeo, bodySkinMaterial);
+    thigh.frustumCulled = false;
+    knee.frustumCulled = false;
+    foot.frustumCulled = false;
+    boardGroup.add(thigh, knee, foot);
+    legRigs.push({ side, thigh, knee, foot, tint: null });
+  }
+
+  const softShadowTexture = (() => {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext("2d")!;
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+    g.addColorStop(0, "rgba(0,0,0,0.62)");
+    g.addColorStop(0.55, "rgba(0,0,0,0.30)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  })();
+  // Faint underwater silhouette where each submerged shin / foot lies beside
+  // the board, drawn on the water surface like the rider shadow.
+  const legTintGeometry = new THREE.PlaneGeometry(0.24, 0.48);
+  legTintGeometry.rotateX(-Math.PI / 2);
+  for (const leg of legRigs) {
+    const tint = new THREE.Mesh(
+      legTintGeometry,
+      new THREE.MeshBasicMaterial({
+        map: softShadowTexture,
+        color: 0x04262f,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }),
+    );
+    tint.renderOrder = 1;
+    tint.visible = false;
+    scene.add(tint);
+    leg.tint = tint;
+  }
+
+  const deckShadowGeometry = new THREE.PlaneGeometry(1.0, 1.6);
+  deckShadowGeometry.rotateX(-Math.PI / 2);
+  const deckShadow = new THREE.Mesh(
+    deckShadowGeometry,
+    new THREE.MeshBasicMaterial({ map: softShadowTexture, transparent: true, opacity: 0.2, depthWrite: false }),
+  );
+  deckShadow.position.set(0, 0.104, 0.2);
+  deckShadow.renderOrder = 2;
+  boardGroup.add(deckShadow);
+
+  const riderWaterShadowGeometry = new THREE.PlaneGeometry(1.05, 1.9);
+  riderWaterShadowGeometry.rotateX(-Math.PI / 2);
+  const riderWaterShadow = new THREE.Mesh(
+    riderWaterShadowGeometry,
+    new THREE.MeshBasicMaterial({ map: softShadowTexture, transparent: true, opacity: 0.12, depthWrite: false }),
+  );
+  riderWaterShadow.renderOrder = 1;
+  scene.add(riderWaterShadow);
 
   // Movement layer state for arms (movement-inertia spec: input -> target
   // movement state -> actual movement state -> posture/animation). P02 pushes
@@ -949,6 +1164,8 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         : targetMode === "POSITIONING" ? 0.2
         : targetMode === "RIDING" ? 0.05
         : targetMode === "TAKEOFF" ? 0.85
+        : targetMode === "LIE_DOWN" ? 0.12
+        : targetMode === "CHASE" ? 1.05
         : targetMode === "TURNING" ? 0.42 + Math.min(0.3, Math.abs(targetTurn) * 0.2)
         : (0.46 + 0.2 * Math.sin(now * 0.23) + 0.12 * Math.sin(now * 0.371 + 1.7));
       const targetEffort = externalMovement?.effort ?? modeEffortDefault;
@@ -1074,7 +1291,11 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         waveMisc[i]!.set(packed.misc[o]!, packed.misc[o + 1]!, packed.misc[o + 2]!, packed.misc[o + 3]!);
       }
 
+      landmarkField.update(palette, currentParams);
       const view = mainView;
+      const sit = view ? THREE.MathUtils.clamp(view.sit, 0, 1) : 1;
+      const sitSmooth = sit * sit * (3 - 2 * sit);
+      const kick = view ? THREE.MathUtils.clamp(view.kick, 0, 1) : 0;
       const px = view ? view.x : 0;
       const pz = view ? view.z : 0;
       const yaw = view ? view.yaw : 0;
@@ -1110,7 +1331,136 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       contactShadow.position.set(px, heightAt(px, pz) + 0.008, pz);
       contactShadow.rotation.y = -yaw;
 
+      const bodyNight = THREE.MathUtils.smoothstep(palette.starAlpha, 0.25, 0.85);
+      const lerp = THREE.MathUtils.lerp;
+      // Board transform is final for this frame: legs/arms need current world
+      // positions to sit on the local waterline.
       boardGroup.updateMatrixWorld(true);
+      const localWaterAt = (lx: number, lz: number): number => {
+        legWaterProbe.set(lx, 0, lz).applyMatrix4(boardGroup.matrixWorld);
+        legWaterProbe.y = heightAt(legWaterProbe.x, legWaterProbe.z, t);
+        boardGroup.worldToLocal(legWaterProbe);
+        return legWaterProbe.y;
+      };
+
+      // Torso: upright rashguard block when sitting, lowered chest/back edge
+      // at the bottom of the frame when prone; shrinks away through the pop-up.
+      const torsoFade = 1 - THREE.MathUtils.smoothstep(popUp, 0.25, 0.62);
+      torsoMesh.visible = torsoFade > 0.01;
+      torsoMesh.scale.setScalar(Math.max(0.001, torsoFade));
+      const torsoBob = Math.sin(t * 0.7) * 0.004 * sitSmooth;
+      torsoMesh.position.set(
+        0,
+        lerp(0.22, 0.20, sitSmooth) + torsoBob,
+        lerp(0.34, (camera.aspect < 1 ? 0.98 : 0.56), sitSmooth),
+      );
+      torsoMesh.rotation.x = lerp(-1.25, -0.55, sitSmooth);
+
+      // Straddling legs: knees up with shins/feet in the water while sitting;
+      // during the lie-down kick they stay at the surface for the splash, then
+      // tuck back along the tail (out of the first-person view) when prone.
+      const legSit = THREE.MathUtils.clamp(sit + kick * 0.55, 0, 1);
+      const legSitS = legSit * legSit * (3 - 2 * legSit);
+      const legsVisible = popUp < 0.5 && legSitS > 0.015;
+      const portraitView = camera.aspect < 1;
+      const legSpread = portraitView ? 0.86 : 1;
+      for (let li = 0; li < legRigs.length; li++) {
+        const leg = legRigs[li]!;
+        leg.thigh.visible = legsVisible;
+        leg.knee.visible = legsVisible;
+        leg.foot.visible = legsVisible;
+        if (leg.tint) leg.tint.visible = legsVisible && legSitS > 0.05;
+        if (!legsVisible) continue;
+        const s = leg.side;
+        const alt = Math.sin(t * 9.0 + (s > 0 ? 0 : Math.PI));
+        const kickZ = kick * 0.05 * alt;
+        // Sit: hip on the deck near the tail, knee at the local waterline
+        // beside the rail, submerged shin invisible (tint + foam only), toes
+        // peeking at the surface ahead of the knee. Prone: legs tuck back
+        // along the tail out of the first-person view.
+        const hx = lerp(0.09, 0.085, legSitS) * s;
+        const hy = lerp(0.12, 0.18, legSitS);
+        const hz = lerp(0.50, 0.37, legSitS);
+        const kx = lerp(0.12, 0.35 * legSpread, legSitS) * s;
+        const kz = lerp(0.95, -0.08, legSitS) + kickZ * 0.35;
+        const ky = lerp(0.14, localWaterAt(kx, kz) + 0.03, legSitS) + kick * 0.03 * alt;
+        // Boardshorts stop just above the knee; the skin knee bridges the hem
+        // to the waterline (the shin itself stays submerged).
+        const tdx = kx - hx;
+        const tdy = ky - hy;
+        const tdz = kz - hz;
+        const tlen = Math.hypot(tdx, tdy, tdz) || 1;
+        const short = 0.045;
+        placeSegment(
+          leg.thigh,
+          hx,
+          hy,
+          hz,
+          kx - (tdx / tlen) * short,
+          ky - (tdy / tlen) * short,
+          kz - (tdz / tlen) * short,
+          THIGH_GEOM_LEN,
+        );
+        leg.knee.position.set(kx, ky, kz);
+        leg.knee.scale.setScalar(lerp(0.72, 1, legSitS));
+        // Foot: toes forward and slightly out, heel down so only the forefoot
+        // and toes break the surface (slow bob = occasionally peeking).
+        const fs = lerp(0.86, 0.7, legSitS);
+        const footRx = lerp(0, 0.55, legSitS) + kick * 0.1 * alt;
+        const footRy = lerp(Math.PI, -s * 0.4, legSitS);
+        // Toes up: only the toe row breaks the surface, bobbing slowly so it
+        // dips under and peeks out again.
+        const peek = 0.01 + 0.012 * Math.sin(t * 0.65 + (s > 0 ? 0.4 : 1.3)) + kick * 0.05 * alt;
+        const flatY = 1;
+        const toeTop = fs * (0.146 * Math.cos(footRx) + 0.155 * Math.sin(footRx));
+        const fx = lerp(0.13, 0.41 * legSpread, legSitS) * s;
+        const fz = lerp(1.30, -0.31, legSitS) + kickZ;
+        const fy = lerp(0.12, localWaterAt(fx, fz) + peek - toeTop, legSitS) + kick * 0.02 * alt;
+        leg.foot.position.set(fx, fy, fz);
+        leg.foot.rotation.set(footRx, footRy, 0);
+        leg.foot.scale.set(fs, fs * flatY, fs);
+        legWaterPoints[li * 2 + 1]!.set(kx, ky, kz);
+        legTintLocal[li]!.set((kx + fx) * 0.5, 0, (kz + fz) * 0.5);
+      }
+
+      // Soft body shadow on the deck, offset away from the sun in board space.
+      const sunLocalX = sunDir.x * Math.cos(yaw) + sunDir.z * Math.sin(yaw);
+      const sunLocalZ = -sunDir.x * Math.sin(yaw) + sunDir.z * Math.cos(yaw);
+      deckShadow.position.set(
+        -sunLocalX * 0.32,
+        0.104,
+        lerp(0.30, 0.15, sitSmooth) - sunLocalZ * 0.32,
+      );
+      deckShadow.scale.set(lerp(0.82, 0.98, sitSmooth), 1, lerp(1.02, 0.9, sitSmooth));
+      (deckShadow.material as THREE.MeshBasicMaterial).opacity =
+        0.22 * (1 - 0.5 * bodyNight) * (1 - popUp * 0.75) * (0.65 + 0.35 * sitSmooth);
+
+      // Soft rider shadow cast on the water beside the board.
+      const sunHorizLen = Math.hypot(sunDir.x, sunDir.z) || 1;
+      const shadowOffset = 0.55 + sitSmooth * 0.25;
+      const wsx = px - (sunDir.x / sunHorizLen) * shadowOffset;
+      const wsz = pz - (sunDir.z / sunHorizLen) * shadowOffset;
+      riderWaterShadow.position.set(wsx, heightAt(wsx, wsz) + 0.012, wsz);
+      riderWaterShadow.rotation.y = -yaw;
+      (riderWaterShadow.material as THREE.MeshBasicMaterial).opacity =
+        0.12 * (1 - 0.45 * bodyNight) * (1 - popUp * 0.7);
+
+      for (let li = 0; li < legRigs.length; li++) {
+        const leg = legRigs[li]!;
+        legWaterPoints[li * 2]!.copy(leg.foot.position).applyMatrix4(boardGroup.matrixWorld);
+        legWaterPoints[li * 2 + 1]!.applyMatrix4(boardGroup.matrixWorld);
+        if (leg.tint && leg.tint.visible) {
+          legTintWorld.copy(legTintLocal[li]!).applyMatrix4(boardGroup.matrixWorld);
+          leg.tint.position.set(
+            legTintWorld.x,
+            heightAt(legTintWorld.x, legTintWorld.z, t) + 0.012,
+            legTintWorld.z,
+          );
+          leg.tint.rotation.y = -yaw + leg.side * 0.06;
+          (leg.tint.material as THREE.MeshBasicMaterial).opacity =
+            0.62 * legSitS * (1 - 0.35 * bodyNight) * (1 - 0.55 * kick);
+        }
+      }
       const portrait = camera.aspect < 1;
       const wrapPi = (a: number): number => {
         let w = a % (Math.PI * 2);
@@ -1124,12 +1474,17 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       // standing height and settling back over the stance during the pop-up
       // so both feet stay ahead of the eye line when looking down.
       const proneY = portrait ? 0.70 : 0.58;
+      const sitY = portrait ? 1.22 : 1.03;
+      const sitZ = portrait ? 1.24 : 0.76;
       const standY = portrait ? 1.50 : 1.42;
-      const headBob = Math.sin(t * 0.7) * 0.012 * (1 - popUp * 0.6);
+      const baseY = proneY + (sitY - proneY) * sitSmooth;
+      const baseZ = (portrait ? 0.70 : 0.55) + (sitZ - (portrait ? 0.70 : 0.55)) * sitSmooth;
+      const headBob = Math.sin(t * 0.7) * 0.012 * (1 - popUp * 0.6)
+        + sitSmooth * Math.sin(t * 0.55 + 0.6) * 0.006;
       const camLocal = new THREE.Vector3(
         Math.sin(bodyDelta) * 0.06,
-        proneY + (standY - proneY) * popUp + headBob + trimShift * 0.02 * popUp,
-        (portrait ? 0.70 : 0.55) + popUp * (portrait ? 0.10 : 0.08) - trimShift * 0.08 * popUp,
+        baseY + (standY - baseY) * popUp + headBob + trimShift * 0.02 * popUp,
+        baseZ + popUp * (portrait ? 0.10 : 0.08) - trimShift * 0.08 * popUp,
       );
       // Head position follows the board's heading and heave, but not its roll:
       // the horizon stays level and calm even while a turtle-roll spins the
@@ -1146,7 +1501,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       // (pose.gazeYaw / gazePitch), so a turning board visibly swings into
       // frame and looking down in RIDING shows the board and feet.
       const lookYaw = view ? view.gazeYaw : yaw;
-      const lookPitch = view ? view.gazePitch : 0.135;
+      const lookPitch = view ? view.gazePitch : (sit > 0.5 ? 0.36 : 0.135);
       const breathYaw = lookYaw + Math.sin(t * 0.09) * 0.02;
       const cp = Math.cos(lookPitch);
       const lookDir = new THREE.Vector3(
@@ -1162,8 +1517,16 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
       );
       // Lean/roll tilts the horizon into turns and cutbacks. The turtle-roll
       // contributes only a smooth, bounded sway (sin of the roll angle) so the
-      // view rocks with the roll without ever flipping upside down.
-      camera.rotateZ(-board.roll * 0.30 - poseLean * 0.42 - Math.sin(turtleRoll) * 0.22);
+      // view rocks with the roll without ever flipping upside down. Looking
+      // back over the shoulder the head steadies: the roll mostly drops out so
+      // the incoming wave face reads level over the shoulder.
+      const gazeDelta = view
+        ? Math.atan2(Math.sin(view.gazeYaw - yaw), Math.cos(view.gazeYaw - yaw))
+        : 0;
+      const lookBack = Math.min(1, Math.abs(gazeDelta) / 1.6);
+      camera.rotateZ(
+        (-board.roll * 0.30 - poseLean * 0.42 - Math.sin(turtleRoll) * 0.22) * (1 - 0.7 * lookBack),
+      );
       camera.updateMatrixWorld(true);
 
       // simDt < 0 means "caller did not supply one": fall back to frame dt.
@@ -1206,7 +1569,7 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
         // Harder acceleration lengthens forward reach smoothly around the catch.
         const reachWindow = Math.max(0, 1 - cycleParams[8]! * 2.5);
         cycleParams[1]! -= accelReach * reachWindow;
-        poseArmAndHand(rig, cycleParams, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, animDt, boardGroup);
+        poseArmAndHand(rig, cycleParams, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, animDt, boardGroup, sit);
 
         // Foam slots: 4 finger waterline puffs + 1 palm boil + 5 wake trail patches.
         const base = idx * 10;
@@ -1241,6 +1604,30 @@ export function createScene(canvas: HTMLCanvasElement, params: Params) {
           }
         } else {
           for (let k = 0; k < 10; k++) handSplashUniform[base + k]!.set(0, 0, 0.01, 0);
+        }
+      }
+
+      // Seated leg waterline contact foam (knee / shin entry, peeking foot
+      // top) and feet-kick splash patches.
+      for (let bi = 0; bi < 8; bi++) bodySplashUniform[bi]!.set(0, 0, 0.01, 0);
+      if (legsVisible) {
+        for (let li = 0; li < legRigs.length; li++) {
+          const foot = legWaterPoints[li * 2]!;
+          const knee = legWaterPoints[li * 2 + 1]!;
+          const s = legRigs[li]!.side;
+          if (legSitS > 0.05) {
+            const vis = legSitS * (1 - 0.25 * bodyNight);
+            // Broken foam ring where the knee / shin enters the water.
+            bodySplashUniform[li]!.set(knee.x + s * 0.02, knee.z - 0.02, 0.05 + 0.012 * legSitS, 0.46 * vis);
+            bodySplashUniform[6 + li]!.set(knee.x - s * 0.028, knee.z + 0.03, 0.034 + 0.008 * legSitS, 0.32 * vis);
+            // Contact foam around the foot top breaking the surface.
+            bodySplashUniform[li + 2]!.set(foot.x, foot.z + 0.03, 0.048 + 0.014 * legSitS, 0.3 * vis);
+          }
+          if (kick > 0.05) {
+            const alt = Math.sin(t * 9.0 + (s > 0 ? 0 : Math.PI));
+            const k = kick * (0.6 + 0.4 * Math.max(0, alt));
+            bodySplashUniform[4 + li]!.set(foot.x, foot.z, 0.13 + 0.11 * k, 0.85 * k * (1 - 0.25 * bodyNight));
+          }
         }
       }
 

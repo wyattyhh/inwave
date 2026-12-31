@@ -45,6 +45,23 @@ export interface Params {
   // Atmosphere readability (live-tunable; defaults neutral 1)
   nightLift: number; // night sea/face/foam brightness multiplier
   sunsetWarmth: number; // dusk warmth multiplier
+  // Sitting shuffle (manual positioning while seated facing the sea)
+  sitShuffleScale: number; // fraction of paddleSpeed used for calm seated shuffles
+  // Auto catch-paddle + angled takeoff + look-back glance
+  glanceMaxYaw: number; // radians; cap on the look-back glance (~115 deg)
+  glanceBias: number; // radians; automatic head bias toward the nearest wave peak
+  chaseAngleMax: number; // radians; cap on angled takeoff offset from straight-to-shore
+  chaseEffort: number; // multiplier on paddleSpeed for the automatic catch paddle
+  chaseMaxTime: number; // seconds before a chase with no catch eases off and paddles back
+  // Distant world-fixed landmarks (orientation references)
+  shoreDistance: number; // metres shoreward (+z) to the shoreline
+  shoreSize: number; // scale of the shore silhouette (hotels, palms, land band)
+  headlandDistance: number; // metres to the left headland
+  headlandSize: number; // scale of the headland silhouette
+  islandDistance: number; // metres to the right island
+  islandSize: number; // scale of the island silhouette
+  landmarkHaze: number; // 0..1 haze blend toward the horizon colour
+  landmarkLights: number; // 0..1 night window / lighthouse light strength
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -83,6 +100,20 @@ export const DEFAULT_PARAMS: Params = {
   soundVolume: 0.35,
   nightLift: 1,
   sunsetWarmth: 1,
+  sitShuffleScale: 0.55,
+  glanceMaxYaw: 2.0,
+  glanceBias: 0.22,
+  chaseAngleMax: 0.7,
+  chaseEffort: 1.05,
+  chaseMaxTime: 6,
+  shoreDistance: 200,
+  shoreSize: 1,
+  headlandDistance: 480,
+  headlandSize: 1,
+  islandDistance: 420,
+  islandSize: 1,
+  landmarkHaze: 0.62,
+  landmarkLights: 1,
 };
 
 export function cloneParams(p: Params = DEFAULT_PARAMS): Params {

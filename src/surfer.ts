@@ -1,12 +1,18 @@
 // Surfer orchestrator: wires the separated physical layers required by
 // docs/movement-inertia.md:
 //   intent (continuous drag guidance)
-//   -> state machine (LINEUP / POSITIONING / TURNING / PADDLE / TAKEOFF / RIDING)
-//   -> locomotion (board speed/heading with inertia)
-//   -> pose (gaze/body/posture lag, automatic pop-up)
-// WaveInteraction (catch window) runs alongside and triggers TAKEOFF when
-// propulsion is established. Riding adds gaze steering, trim and a gentle
-// exit into automatic prone paddle-back. Pure TypeScript: no DOM, no Three.js.
+//   -> state machine (LINEUP sitting / POSITIONING / TURNING seated pull /
+//      LIE_DOWN kick start / CHASE automatic catch paddle / TAKEOFF / RIDING /
+//      PUSH_OVER / TURTLE_ROLL)
+//   -> locomotion (board speed/heading with inertia; the only owner of yaw)
+//   -> pose (gaze/body/posture lag, sitting <-> prone <-> standing, glance)
+//
+// Catch decision is the pull-back: once the seated turn toward shore commits,
+// the surfer lies down, kicks for initial thrust and automatically paddles
+// hard along the chosen line. Horizontal drag during the chase angles the
+// board and glances back over the same shoulder at the incoming wave; release
+// commits the angle and eases the gaze forward. A fresh pull-down aborts the
+// chase and turns back seaward. Pure TypeScript: no DOM, no Three.js.
 
 import type { DragFrame } from "./input.ts";
 import { createIntent, stepIntent, type IntentState } from "./intent.ts";
@@ -29,7 +35,13 @@ import {
   stepCatchWindow,
   type CatchState,
 } from "./catch-window.ts";
-import { BASE_GAZE_PITCH, createPose, stepPose, type PoseState } from "./pose.ts";
+import {
+  BASE_GAZE_PITCH,
+  SIT_GAZE_PITCH,
+  createPose,
+  stepPose,
+  type PoseState,
+} from "./pose.ts";
 import {
   RIDE,
   createRideState,
@@ -37,6 +49,14 @@ import {
   yawToward,
   type RideState,
 } from "./riding.ts";
+import {
+  amplifiedLook,
+  angleOffset,
+  chaseLook,
+  nearestApproachingPeak,
+  peakHeadBias,
+  seatedTurnGaze,
+} from "./glance.ts";
 import type { Params } from "./params.ts";
 import { sampleWave, waveCrestZ, waveSpeed, type Wave } from "./wave.ts";
 
@@ -75,6 +95,14 @@ export interface SurferState {
   encounter: WaveEncounter | null;
   /** Last wave already handled so it cannot trigger twice. */
   lastHandledWaveId: string | null;
+  /** Pre-set / committed angled-takeoff offset from straight-to-shore (rad, + right). */
+  chaseAngle: number;
+  /** Seconds since the seated turn committed (lie-down + automatic chase). */
+  chaseTime: number;
+  /** Seconds spent in the lie-down / kick start. */
+  lieTime: number;
+  /** True while an abort turn-back is rotating the board seaward. */
+  turnBack: boolean;
 }
 
 export type WaveEncounterKind = "push-over" | "turtle-roll";
@@ -99,6 +127,22 @@ export interface SurferStepResult {
 
 export const AUTO_STROKES = 2;
 export const AUTO_STROKE_DURATION = 0.85; // seconds per automatic stroke
+/** Lie-down + kick start duration before the automatic catch paddle takes over. */
+export const LIE_DOWN_DURATION = 0.95;
+/**
+ * Seated pull-around commit threshold: once the board has swung this far
+ * toward shore, releasing the pointer keeps the turn going to completion
+ * (a normal pull commits; a tiny accidental flick eases back to seaward).
+ */
+export const TURN_COMMIT_ANGLE = 0.15;
+
+export const CHASE = {
+  yawTau: 0.5,
+  maxYawRateScale: 0.85,
+  speedTauUp: 0.42,
+  speedTauDown: 0.6,
+  effort: 1.15,
+} as const;
 
 export function createSurfer(): SurferState {
   return {
@@ -117,7 +161,18 @@ export function createSurfer(): SurferState {
     paddleBack: null,
     encounter: null,
     lastHandledWaveId: null,
+    chaseAngle: 0,
+    chaseTime: 0,
+    lieTime: 0,
+    turnBack: false,
   };
+}
+
+/** Two feet kicks during the lie-down start (0..1 pulse envelope). */
+export function kickPulse(lieTime: number): number {
+  const k1 = Math.exp(-Math.pow((lieTime - 0.2) / 0.1, 2));
+  const k2 = Math.exp(-Math.pow((lieTime - 0.54) / 0.1, 2));
+  return Math.min(1, k1 + k2);
 }
 
 interface Candidate {
@@ -148,6 +203,15 @@ function selectCatchCandidate(
     }
   }
   return best;
+}
+
+function clamp(x: number, lo: number, hi: number): number {
+  return x < lo ? lo : x > hi ? hi : x;
+}
+
+function smoothstep(a: number, b: number, x: number): number {
+  const t = clamp((x - a) / Math.max(1e-6, b - a), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 function stepPaddleBack(
@@ -188,25 +252,29 @@ function stepPaddleBack(
     (AUTO_STROKES - strokesDone - (stroking ? strokePhase : 0)) * AUTO_STROKE_DURATION,
   );
   let targetSpeed = 0;
+  let desiredYaw = yawToward(dx, dz);
   if (stroking) {
     const base = clamp(dist / Math.max(0.45, remainingStrokes), 0.25, 5.5);
     targetSpeed = base * (0.55 + 0.75 * pull);
-  } else if (dist > 0.32) {
-    // Ease off into the anchor instead of shooting past it.
-    targetSpeed = clamp(dist * 1.1, 0.2, 3.2);
+  } else if (dist > 0.045) {
+    // Ease off into the anchor instead of shooting past it: speed tapers
+    // proportionally with distance so the approach converges without overshoot.
+    targetSpeed = dist > 0.35
+      ? clamp(dist * 1.1, 0, 3.2)
+      : clamp(dist * 0.5, 0.02, 0.16);
+  } else {
+    targetSpeed = 0;
+    desiredYaw = 0;
   }
-  if (dist <= 0.32) targetSpeed = 0;
-
-  const desiredYaw = dist > 0.06 ? yawToward(dx, dz) : prev.locomotion.yaw;
   const headingDot = Math.cos(wrapAngle(desiredYaw - prev.locomotion.yaw));
-  targetSpeed *= clamp(headingDot, 0.12, 1);
+  targetSpeed *= clamp(headingDot, 0, 1);
   const assist: AssistDrive = {
     targetSpeed,
     desiredYaw,
     maxYawRate: params.turnRate * 1.6,
     effort: stroking ? 0.35 + 0.7 * pull : 0.04,
     speedTauUp: 0.55,
-    speedTauDown: 0.55,
+    speedTauDown: dist < 0.6 ? 0.2 : 0.55,
     yawTau: 0.35,
   };
   let locomotion = stepLocomotion(prev.locomotion, {
@@ -227,16 +295,19 @@ function stepPaddleBack(
     anchorZ: pb.anchorZ,
     coasting,
   };
-  if (!stroking && dist <= 0.32 && locomotion.speed <= 0.75) {
-    // Settled back at the lineup anchor: hold position exactly (idle anchor).
+  const settledYaw = Math.abs(wrapAngle(locomotion.yaw)) < 0.03 && Math.abs(locomotion.yawRate) < 0.08;
+  if (!stroking && dist <= 0.045 && locomotion.speed <= 0.15 && settledYaw) {
+    // Settled back at the lineup anchor: hold position exactly (idle anchor),
+    // then sit back up smoothly into the sitting lineup pose.
     locomotion = {
       ...locomotion,
       x: pb.anchorX,
       z: pb.anchorZ,
       yaw: 0,
+      yawRate: 0,
+      yawRateTarget: 0,
       speed: 0,
       acceleration: 0,
-      yawRate: 0,
       effort: 0,
       turnCompleted: false,
     };
@@ -257,6 +328,9 @@ function stepPaddleBack(
     maxTurnRate: params.turnRate,
     gazePitchTarget: BASE_GAZE_PITCH,
     trimTarget: 0,
+    glanceTarget: 0,
+    sitTarget: mode === "LINEUP" ? 1 : 0,
+    kickTarget: 0,
   });
 
   return {
@@ -276,6 +350,10 @@ function stepPaddleBack(
       paddleBack: nextPaddleBack,
       encounter: null,
       lastHandledWaveId: prev.lastHandledWaveId,
+      chaseAngle: 0,
+      chaseTime: 0,
+      lieTime: 0,
+      turnBack: false,
     },
     takeoff: false,
   };
@@ -383,6 +461,9 @@ function stepRidingSurfer(
     maxTurnRate: params.turnRate,
     gazePitchTarget: gazeTargetPitch,
     trimTarget: ride.trim,
+    glanceTarget: 0,
+    sitTarget: 0,
+    kickTarget: 0,
   });
 
   return {
@@ -402,13 +483,13 @@ function stepRidingSurfer(
       paddleBack: null,
       encounter: null,
       lastHandledWaveId: prev.lastHandledWaveId,
+      chaseAngle: 0,
+      chaseTime: 0,
+      lieTime: 0,
+      turnBack: false,
     },
     takeoff: false,
   };
-}
-
-function clamp(x: number, lo: number, hi: number): number {
-  return x < lo ? lo : x > hi ? hi : x;
 }
 
 const ENCOUNTER = {
@@ -455,6 +536,43 @@ function findOncomingWave(
   return best;
 }
 
+/**
+ * Too late: the surfer is chasing shoreward and the whitewater/crest of an
+ * unhandled wave reaches them before the catch window establishes. The wave
+ * pushes them (no penalty); the automatic paddle-back then returns to lineup.
+ */
+function findTooLateWave(
+  field: WaveFieldLike,
+  prev: SurferState,
+  params: Params,
+  x: number,
+  z: number,
+  t: number,
+): OncomingHit | null {
+  const waves = field.activeWavesAt(t);
+  let best: OncomingHit | null = null;
+  let bestGap = Infinity;
+  for (const wave of waves) {
+    if (wave.id === prev.lastHandledWaveId) continue;
+    if (t > wave.endTime) continue;
+    const gap = waveCrestZ(wave, t) - z;
+    if (gap < -1.2 || gap > 0.8) continue;
+    const sample = sampleWave(wave, x, z, t);
+    const whitewater = sample.foam > 0.16 || sample.broken > 0.28 || gap > -0.25;
+    if (!whitewater) continue;
+    if (sample.height < 0.08 && sample.foam < 0.06) continue;
+    const metric = Math.abs(gap + 0.2);
+    if (metric >= bestGap) continue;
+    bestGap = metric;
+    best = {
+      wave,
+      sample,
+      kind: wave.height > params.pushOverHeight ? "turtle-roll" : "push-over",
+    };
+  }
+  return best;
+}
+
 function stepEncounter(
   prev: SurferState,
   input: DragFrame,
@@ -479,6 +597,7 @@ function stepEncounter(
     z,
     yaw,
     yawRate: 0,
+    yawRateTarget: 0,
     speed: 0,
     acceleration: 0,
     effort: turtle ? 0.12 : 0.34,
@@ -497,6 +616,9 @@ function stepEncounter(
     maxTurnRate: params.turnRate,
     gazePitchTarget: BASE_GAZE_PITCH,
     trimTarget: 0,
+    glanceTarget: 0,
+    sitTarget: 0,
+    kickTarget: 0,
   });
   // Turtle-roll sweeps one clean 360-degree roll under the wave; push-over
   // stays upright and just bobs over the crest.
@@ -521,6 +643,10 @@ function stepEncounter(
         paddleBack: null,
         encounter: { ...enc, elapsed },
         lastHandledWaveId: enc.waveId,
+        chaseAngle: 0,
+        chaseTime: 0,
+        lieTime: 0,
+        turnBack: false,
       },
       takeoff: false,
     };
@@ -555,6 +681,10 @@ function stepEncounter(
       paddleBack: pb,
       encounter: null,
       lastHandledWaveId: enc.waveId,
+      chaseAngle: 0,
+      chaseTime: 0,
+      lieTime: 0,
+      turnBack: false,
     };
     return { state: recovered, takeoff: false };
   }
@@ -570,6 +700,7 @@ function stepEncounter(
         speed: 0,
         acceleration: 0,
         yawRate: 0,
+        yawRateTarget: 0,
         effort: 0,
       },
       pose: nextPose,
@@ -584,6 +715,10 @@ function stepEncounter(
       paddleBack: null,
       encounter: null,
       lastHandledWaveId: enc.waveId,
+      chaseAngle: 0,
+      chaseTime: 0,
+      lieTime: 0,
+      turnBack: false,
     },
     takeoff: false,
   };
@@ -627,6 +762,10 @@ function beginEncounter(
     paddleBack: null,
     encounter,
     lastHandledWaveId: hit.wave.id,
+    chaseAngle: 0,
+    chaseTime: 0,
+    lieTime: 0,
+    turnBack: false,
   };
   return stepEncounter(base, input, step, t, params, intent, turnDisconnected, encounter);
 }
@@ -644,8 +783,8 @@ export function stepSurfer(
 
   const intent = stepIntent(prev.intent, input, step);
 
-  // Turn disconnect edge: a completed down-drag consumes the gesture until
-  // the pointer leaves the down sector (release or fresh up/diagonal drag).
+  // Turn disconnect edge: a completed pull consumes the gesture until the
+  // pointer leaves the down sector (release or fresh up/diagonal drag).
   let turnDisconnected = input.action === "turn" ? prev.turnDisconnected : false;
 
   // Automatic oncoming-wave handling owns the board until it finishes.
@@ -692,20 +831,85 @@ export function stepSurfer(
     prev = { ...prev, paddleBack: null };
   }
 
-  // Ride release after the caught wave dissipates: no failure, just float.
-  let baseMode: SurferMode = prev.mode;
+  // --- Resolve the surface state for this step -----------------------------
+  let mode: SurferMode = prev.mode;
+  let turnBack = prev.turnBack;
+  let chaseAngle = prev.chaseAngle;
+  let chaseTime = prev.chaseTime;
+  let lieTime = prev.lieTime;
+
+  // Fresh pull-down during the auto chase / lie-down aborts: give up, turn
+  // back seaward, return to manual sitting lineup control.
+  const abortChase = (mode === "LIE_DOWN" || mode === "CHASE") &&
+    input.action === "turn" && !turnDisconnected;
+  if (abortChase) {
+    mode = "TURNING";
+    turnBack = true;
+    chaseAngle = 0;
+    chaseTime = 0;
+    lieTime = 0;
+    turnDisconnected = false;
+  }
+
+  if (mode === "TURNING") {
+    if (turnBack) {
+      // Abort turn-back: returns to the seaward sitting lineup on its own,
+      // whether the pointer is held, released or moved.
+    } else if (input.active && input.dirY < -0.35) {
+      // Drag up during the seated pull aborts it: turn back to sitting facing
+      // the sea (no paddling off at an intermediate heading).
+      turnBack = true;
+      chaseAngle = 0;
+      chaseTime = 0;
+      lieTime = 0;
+    } else if (!input.active && Math.abs(wrapAngle(prev.locomotion.yaw)) < TURN_COMMIT_ANGLE) {
+      // Released before the pull committed: ease back to facing the sea.
+      turnBack = true;
+      chaseAngle = 0;
+      chaseTime = 0;
+      lieTime = 0;
+    }
+    // Otherwise the pull continues: held down, released after the commit
+    // threshold, or a sideways drag that pre-sets the takeoff angle.
+  } else if (mode !== "LIE_DOWN" && mode !== "CHASE" && mode !== "TAKEOFF") {
+    const resolved = resolveState(prev.mode === "TURNING" ? "LINEUP" : prev.mode, {
+      action: input.action,
+      turnDisconnected,
+      turnAtShore: isAtShore(prev.locomotion.yaw),
+      takeoff: false,
+    });
+    mode = resolved;
+    if (mode === "TURNING") {
+      turnBack = false;
+    }
+    chaseAngle = 0;
+    chaseTime = 0;
+    lieTime = 0;
+  }
+
+  // Ride release after the caught wave dissipates: no failure, just sit up.
   let baseCatch = prev.catch;
   let baseRideWave = prev.rideWave;
-  if (prev.mode === "TAKEOFF" && (!prev.rideWave || t > prev.rideWave.endTime)) {
-    baseMode = "LINEUP";
+  if (mode === "TAKEOFF" && (!prev.rideWave || t > prev.rideWave.endTime)) {
+    mode = "LINEUP";
     baseCatch = createCatchState();
     baseRideWave = null;
+    chaseAngle = 0;
+    turnBack = false;
+  }
+
+  if (mode === "LIE_DOWN") {
+    lieTime += step;
+    chaseTime += step;
+    if (lieTime >= LIE_DOWN_DURATION) mode = "CHASE";
+  } else if (mode === "CHASE") {
+    chaseTime += step;
   }
 
   // WaveInteraction: pick the wave whose face the surfer is on (keep the
   // current wave stable while the window is open).
   let candidate: Candidate | null = null;
-  if (baseMode === "TAKEOFF" && baseRideWave) {
+  if (mode === "TAKEOFF" && baseRideWave) {
     candidate = {
       wave: baseRideWave,
       sample: sampleWave(baseRideWave, prev.locomotion.x, prev.locomotion.z, t),
@@ -737,14 +941,6 @@ export function stepSurfer(
   let nextCatch = catchResult.state;
   const takeoffNow = catchResult.takeoff;
 
-  // State machine.
-  const modePre = resolveState(baseMode, {
-    action: input.action,
-    turnDisconnected,
-    turnAtShore: isAtShore(prev.locomotion.yaw),
-    takeoff: takeoffNow,
-  });
-
   // Wave propulsion from the catch window drives the board with inertia.
   let waveDrive: WaveDrive | null = null;
   if (candidate && nextCatch.phase !== "none") {
@@ -759,44 +955,250 @@ export function stepSurfer(
     }
   }
 
-  const locomotion = stepLocomotion(prev.locomotion, {
-    intent,
-    mode: modePre,
-    dt: step,
-    params,
-    waveDrive,
-  });
-
-  let mode: SurferMode = modePre;
-  if (locomotion.turnCompleted) {
-    turnDisconnected = true;
-    mode = resolveState(modePre, {
-      action: input.action,
-      turnDisconnected: true,
-      turnAtShore: true,
-      takeoff: takeoffNow,
+  // --- Locomotion ----------------------------------------------------------
+  let locomotion: LocomotionState;
+  if (mode === "LIE_DOWN" || mode === "CHASE") {
+    const chaseSpeed = Math.max(0.2, params.paddleSpeed * Math.max(0.2, params.chaseEffort));
+    let targetSpeed = chaseSpeed;
+    let effort: number = CHASE.effort;
+    if (mode === "LIE_DOWN") {
+      const progress = clamp(lieTime / LIE_DOWN_DURATION, 0, 1);
+      const pulse = kickPulse(lieTime);
+      targetSpeed = chaseSpeed * (0.34 + 0.38 * progress + 0.42 * pulse);
+      effort = 0.05 + 0.1 * pulse;
+    }
+    const assist: AssistDrive = {
+      targetSpeed,
+      desiredYaw: wrapAngle(Math.PI + chaseAngle),
+      maxYawRate: params.turnRate * CHASE.maxYawRateScale,
+      effort,
+      speedTauUp: CHASE.speedTauUp,
+      speedTauDown: CHASE.speedTauDown,
+      yawTau: CHASE.yawTau,
+    };
+    locomotion = stepLocomotion(prev.locomotion, {
+      intent,
+      mode,
+      dt: step,
+      params,
+      waveDrive,
+      assist,
+    });
+  } else if (mode === "TAKEOFF") {
+    locomotion = stepLocomotion(prev.locomotion, {
+      intent,
+      mode,
+      dt: step,
+      params,
+      waveDrive,
+    });
+  } else if (mode === "PADDLE" || mode === "POSITIONING") {
+    // Seated manual shuffle is calm and slow while facing seaward; full
+    // paddle capability applies along a partially-turned heading.
+    const shoreness = smoothstep(-0.1, 0.5, Math.cos(prev.locomotion.yaw));
+    const sitScale = clamp(params.sitShuffleScale, 0.05, 1);
+    const speedScale = 1 + (sitScale - 1) * shoreness;
+    locomotion = stepLocomotion(prev.locomotion, {
+      intent,
+      mode,
+      dt: step,
+      params,
+      waveDrive,
+      speedScale,
+    });
+  } else {
+    locomotion = stepLocomotion(prev.locomotion, {
+      intent,
+      mode,
+      dt: step,
+      params,
+      waveDrive,
+      turnBack,
+      turnCommitted: mode === "TURNING",
     });
   }
-  if (takeoffNow) {
+
+  // Turn completion: seated pull commits into lie-down + kick + auto chase;
+  // an abort turn-back completes into the sitting lineup facing the sea.
+  if (locomotion.turnCompleted) {
+    turnDisconnected = true;
+    if (turnBack) {
+      mode = "LINEUP";
+      turnBack = false;
+      chaseAngle = 0;
+      chaseTime = 0;
+      lieTime = 0;
+    } else if (mode === "TURNING") {
+      mode = "LIE_DOWN";
+      lieTime = 0;
+      chaseTime = 0;
+      chaseAngle = clamp(chaseAngle, -params.chaseAngleMax, params.chaseAngleMax);
+    }
+  }
+
+  if (takeoffNow && mode !== "LINEUP") {
     mode = "TAKEOFF";
     turnDisconnected = input.action === "turn" ? true : false;
+    turnBack = false;
+    chaseAngle = 0;
+    chaseTime = 0;
+    lieTime = 0;
   }
 
   let rideWave = baseRideWave;
   if (takeoffNow && candidate) rideWave = candidate.wave;
   if (mode !== "TAKEOFF" && mode !== "RIDING") rideWave = null;
 
-  // Pose layer: gaze leads, body delays, board follows by inertia.
-  let desiredYaw = locomotion.yaw;
-  if (mode === "TURNING") {
-    // Gaze leads the board by a readable, bounded angle so the board visibly
-    // sweeps its heading through frame instead of the camera snapping away.
-    const target = shoreTargetYaw(locomotion.yaw);
-    const diff = wrapAngle(target - locomotion.yaw);
-    desiredYaw = wrapAngle(locomotion.yaw + Math.sign(diff) * Math.min(Math.abs(diff), 0.62));
-  } else if (mode === "POSITIONING") {
-    desiredYaw = locomotion.yaw + intent.lateral * 0.55;
+  // --- Too-late whitewater push while chasing ------------------------------
+  if (mode === "CHASE" || mode === "LIE_DOWN") {
+    if (field) {
+      const hit = findTooLateWave(field, prev, params, locomotion.x, locomotion.z, t);
+      if (hit) {
+        const base: SurferState = {
+          ...prev,
+          mode,
+          intent,
+          locomotion,
+          catch: nextCatch,
+          turnDisconnected,
+          activeWaveId: candidate ? candidate.wave.id : null,
+          rideWave: null,
+          riding: null,
+          paddleBack: null,
+          encounter: null,
+          chaseAngle,
+          chaseTime,
+          lieTime,
+          turnBack: false,
+        };
+        return beginEncounter(base, input, step, t, params, intent, turnDisconnected, hit);
+      }
+    }
+    // Too early / outrun the wave: ease off and paddle back to lineup.
+    if (chaseTime >= Math.max(0.5, params.chaseMaxTime)) {
+      const pb: PaddleBackState = {
+        active: true,
+        strokesDone: 0,
+        strokePhase: 0,
+        anchorX: prev.lineupX,
+        anchorZ: prev.lineupZ,
+        coasting: false,
+      };
+      const base: SurferState = {
+        ...prev,
+        mode: "PADDLE",
+        intent,
+        locomotion,
+        pose: prev.pose,
+        catch: createCatchState(),
+        turnDisconnected,
+        activeWaveId: null,
+        rideWave: null,
+        riding: null,
+        paddleBack: pb,
+        encounter: null,
+        chaseAngle: 0,
+        chaseTime: 0,
+        lieTime: 0,
+        turnBack: false,
+      };
+      return stepPaddleBack(base, input, step, t, params, intent, turnDisconnected, pb);
+    }
   }
+
+  // --- Pose targets (gaze/body/posture; board yaw is never touched here) ----
+  const waves = field ? field.activeWavesAt(t) : [];
+  const peak = field ? nearestApproachingPeak(waves, locomotion.x, locomotion.z, t, 90) : null;
+  const bias = peak ? peakHeadBias(peak, locomotion.x, locomotion.z, locomotion.yaw, params) : 0;
+  const offsetX = intent.offsetX;
+  const maxYaw = Math.max(0.05, params.glanceMaxYaw);
+  const maxAngle = Math.max(0, params.chaseAngleMax);
+
+  let desiredYaw = locomotion.yaw;
+  let bodyTargetYaw: number | undefined;
+  let glanceTarget = 0;
+  let gazePitchTarget = BASE_GAZE_PITCH;
+  let sitTarget = 0;
+  let kickTarget = 0;
+
+  if (mode === "TURNING" && !turnBack) {
+    sitTarget = 1;
+    gazePitchTarget = SIT_GAZE_PITCH;
+    // Left/right during the pull pre-sets the angled-takeoff side.
+    if (input.active) {
+      chaseAngle = clamp(angleOffset(offsetX, maxAngle), -maxAngle, maxAngle);
+    }
+    const shoreTarget = Math.PI;
+    // Keep the incoming wave in view while the board rotates beneath: the head
+    // counter-rotates toward the nearest approaching peak, capped by glance.
+    let waveBearing: number | null = null;
+    if (peak) {
+      waveBearing = Math.atan2(peak.x - locomotion.x, -(peak.z - locomotion.z));
+    }
+    if (waveBearing !== null) {
+      const rel = wrapAngle(waveBearing - locomotion.yaw);
+      const track = clamp(rel, -maxYaw, maxYaw);
+      const manual = angleOffset(offsetX, maxYaw);
+      const w = Math.min(1, Math.abs(manual) / Math.max(0.2, maxYaw));
+      const amp = 1 + 0.8 * w;
+      // As the turn nears shore the head comes back around to the direction of
+      // travel, so the lie-down and kick start read forward (no late head snap).
+      const remaining = Math.PI - Math.abs(wrapAngle(locomotion.yaw));
+      const release = clamp(remaining / 0.55, 0, 1);
+      glanceTarget = clamp((track + manual * 0.35 + bias * amp) * release, -maxYaw, maxYaw);
+      desiredYaw = locomotion.yaw;
+    } else {
+      const tg = seatedTurnGaze(offsetX, bias, maxYaw, maxAngle, locomotion.yaw, shoreTarget);
+      desiredYaw = tg.desiredYaw;
+      glanceTarget = tg.glance;
+    }
+    // Torso/head lead the board slightly into the turn (gaze > body > board),
+    // while the board heading itself comes only from the movement layer.
+    bodyTargetYaw = wrapAngle(locomotion.yaw + clamp(locomotion.yawRate * 0.5, -0.5, 0.5));
+  } else if (mode === "TURNING" && turnBack) {
+    sitTarget = 1;
+    gazePitchTarget = SIT_GAZE_PITCH;
+    desiredYaw = locomotion.yaw;
+    bodyTargetYaw = locomotion.yaw;
+  } else if (mode === "LINEUP" || mode === "POSITIONING" || mode === "PADDLE") {
+    sitTarget = 1;
+    gazePitchTarget = SIT_GAZE_PITCH;
+    desiredYaw = mode === "POSITIONING" ? locomotion.yaw + intent.lateral * 0.55 : locomotion.yaw;
+    bodyTargetYaw = locomotion.yaw;
+  } else if (mode === "LIE_DOWN" || mode === "CHASE") {
+    sitTarget = 0;
+    // During the lie-down kick the eyes stay down on the deck/surface for the
+    // feet splash, then lift to the wave line as the chase settles prone.
+    gazePitchTarget = mode === "LIE_DOWN"
+      ? BASE_GAZE_PITCH + (SIT_GAZE_PITCH - BASE_GAZE_PITCH) * clamp(1 - lieTime / 0.65, 0, 1)
+      : BASE_GAZE_PITCH;
+    const activeDrag = input.active && input.action !== "turn";
+    if (activeDrag) {
+      const cl = chaseLook(offsetX, bias, maxYaw, maxAngle);
+      chaseAngle = clamp(cl.angle, -maxAngle, maxAngle);
+      desiredYaw = wrapAngle(Math.PI + chaseAngle);
+      glanceTarget = cl.glance;
+    } else {
+      // Release / consumed pull: the board keeps its committed line, the
+      // gaze eases back forward along it (with only the subtle peak bias).
+      desiredYaw = wrapAngle(Math.PI + chaseAngle);
+      glanceTarget = amplifiedLook(0, bias, maxYaw);
+    }
+    // Looking back over the shoulder lifts the eyes to the incoming wave face
+    // and crest instead of the water just ahead of the board.
+    if (mode === "CHASE") {
+      const lookBack = clamp(Math.abs(glanceTarget) / Math.max(0.2, maxYaw), 0, 1);
+      gazePitchTarget -= 0.3 * lookBack;
+    }
+    bodyTargetYaw = wrapAngle(Math.PI + chaseAngle);
+    if (mode === "LIE_DOWN") kickTarget = kickPulse(lieTime);
+  } else if (mode === "TAKEOFF") {
+    sitTarget = 0;
+    desiredYaw = locomotion.yaw;
+    bodyTargetYaw = locomotion.yaw;
+    gazePitchTarget = BASE_GAZE_PITCH;
+  }
+
   const pose = stepPose(prev.pose, {
     dt: step,
     mode,
@@ -808,8 +1210,12 @@ export function stepSurfer(
     acceleration: locomotion.acceleration,
     effort: locomotion.effort,
     maxTurnRate: params.turnRate,
-    gazePitchTarget: BASE_GAZE_PITCH,
+    gazePitchTarget,
     trimTarget: 0,
+    glanceTarget,
+    ...(bodyTargetYaw !== undefined ? { bodyTargetYaw } : {}),
+    sitTarget,
+    kickTarget,
   });
 
   // Automatic pop-up settles from TAKEOFF into standing RIDING once the
@@ -845,6 +1251,10 @@ export function stepSurfer(
       paddleBack: null,
       encounter: null,
       lastHandledWaveId: prev.lastHandledWaveId,
+      chaseAngle,
+      chaseTime,
+      lieTime,
+      turnBack,
     },
     takeoff: takeoffNow,
   };

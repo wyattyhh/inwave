@@ -172,7 +172,7 @@ test("M4 states are part of the state machine and hold until their own exit", as
 
   const html = await readFile("index.html", "utf8");
   assert.match(html, /inwave<\/span> · <a href="https:\/\/github\.com\/wyattyhh\/inwave"[^>]*>GitHub<\/a> · <span>Wyatt/);
-  assert.match(html, /id="hint"[^>]*>Drag up to paddle<\/div>/);
+  assert.match(html, /id="hint"[^>]*>Drag to paddle · pull down to turn for a wave<\/div>/);
   assert.match(html, /id="sound-toggle"[^>]*aria-label="Ocean sound off"[^>]*aria-pressed="false"[^>]*data-sound="off"/);
   assert.match(html, /#hint \{[^}]*pointer-events: none/);
   assert.match(html, /#corner \{[^}]*pointer-events: none/);

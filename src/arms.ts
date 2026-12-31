@@ -116,6 +116,45 @@ function buildGeometry(side: number): THREE.BufferGeometry {
   swAttr.normalized = true;
   geo.setAttribute("skinWeight", swAttr);
   geo.computeVertexNormals();
+
+  // Split triangles into a long-sleeve rashguard group (weights on upper arm /
+  // forearm, bones 0-1) and a bare hand group (wrist + fingers, bones >= 2).
+  // One index buffer keeps the original vertex/index counts; two draw groups
+  // give the sleeve its dark colour block and leave hands/lower wrist as skin.
+  const index = geo.getIndex()!;
+  const idx = index.array as Uint16Array;
+  const triCount = idx.length / 3;
+  const sleeveTris: number[] = [];
+  const skinTris: number[] = [];
+  const boneArmWeight = (v: number): number => {
+    let arm = 0;
+    let hand = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = sw[v * 4 + k]!;
+      if (w === 0) continue;
+      if (si[v * 4 + k]! <= 1) arm += w;
+      else hand += w;
+    }
+    return arm - hand;
+  };
+  for (let t = 0; t < triCount; t++) {
+    const a = idx[t * 3]!;
+    const b = idx[t * 3 + 1]!;
+    const c = idx[t * 3 + 2]!;
+    const score = boneArmWeight(a) + boneArmWeight(b) + boneArmWeight(c);
+    if (score > 0) {
+      sleeveTris.push(a, b, c);
+    } else {
+      skinTris.push(a, b, c);
+    }
+  }
+  const ordered = new Uint16Array(idx.length);
+  ordered.set(sleeveTris, 0);
+  ordered.set(skinTris, sleeveTris.length);
+  geo.setIndex(new THREE.BufferAttribute(ordered, 1));
+  geo.clearGroups();
+  if (sleeveTris.length > 0) geo.addGroup(0, sleeveTris.length, 0);
+  if (skinTris.length > 0) geo.addGroup(sleeveTris.length, skinTris.length, 1);
   return geo;
 }
 
@@ -223,6 +262,10 @@ const ARM_KEYS: readonly (readonly number[])[] = [
 
 const REST_VALUES = [0.45, -0.28, 0.105, 50.0, -10.0, 0.16, 0.08, 0.0, 0.03, 0.05];
 
+// Seated hands resting on the rails beside the knees: elbows out and back,
+// relaxed palms on the deck edge, forearms entering the frame from below.
+const SIT_ARM_VALUES = [0.255, -0.1, 0.125, -60.0, -70.0, 0.35, 0.16, 0.0, 0.12, 0.18];
+
 export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
   const n = ARM_KEYS.length;
   const f = (((u % 1) + 1) % 1) * n;
@@ -252,7 +295,11 @@ function solveElbow(S: THREE.Vector3, W: THREE.Vector3, pole: THREE.Vector3, l1:
   return out.copy(S).addScaledVector(dir, l1 * cosA).addScaledVector(vPole, l1 * sinA);
 }
 
-export function createArm(side: number, material: THREE.Material): ArmRig {
+export function createArm(
+  side: number,
+  material: THREE.Material,
+  sleeveMaterial: THREE.Material = material,
+): ArmRig {
   const group = new THREE.Group();
   const bones: THREE.Bone[] = [];
   for (let i = 0; i < ARM_BONE_COUNT; i++) {
@@ -262,7 +309,7 @@ export function createArm(side: number, material: THREE.Material): ArmRig {
     group.add(bone);
     bones.push(bone);
   }
-  const mesh = new THREE.SkinnedMesh(buildGeometry(side), material);
+  const mesh = new THREE.SkinnedMesh(buildGeometry(side), [sleeveMaterial, material]);
   mesh.frustumCulled = false;
   group.add(mesh);
 
@@ -300,7 +347,14 @@ export function bindArm(rig: ArmRig, boardGroup: THREE.Object3D): void {
   rig.mesh.bind(skeleton);
 }
 
-function computeCanonicalBoneMatrices(paramsArr: readonly number[], turnRate: number, widthScale: number, popUp: number, waterRefLocalY: number): void {
+function computeCanonicalBoneMatrices(
+  paramsArr: readonly number[],
+  turnRate: number,
+  widthScale: number,
+  popUp: number,
+  waterRefLocalY: number,
+  sit: number,
+): void {
   const wx = paramsArr[0]!;
   const wz = paramsArr[1]!;
   const wa = paramsArr[2]!;
@@ -312,9 +366,16 @@ function computeCanonicalBoneMatrices(paramsArr: readonly number[], turnRate: nu
   const mcp = paramsArr[8]!;
   const pip = paramsArr[9]!;
 
-  // Shoulder sits just below the bottom frame edge, slightly inboard of the board rail.
+  // Prone: shoulders just below the bottom frame edge, inboard of the rail.
+  // Sitting: shoulders rise with the torso so the upper arms and forearms
+  // enter the frame from the bottom corners (never cropped at the wrist).
   const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
-  vS.set(0.21 * widthScale + turnSpread * 0.3, 0.10, 0.12);
+  const sitS = THREE.MathUtils.clamp(sit, 0, 1);
+  vS.set(
+    (0.21 * (1 - sitS) + 0.19 * sitS) * widthScale + turnSpread * 0.3,
+    0.13 * (1 - sitS) + 0.42 * sitS,
+    0.13 * (1 - sitS) + 0.34 * sitS,
+  );
 
   vW.set(
     wx * widthScale + turnSpread * 0.5 - popUp * 0.05,
@@ -428,6 +489,7 @@ function crossingWorld(a: THREE.Vector3, b: THREE.Vector3, waterY: (x: number, z
 }
 
 const crossTmp = new THREE.Vector3();
+const sitBlendScratch = new Array<number>(10).fill(0);
 
 export function poseArmAndHand(
   rig: ArmRig,
@@ -439,8 +501,18 @@ export function poseArmAndHand(
   waterY: (x: number, z: number) => number,
   dt: number,
   boardGroup: THREE.Object3D,
+  sit = 0,
 ): void {
-  computeCanonicalBoneMatrices(paramsArr, turnRate * rig.side, widthScale, popUp, waterRefLocalY);
+  const sitS = THREE.MathUtils.clamp(sit, 0, 1);
+  let armParams: readonly number[] = paramsArr;
+  if (sitS > 0.001) {
+    const blended = sitBlendScratch;
+    for (let k = 0; k < 10; k++) {
+      blended[k] = paramsArr[k]! + (SIT_ARM_VALUES[k]! - paramsArr[k]!) * sitS;
+    }
+    armParams = blended;
+  }
+  computeCanonicalBoneMatrices(armParams, turnRate * rig.side, widthScale, popUp, waterRefLocalY, sitS);
 
   if (rig.side > 0) {
     for (let i = 0; i < ARM_BONE_COUNT; i++) rig.bones[i]!.matrix.copy(canonMats[i]!);

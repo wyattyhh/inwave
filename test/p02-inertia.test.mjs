@@ -71,7 +71,10 @@ test("locomotion: progressive acceleration, natural deceleration, smooth stop", 
   assert.ok(state.locomotion.speed < DEFAULT_PARAMS.paddleSpeed * 0.78, "no instant max speed");
   assert.ok(state.locomotion.acceleration > 0);
   state = run(state, drag(0, -200), 6.0);
-  assert.ok(state.locomotion.speed > DEFAULT_PARAMS.paddleSpeed * 0.94, `cruise ${state.locomotion.speed}`);
+  // Manual paddling while seated facing the sea is a calm, slow shuffle.
+  const shuffleCruise = DEFAULT_PARAMS.paddleSpeed * DEFAULT_PARAMS.sitShuffleScale;
+  assert.ok(state.locomotion.speed > shuffleCruise * 0.94, `cruise ${state.locomotion.speed}`);
+  assert.ok(state.locomotion.speed < DEFAULT_PARAMS.paddleSpeed * 0.7, "seated shuffle stays calm");
 
   // Release: coast with inertia, then come to an exact stop (no drift).
   const cruise = state.locomotion.speed;
@@ -136,8 +139,8 @@ test("diagonal drag positions sideways with forward component", () => {
   assert.equal(state.mode, "POSITIONING");
   state = run(state, diag, 1.4);
   assert.equal(state.mode, "POSITIONING");
-  assert.ok(state.locomotion.speed > 0.3, "diagonal paddle moves forward");
-  assert.ok(state.locomotion.x > 0.12, `lateral x ${state.locomotion.x}`);
+  assert.ok(state.locomotion.speed > 0.2, "diagonal paddle moves forward");
+  assert.ok(state.locomotion.x > 0.05, `lateral x ${state.locomotion.x}`);
   assert.ok(state.locomotion.z < -0.2, `forward z ${state.locomotion.z}`);
   assert.ok(state.locomotion.yaw > 0);
 });

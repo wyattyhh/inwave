@@ -27,6 +27,8 @@ export interface DragFrame {
   distance: number;
   /** Smoothed pointer speed in reference widths per second (0..4). */
   speed: number;
+  /** Reference drag distance in CSS pixels for this viewport. */
+  refPx: number;
   pressX: number;
   pressY: number;
   pointerId: number;
@@ -65,6 +67,7 @@ export function idleFrame(speed = 0, released = false): DragFrame {
     dirY: 0,
     distance: 0,
     speed,
+    refPx: 0,
     pressX: 0,
     pressY: 0,
     pointerId: -1,
@@ -84,7 +87,7 @@ export function buildDragFrame(
   pointerId = 0,
   released = false,
 ): DragFrame {
-  if (!active) return { ...idleFrame(0, released), pressX, pressY, pointerId };
+  if (!active) return { ...idleFrame(0, released), refPx: referenceDistance(viewportMin), pressX, pressY, pointerId };
   const ref = referenceDistance(viewportMin);
   const mag = Math.hypot(dx, dy);
   const action = classifyDrag(dx, dy);
@@ -102,6 +105,7 @@ export function buildDragFrame(
     dirY,
     distance,
     speed,
+    refPx: ref,
     pressX,
     pressY,
     pointerId,
@@ -119,6 +123,8 @@ export class PointerDrag {
   private lastY = 0;
   private lastTime = 0;
   private velocityPx = 0;
+  private smoothX = 0;
+  private smoothY = 0;
   private frame: DragFrame = idleFrame();
   private releasePending = false;
 
@@ -149,6 +155,8 @@ export class PointerDrag {
     this.lastY = e.clientY;
     this.lastTime = performance.now();
     this.velocityPx = 0;
+    this.smoothX = 0;
+    this.smoothY = 0;
     this.releasePending = false;
     try {
       this.el.setPointerCapture(e.pointerId);
@@ -169,10 +177,15 @@ export class PointerDrag {
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     this.lastTime = now;
+    // Low-pass the drag vector so pointer jitter never reaches steering or
+    // glance targets (dead zone lives in classifyDrag; this is the noise filter).
+    const k = 1 - Math.exp(-dt / 0.05);
+    this.smoothX += (e.clientX - this.pressX - this.smoothX) * k;
+    this.smoothY += (e.clientY - this.pressY - this.smoothY) * k;
     this.frame = buildDragFrame(
       true,
-      e.clientX - this.pressX,
-      e.clientY - this.pressY,
+      this.smoothX,
+      this.smoothY,
       this.velocityPx,
       this.viewportMin(),
       this.pressX,
@@ -199,6 +212,8 @@ export class PointerDrag {
     this.pointerId = null;
     this.releasePending = true;
     this.velocityPx = 0;
+    this.smoothX = 0;
+    this.smoothY = 0;
     this.frame = idleFrame(0, true);
   }
 

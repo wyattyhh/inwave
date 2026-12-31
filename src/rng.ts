@@ -24,7 +24,11 @@ export function mulberry32(seed: number): Rng {
 }
 
 export function rngFromSeed(seed: string | number): Rng {
-  return mulberry32(typeof seed === "string" ? hashSeed(seed) : seed);
+  // Always hash the string form. WaveField labels waves with String(seed),
+  // so numeric seed 42 and string seed "42" must draw from one stream —
+  // otherwise the same world ID prefix would describe two different wave
+  // sequences (proven by test/rng-determinism.test.mjs).
+  return mulberry32(hashSeed(String(seed)));
 }
 
 export function range(rng: Rng, min: number, max: number): number {

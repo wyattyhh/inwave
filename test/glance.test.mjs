@@ -149,6 +149,34 @@ test("chaseLook: one drag angles the board and turns the gaze further over the s
   assert.ok(biasedFull.glance > MAX_YAW - 0.08, `bias fades at full drag ${biasedFull.glance}`);
 });
 
+test("angle cap independence: the board angle channel is capped by chaseAngleMax only", () => {
+  // ?tune can cross the caps (chaseAngleMax up to 1.05, glanceMaxYaw down to
+  // 0.4); the glance cap must never silently flatten the committed takeoff
+  // line. Each channel respects only its own cap.
+  const yaw = 0.4;
+  const ang = 1.05;
+  const full = chaseLook(9, 0, yaw, ang);
+  assert.equal(full.angle, ang, "chaseLook full drag uses its own angle cap");
+  assert.ok(full.glance <= yaw + 1e-9, "glance still capped by the glance cap");
+  // Mid-drag and sweep: the angle channel tracks angleOffset exactly.
+  const mid = chaseLook(0.5, 0, yaw, ang);
+  assert.equal(mid.angle, angleOffset(0.5, ang));
+  for (let x = 0; x <= 1.2; x += 0.05) {
+    const r = chaseLook(x, 0, yaw, ang);
+    assert.ok(
+      Math.abs(r.angle - angleOffset(x, ang)) < 1e-9,
+      `chaseLook angle at offset ${x}: ${r.angle} vs ${angleOffset(x, ang)}`,
+    );
+  }
+  // The seated-turn pre-set is capped by its own angle cap too.
+  const st = seatedTurnGaze(9, 0, yaw, ang, 0.6, Math.PI);
+  assert.equal(st.angle, ang, "seatedTurnGaze pre-set uses its own angle cap");
+  // Defaults are unaffected: angle cap < glance cap, full look-back contract intact.
+  const d = chaseLook(9, 0, MAX_YAW, MAX_ANGLE);
+  assert.equal(d.angle, MAX_ANGLE);
+  assert.ok(d.look > (150 * Math.PI) / 180 && d.look < Math.PI);
+});
+
 test("seatedTurnGaze: board lead toward shore eases out as a manual glance grows", () => {
   const base = seatedTurnGaze(0, 0, MAX_YAW, MAX_ANGLE, 0, Math.PI);
   assert.ok(base.desiredYaw > 0 && base.desiredYaw <= GLANCE.turnLead + 1e-9);

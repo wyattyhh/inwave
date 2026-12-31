@@ -139,8 +139,12 @@ export function chaseLook(
   maxAngle: number,
 ): ChaseLook {
   const cap = Math.max(0, maxYaw);
+  // The board angle and the head glance are independent channels with
+  // independent caps (chaseAngleMax / glanceMaxYaw); neither may clamp the
+  // other (tuning can cross them: chaseAngleMax up to 1.05, glanceMaxYaw 0.4).
+  const angleCap = Math.max(0, maxAngle);
   const manual = manualLookOffset(offsetNorm, cap);
-  const angle = clamp(angleOffset(offsetNorm, maxAngle), -cap, cap);
+  const angle = clamp(angleOffset(offsetNorm, angleCap), -angleCap, angleCap);
   // The automatic peak bias is full near the centre and fades as the manual
   // look reaches the cap, so it never pulls a committed look-back off the wave.
   const w = Math.min(1, Math.abs(manual) / Math.max(0.2, cap));
@@ -178,6 +182,8 @@ export function seatedTurnGaze(
   const diff = wrapAngle(shoreTarget - boardYaw);
   const lead = Math.sign(diff) * Math.min(Math.abs(diff), GLANCE.turnLead);
   const glance = amplifiedLook(manual, bias, cap);
-  const angle = clamp(angleOffset(offsetNorm, maxAngle), -cap, cap);
+  // Pre-set angled takeoff: capped by chaseAngleMax only, never by the glance cap.
+  const angleCap = Math.max(0, maxAngle);
+  const angle = clamp(angleOffset(offsetNorm, angleCap), -angleCap, angleCap);
   return { desiredYaw: wrapAngle(boardYaw + lead * (1 - w)), glance, angle };
 }

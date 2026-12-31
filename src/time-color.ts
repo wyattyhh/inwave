@@ -5,6 +5,19 @@
 //
 // Palette RGB values are linear scene colours (Three.js working space), not
 // display hex. The readability floors and ceilings are asserted in tests.
+//
+// Curve design notes (dusk-fix round):
+// - The horizon red no longer falls off a cliff after the DUSK anchor. A
+//   LATE_DUSK ember anchor at 19.0 carries the warm remnant so the red decays
+//   in two eased stages (18.2 -> 19.0 -> 20.0) instead of one plunge.
+// - sunElevation is no longer anchor-mixed with the colours. It follows a
+//   dedicated solar arc: a half-cosine dome across the day (horizon -> noon ->
+//   horizon, zero slope at all three points) and a quarter-sine descent to
+//   midnight on each side. C1 everywhere; exactly 1 at noon, -1 at midnight.
+// - A readability floor runs on every returned palette: seaDeep, seaShallow,
+//   faceDark and foam are lifted (hue-preserving scale-up) if their luminance
+//   drops below the night minimums, so the invariant holds at any hour and
+//   under any tuning, not only at the anchor values.
 
 export type Rgb = readonly [number, number, number];
 
@@ -16,7 +29,7 @@ export interface Palette {
   faceDark: Rgb;
   foam: Rgb;
   glitter: Rgb;
-  sunElevation: number; // -1 (midnight) .. 1 (noon), coarse curve
+  sunElevation: number; // -1 (midnight) .. 1 (noon), smooth solar arc
   starAlpha: number; // 0 day .. 1 deep night
 }
 
@@ -26,12 +39,15 @@ export interface PaletteTuning {
   sunsetWarmth?: number;
 }
 
+/** Anchor palettes carry the colours and star alpha; the sun comes from solarElevation. */
+type PaletteColors = Omit<Palette, "sunElevation">;
+
 interface Anchor {
   hour: number;
-  palette: Palette;
+  palette: PaletteColors;
 }
 
-const NIGHT: Palette = {
+const NIGHT: PaletteColors = {
   skyTop: [0.010, 0.032, 0.064],
   skyHorizon: [0.032, 0.100, 0.148],
   // Moonlit brightness floor: deep but never black; shallow water carries
@@ -41,11 +57,10 @@ const NIGHT: Palette = {
   faceDark: [0.016, 0.056, 0.078],
   foam: [0.34, 0.44, 0.50],
   glitter: [0.62, 0.76, 0.86],
-  sunElevation: -1,
   starAlpha: 1,
 };
 
-const DAWN: Palette = {
+const DAWN: PaletteColors = {
   skyTop: [0.09, 0.21, 0.31],
   skyHorizon: [0.74, 0.48, 0.31],
   seaDeep: [0.02, 0.10, 0.14],
@@ -53,11 +68,10 @@ const DAWN: Palette = {
   faceDark: [0.03, 0.055, 0.065],
   foam: [0.78, 0.75, 0.68],
   glitter: [1.0, 0.68, 0.36],
-  sunElevation: 0.03,
   starAlpha: 0.12,
 };
 
-const MORNING: Palette = {
+const MORNING: PaletteColors = {
   // Visual audit 2026-12-31 (review strip h=09): the old skyTop [0.11,0.40,0.60]
   // sat so close to skyHorizon that the in-frame sky rendered as one flat pale
   // wash (screen sRGB top ~ (170,210,224) vs horizon ~ (176,214,227)). The sky
@@ -71,11 +85,10 @@ const MORNING: Palette = {
   faceDark: [0.01, 0.09, 0.16],
   foam: [0.91, 0.93, 0.89],
   glitter: [1.0, 0.94, 0.78],
-  sunElevation: 0.42,
   starAlpha: 0,
 };
 
-const NOON: Palette = {
+const NOON: PaletteColors = {
   // Visual audit 2026-12-31 (review strip h=12/15): "bright teal noon" was
   // rendering as a near-uniform pale sheet (screen sRGB ~ (173,214,230) top,
   // (178,216,230) horizon — almost no gradient). Same cause as MORNING: the
@@ -89,11 +102,10 @@ const NOON: Palette = {
   faceDark: [0.008, 0.095, 0.18],
   foam: [0.93, 0.95, 0.91],
   glitter: [1.0, 0.98, 0.88],
-  sunElevation: 1,
   starAlpha: 0,
 };
 
-const DUSK: Palette = {
+const DUSK: PaletteColors = {
   skyTop: [0.095, 0.16, 0.25],
   skyHorizon: [0.95, 0.49, 0.18],
   // Warm low sun: deep teal stays, shallow water carries bronze/gold, wave
@@ -104,8 +116,22 @@ const DUSK: Palette = {
   faceDark: [0.036, 0.029, 0.032],
   foam: [0.78, 0.66, 0.50],
   glitter: [1.0, 0.62, 0.26],
-  sunElevation: 0.025,
   starAlpha: 0.05,
+};
+
+const LATE_DUSK: PaletteColors = {
+  // Ember anchor between DUSK and NIGHT. Without it the horizon red fell
+  // 0.95 -> 0.03 inside one segment: a sudden colour pop right after sunset.
+  // Carrying the warm remnant here splits the decay so the red loses at most
+  // ~0.05 per 6 minutes (was ~0.09) while green/blue cool toward moonlight.
+  skyTop: [0.05, 0.09, 0.15],
+  skyHorizon: [0.65, 0.28, 0.16],
+  seaDeep: [0.028, 0.080, 0.104],
+  seaShallow: [0.13, 0.18, 0.16],
+  faceDark: [0.024, 0.044, 0.056],
+  foam: [0.54, 0.55, 0.50],
+  glitter: [0.80, 0.70, 0.58],
+  starAlpha: 0.35,
 };
 
 const ANCHORS: readonly Anchor[] = [
@@ -116,9 +142,42 @@ const ANCHORS: readonly Anchor[] = [
   { hour: 12, palette: NOON },
   { hour: 16.2, palette: NOON },
   { hour: 18.2, palette: DUSK },
-  { hour: 19.7, palette: NIGHT },
+  { hour: 19.1, palette: LATE_DUSK },
+  { hour: 21.0, palette: NIGHT },
   { hour: 24, palette: NIGHT },
 ];
+
+// Solar arc hours. Sunrise/sunset sit just outside the DAWN (6.4) and DUSK
+// (18.2) anchors so the sun is a hair above the horizon at those palettes,
+// matching the previously anchor-mixed values (0.03 / 0.025).
+const SUNRISE = 6.3;
+const SUNSET = 18.3;
+const NOON_HOUR = 12;
+
+/**
+ * Smooth solar elevation: half-cosine dome over the day, quarter-sine descent
+ * to -1 at midnight on each side. Zero slope at horizon crossings, noon and
+ * midnight; exactly 1 at noon and -1 at midnight.
+ */
+function solarElevation(h: number): number {
+  if (h >= SUNRISE && h <= SUNSET) {
+    const t =
+      h <= NOON_HOUR ? (NOON_HOUR - h) / (NOON_HOUR - SUNRISE) : (h - NOON_HOUR) / (SUNSET - NOON_HOUR);
+    return Math.cos((Math.PI / 2) * t);
+  }
+  // Night: hours since sunset, wrapping past midnight toward sunrise.
+  const hn = h > SUNSET ? h - SUNSET : h + 24 - SUNSET;
+  const duskLen = 24 - SUNSET;
+  if (hn <= duskLen) return -Math.sin((Math.PI / 2) * (hn / duskLen));
+  return -Math.cos((Math.PI / 2) * ((hn - duskLen) / SUNRISE));
+}
+
+// Night readability floors (linear luminance). Asserted for every hour in
+// tests; applyReadabilityFloor lifts any palette that dips below them.
+const FLOOR_SEA_DEEP = 0.05;
+const FLOOR_SEA_SHALLOW = 0.12;
+const FLOOR_FACE_DARK = 0.03;
+const FLOOR_FOAM = 0.3;
 
 function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -126,7 +185,7 @@ function mix(a: number, b: number, t: number): number {
 function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
   return [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 }
-function mixPalette(a: Palette, b: Palette, t: number): Palette {
+function mixPalette(a: PaletteColors, b: PaletteColors, t: number): PaletteColors {
   return {
     skyTop: mixRgb(a.skyTop, b.skyTop, t),
     skyHorizon: mixRgb(a.skyHorizon, b.skyHorizon, t),
@@ -135,7 +194,6 @@ function mixPalette(a: Palette, b: Palette, t: number): Palette {
     faceDark: mixRgb(a.faceDark, b.faceDark, t),
     foam: mixRgb(a.foam, b.foam, t),
     glitter: mixRgb(a.glitter, b.glitter, t),
-    sunElevation: mix(a.sunElevation, b.sunElevation, t),
     starAlpha: mix(a.starAlpha, b.starAlpha, t),
   };
 }
@@ -154,6 +212,27 @@ function warmRgb(rgb: Rgb, amount: number, max = 1): Rgb {
   const g = rgb[1] * (1 + (amount - 1) * 0.08);
   const b = rgb[2] * (1 - (amount - 1) * 0.18);
   return [Math.min(max, Math.max(0, r)), Math.min(max, Math.max(0, g)), Math.min(max, Math.max(0, b))];
+}
+
+export function luminance(rgb: Rgb): number {
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
+
+/** Hue-preserving lift: scale channels together until luminance reaches min. */
+function liftToFloor(rgb: Rgb, minLum: number): Rgb {
+  const l = luminance(rgb);
+  if (l >= minLum || l <= 0) return rgb;
+  return scaleRgb(rgb, minLum / l);
+}
+
+function applyReadabilityFloor(p: Palette): Palette {
+  return {
+    ...p,
+    seaDeep: liftToFloor(p.seaDeep, FLOOR_SEA_DEEP),
+    seaShallow: liftToFloor(p.seaShallow, FLOOR_SEA_SHALLOW),
+    faceDark: liftToFloor(p.faceDark, FLOOR_FACE_DARK),
+    foam: liftToFloor(p.foam, FLOOR_FOAM),
+  };
 }
 
 function applyTuning(base: Palette, hour: number, tuning?: PaletteTuning): Palette {
@@ -189,10 +268,6 @@ function applyTuning(base: Palette, hour: number, tuning?: PaletteTuning): Palet
   return out;
 }
 
-export function luminance(rgb: Rgb): number {
-  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-}
-
 /** Palette for a local hour in [0, 24). */
 export function paletteAtHour(hour: number, tuning?: PaletteTuning): Palette {
   const h = ((hour % 24) + 24) % 24;
@@ -201,8 +276,8 @@ export function paletteAtHour(hour: number, tuning?: PaletteTuning): Palette {
   const a = ANCHORS[i]!;
   const b = ANCHORS[i + 1]!;
   const t = smooth(clamp01((h - a.hour) / (b.hour - a.hour)));
-  const base = mixPalette(a.palette, b.palette, t);
-  return applyTuning(base, h, tuning);
+  const base: Palette = { ...mixPalette(a.palette, b.palette, t), sunElevation: solarElevation(h) };
+  return applyReadabilityFloor(applyTuning(base, h, tuning));
 }
 
 /** Palette for a Date, using local time. `hourOverride` is the ?time= review hook. */

@@ -6,9 +6,12 @@ import {
   HINT_FADE_IN_DELAY_MS,
   HINT_FADE_IN_MS,
   HINT_FADE_OUT_MS,
+  HINT_GESTURE_MIN_DISTANCE,
   HINT_KEY,
+  HINT_LEGIBLE_MS,
   HINT_REMOVE_MS,
   HINT_TEXT,
+  HINT_TEXT_ALTERNATES,
   createHintState,
   hintOnFadeDone,
   hintOnFirstPaddle,
@@ -55,26 +58,40 @@ test("hint lifecycle: first visit only, fades permanently after first paddle", (
   assert.equal(createHintState("paddled").phase, "hidden");
   assert.equal(hintStatus("paddled"), "paddled");
 
-  // Only a real drag-up paddle gesture dismisses it.
-  assert.equal(isFirstPaddleGesture(true, "paddle", 0.35), true);
+  // Only a real, intentional drag-up paddle gesture dismisses it; a stray
+  // tap, a light positioning drag, or a turn never does.
+  assert.ok(HINT_GESTURE_MIN_DISTANCE >= 0.15 && HINT_GESTURE_MIN_DISTANCE <= 0.3);
+  assert.equal(isFirstPaddleGesture(true, "paddle", HINT_GESTURE_MIN_DISTANCE), true);
+  assert.equal(isFirstPaddleGesture(true, "paddle", HINT_GESTURE_MIN_DISTANCE * 0.5), false);
   assert.equal(isFirstPaddleGesture(true, "paddle", 0.1), false);
   assert.equal(isFirstPaddleGesture(true, "turn", 1), false);
   assert.equal(isFirstPaddleGesture(false, "paddle", 1), false);
 });
 
-test("first-visit hint copy, fade timing and mobile legibility match the sitting start", async () => {
+test("first-visit hint copy, fade timing and mobile legibility match the prone start", async () => {
   const html = await readFile("index.html", "utf8");
 
-  // One-line hint for the sitting start: one downward drag turns toward the
-  // wave; lying down and the catch paddle follow automatically.
-  assert.match(HINT_TEXT, /^Drag down to turn and catch/);
+  // One-line hint for the prone start: forward paddles; a held pull-back sits
+  // up and (kept held) commits the pivot turn toward the wave.
+  assert.match(HINT_TEXT, /^Drag up to paddle/);
   assert.ok(HINT_TEXT.length <= 40, "fits one line on a 320px phone");
   assert.match(html, /<div id="hint"[^>]*>[^<]+<\/div>/, "single-line hint element");
   assert.ok(html.includes(`>${HINT_TEXT}</div>`), "HTML copy matches HINT_TEXT");
 
+  // Owner proposals: every candidate copy also stays one line on a 320px
+  // phone and keeps the shipped default as the first entry.
+  assert.ok(HINT_TEXT_ALTERNATES.length >= 2);
+  assert.equal(HINT_TEXT_ALTERNATES[0], HINT_TEXT);
+  for (const line of HINT_TEXT_ALTERNATES) {
+    assert.ok(line.length <= 40, `one line on a 320px phone: ${line}`);
+    assert.ok(!line.includes("\n"), `no newlines in copy: ${line}`);
+    assert.match(line, /[a-z]/, "copy stays lowercase-calm, no shouting");
+  }
+
   // Calm sea first, hint fully legible by ~2.1s, crisp dismissal on first drag.
   assert.ok(HINT_FADE_IN_DELAY_MS >= 800 && HINT_FADE_IN_DELAY_MS <= 1400);
   assert.ok(HINT_FADE_IN_DELAY_MS + HINT_FADE_IN_MS <= 2500);
+  assert.equal(HINT_LEGIBLE_MS, HINT_FADE_IN_DELAY_MS + HINT_FADE_IN_MS, "legible-by is the derived constant");
   assert.ok(HINT_FADE_OUT_MS > 0 && HINT_FADE_OUT_MS <= HINT_REMOVE_MS, "fade finishes before removal");
   assert.match(
     html,
@@ -138,13 +155,44 @@ test("sound toggle defaults off and sea state follows swell/foam calmly", () => 
   assert.ok(passed.swell < crest.swell, "passed wave relaxes again");
   for (const s of [far, approach, crest, passed]) {
     assert.ok(s.swell >= 0 && s.swell <= 1);
+    assert.ok(s.wash >= 0 && s.wash <= 1);
     assert.ok(s.foam >= 0 && s.foam <= 1);
   }
 
+  // Anticipation arc: the wash builds while the face is still seaward, and
+  // peaks BEFORE the foam hiss, so a set reads as draw -> crash -> hiss out.
+  const midApproach = seaStateTarget([wave], 0, 0, 56);
+  assert.ok(midApproach.wash > far.wash + 0.3, "approaching face raises the wash");
+  assert.ok(midApproach.foam < crest.foam, "wash leads, foam has not peaked yet");
+  let washPeakT = -1;
+  let foamPeakT = -1;
+  let washPeak = -1;
+  let foamPeak = -1;
+  let washOnsetT = -1;
+  let foamOnsetT = -1;
+  for (let t = 30; t <= 90; t += 0.5) {
+    const s = seaStateTarget([wave], 0, 0, t);
+    if (s.wash > washPeak) {
+      washPeak = s.wash;
+      washPeakT = t;
+    }
+    if (s.foam > foamPeak) {
+      foamPeak = s.foam;
+      foamPeakT = t;
+    }
+    if (washOnsetT < 0 && s.wash > 0.3) washOnsetT = t;
+    if (foamOnsetT < 0 && s.foam > 0.3) foamOnsetT = t;
+  }
+  assert.ok(washPeak > 0.4, `wash reaches a musical level: ${washPeak}`);
+  assert.ok(washPeakT < foamPeakT, `wash peaks before foam (${washPeakT} < ${foamPeakT})`);
+  assert.ok(washOnsetT < foamOnsetT, `wash starts well before foam (${washOnsetT} < ${foamOnsetT})`);
+
   // Smoothing has inertia: no snap to the target in one frame.
   const start = createSeaState();
-  const stepped = stepSeaState(start, { swell: 0.9, foam: 0.9 }, 1 / 60);
+  assert.ok(start.wash >= 0 && start.wash <= 0.1, "initial wash is calm");
+  const stepped = stepSeaState(start, { swell: 0.9, wash: 0.9, foam: 0.9 }, 1 / 60);
   assert.ok(stepped.swell > start.swell && stepped.swell < 0.2);
+  assert.ok(stepped.wash > start.wash && stepped.wash < 0.2);
   assert.ok(stepped.foam > start.foam && stepped.foam < 0.2);
 });
 
@@ -211,7 +259,7 @@ test("M4 states are part of the state machine and hold until their own exit", as
   assert.equal(resolveState("TURTLE_ROLL", ctx), "TURTLE_ROLL");
 
   const html = await readFile("index.html", "utf8");
-  assert.match(html, /inwave<\/span> · <a href="https:\/\/github\.com\/wyattyhh\/inwave"[^>]*>GitHub<\/a> · <span>Wyatt/);
+  assert.match(html, /aria-label="inwave"[\s\S]*?GitHub<\/a> · <span>Wyatt/);
   assert.ok(html.includes(`>${HINT_TEXT}</div>`), "hint copy stays in sync with src/hint.ts");
   assert.match(html, /id="sound-toggle"[^>]*aria-label="Ocean sound off"[^>]*aria-pressed="false"[^>]*data-sound="off"/);
   assert.match(html, /#hint \{[^}]*pointer-events: none/);

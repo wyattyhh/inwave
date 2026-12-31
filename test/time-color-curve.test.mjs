@@ -88,3 +88,69 @@ test("sun curve: stars only at night, sun above horizon midday", () => {
   // No residual star light during full day.
   for (const h of [8, 10, 14, 16]) assert.equal(paletteAtHour(h).starAlpha, 0, `stars at h=${h}`);
 });
+
+test("dusk-to-night horizon red decays smoothly, no discontinuous drop", () => {
+  // Old curve: red 0.95 -> 0.03 inside one segment (a sudden colour pop right
+  // after sunset). The ember anchor spreads the decay into eased stages.
+  const STEP = 1 / 10; // 6 minutes
+  let prev = null;
+  let maxRedStep = 0;
+  let maxLumStep = 0;
+  for (let i = 0; i <= 300; i++) {
+    const h = 17 + i * STEP;
+    if (h > 21) break;
+    const p = paletteAtHour(h % 24);
+    if (prev) {
+      maxRedStep = Math.max(maxRedStep, Math.abs(p.skyHorizon[0] - prev.skyHorizon[0]));
+      maxLumStep = Math.max(maxLumStep, Math.abs(lum(p.skyHorizon) - lum(prev.skyHorizon)));
+      // Horizon red must not rise again once the sun has passed the DUSK anchor.
+      if (h >= 18.2 + STEP && h <= 21.0 + STEP) {
+        assert.ok(p.skyHorizon[0] <= prev.skyHorizon[0] + 1e-9, `horizon red rises at h=${h.toFixed(1)}`);
+      }
+    }
+    prev = p;
+  }
+  assert.ok(maxRedStep <= 0.06, `dusk horizon red steps ${maxRedStep.toFixed(3)} per 6 min (limit 0.06)`);
+  assert.ok(maxLumStep <= 0.04, `dusk horizon luminance steps ${maxLumStep.toFixed(3)} per 6 min (limit 0.04)`);
+});
+
+test("solar arc is smooth and exact", () => {
+  // Exact endpoints (floating-point exact, not approximate).
+  assert.ok(paletteAtHour(12).sunElevation === 1, "noon elevation must be exactly 1");
+  assert.ok(paletteAtHour(0).sunElevation === -1, "midnight elevation must be exactly -1");
+  // Sign sanity across the cycle.
+  for (const h of [3, 5, 21, 23]) assert.ok(paletteAtHour(h).sunElevation < 0, `sun below horizon at h=${h}`);
+  for (const h of [7, 10, 14, 17.5]) assert.ok(paletteAtHour(h).sunElevation > 0, `sun above horizon at h=${h}`);
+  // Smoothness: no per-step jump anywhere on a 6-minute grid, and the arc is
+  // monotone on each day half (rise to noon, fall to sunset).
+  const STEP = 1 / 10;
+  let prev = null;
+  for (let i = 0; i <= 240; i++) {
+    const h = i * STEP;
+    const e = paletteAtHour(h % 24).sunElevation;
+    if (prev) {
+      const d = Math.abs(e - prev.e);
+      assert.ok(d <= 0.03, `sun elevation jumps ${d.toFixed(3)} per 6 min at h=${h.toFixed(1)}`);
+      if (h > 6.3 + STEP && h < 12 - STEP) assert.ok(e >= prev.e - 1e-9, `sun falls during morning rise at h=${h.toFixed(1)}`);
+      if (h > 12 + STEP && h < 18.3 - STEP) assert.ok(e <= prev.e + 1e-9, `sun rises during afternoon fall at h=${h.toFixed(1)}`);
+    }
+    prev = { e };
+  }
+});
+
+test("night readability floor holds at every hour of the cycle", () => {
+  // The floors are an invariant of the returned palette (not just anchor
+  // values): sampled hourly, nothing may dip below the night minimums.
+  for (let i = 0; i < 24; i++) {
+    const p = paletteAtHour(i);
+    assert.ok(lum(p.seaDeep) >= 0.05, `h=${i} seaDeep L=${lum(p.seaDeep).toFixed(3)}`);
+    assert.ok(lum(p.seaShallow) >= 0.12, `h=${i} seaShallow L=${lum(p.seaShallow).toFixed(3)}`);
+    assert.ok(lum(p.faceDark) >= 0.03, `h=${i} faceDark L=${lum(p.faceDark).toFixed(3)}`);
+    assert.ok(lum(p.foam) >= 0.3, `h=${i} foam L=${lum(p.foam).toFixed(3)}`);
+  }
+  // Deep night keeps foam readable but far from glare.
+  for (const h of [0, 1, 23]) {
+    const p = paletteAtHour(h);
+    assert.ok(maxChannel(p.foam) <= 0.55, `h=${h} night foam channel ${maxChannel(p.foam)}`);
+  }
+});

@@ -54,9 +54,10 @@ test("catch gates require face zone, heading alignment and enough speed", () => 
   // Facing shore with a partial angle inside tolerance still reads as aligned.
   assert.equal(evaluateCatchGates({ ...PLAYER, yaw: Math.PI * 0.72 }, WAVE, SAMPLE, DEFAULT_PARAMS).heading, true);
 
-  // Speed: slower than the paddle-capability threshold fails.
+  // Speed: slower than the paddle-capability threshold fails. Tuned gentle
+  // requirement: a good wave demands roughly 0.97 m/s at defaults.
   const req = requiredCatchSpeed(WAVE, DEFAULT_PARAMS);
-  assert.ok(req > 1 && req < 1.6, `required speed ${req}`);
+  assert.ok(req > 0.7 && req < 1.2, `required speed ${req}`);
   assert.equal(evaluateCatchGates({ ...PLAYER, speed: req * 0.5 }, WAVE, SAMPLE, DEFAULT_PARAMS).speed, false);
   assert.equal(evaluateCatchGates({ ...PLAYER, speed: req * 1.05 }, WAVE, SAMPLE, DEFAULT_PARAMS).speed, true);
 });
@@ -79,7 +80,7 @@ test("hidden catchability tuning widens the window without showing a meter", () 
   tight.catchGenerosity = 1;
   const generous = cloneParams(DEFAULT_PARAMS);
   generous.catchGenerosity = 1.6;
-  const slow = { ...PLAYER, speed: 1.05 };
+  const slow = { ...PLAYER, speed: 0.75 };
   assert.equal(evaluateCatchGates(slow, WAVE, SAMPLE, tight).speed, false);
   assert.equal(evaluateCatchGates(slow, WAVE, SAMPLE, generous).speed, true);
   assert.ok(requiredCatchSpeed(WAVE, generous) < requiredCatchSpeed(WAVE, tight));

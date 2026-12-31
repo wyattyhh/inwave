@@ -11,6 +11,7 @@ const DT = 1 / 60;
 const P = { ...DEFAULT_PARAMS };
 const down = () => buildDragFrame(true, 0, 200, 180, VIEW);
 const idle = () => idleFrame();
+const up = () => buildDragFrame(true, 0, -200, 180, VIEW);
 
 function boardSurface(x, z, yaw, t, field) {
   const c = Math.cos(yaw);
@@ -34,11 +35,12 @@ test("soak: nose never submerges outside pearl/turtle across seeds", () => {
     const trig = 2 + seed * 1.7;
     for (let i = 0; i < 60 * 30; i++) {
       let frame = idle();
-      if (phase === "wait" && t >= trig && state.mode === "LINEUP") phase = "turn";
-      if (phase === "turn") {
-        if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down();
+      if (phase === "wait" && t >= trig && state.mode === "LINEUP") phase = "pull";
+      if (phase === "pull") {
+        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down();
         else phase = "chase";
       }
+      if (phase === "chase" && state.mode === "READY") frame = up();
       state = stepSurfer(state, frame, DT, t, field, P).state;
       const { x, z, yaw } = state.locomotion;
       const boardH = boardSurface(x, z, yaw, t, field);
@@ -59,84 +61,87 @@ test("soak: nose never submerges outside pearl/turtle across seeds", () => {
   assert.ok(worst >= -0.02, `worst nose depth ${worst}`);
 });
 
-// A pointer held still inside the dead zone is not a fresh drag: it must not
-// cancel the automatic return, otherwise the surfer settles at the wrong
-// place and the lineup anchor silently drifts.
-test("soak: held idle pointer does not cancel automatic return to lineup anchor", () => {
-  const base = createSurfer();
-  let state = {
-    ...base,
-    mode: "PADDLE",
-    locomotion: { ...base.locomotion, x: 0, z: 6, yaw: Math.PI, speed: 1 },
-    lineupX: 0,
-    lineupZ: 0,
-    paddleBack: {
-      active: true,
-      strokesDone: 0,
-      strokePhase: 0,
-      anchorX: 0,
-      anchorZ: 0,
-      coasting: false,
-    },
-  };
-  const held = buildDragFrame(true, 0, 0, 0, VIEW);
-  assert.equal(held.active, true);
-  assert.equal(held.action, "idle");
-  let t = 0;
-  let returned = false;
-  for (let i = 0; i < 60 * 30; i++) {
-    state = stepSurfer(state, held, DT, t, null, P).state;
-    t += DT;
-    if (state.mode === "LINEUP") {
-      returned = true;
-      break;
+// A pointer held still inside the dead zone reads as idle: it drives no
+// strokes and latches no catch, so a resting surfer stays exactly where they
+// are (no drift, no ghost pop-up) even though the pointer stays down.
+test("soak: held idle pointer drives nothing and never drifts a resting surfer", () => {
+  for (let seed = 0; seed < 3; seed++) {
+    const field = new WaveField(P, `held-idle-${seed}`);
+    const base = createSurfer();
+    let state = { ...base, mode: "PADDLE", locomotion: { ...base.locomotion, x: 0, z: 6, yaw: Math.PI, speed: 0 } };
+    const held = buildDragFrame(true, 0, 0, 0, VIEW);
+    assert.equal(held.active, true);
+    assert.equal(held.action, "idle");
+    let t = 0;
+    for (let i = 0; i < 60 * 30; i++) {
+      state = stepSurfer(state, held, DT, t, field, P).state;
+      t += DT;
+      assert.ok(state.mode === "PADDLE" || state.mode === "LINEUP" || state.mode === "SITTING",
+        `held idle pointer must not change mode, got ${state.mode} at t=${t.toFixed(1)}`);
+      assert.equal(state.locomotion.speed, 0, `held idle pointer must not drive speed at t=${t.toFixed(1)}`);
+      assert.equal(state.locomotion.x, 0, `held idle pointer never drifts x at t=${t.toFixed(1)}`);
+      assert.equal(state.locomotion.z, 6, `held idle pointer never drifts z at t=${t.toFixed(1)}`);
+      assert.equal(state.pose.popUp, 0, `no ghost pop-up from a held idle pointer at t=${t.toFixed(1)}`);
+      assert.equal(state.outcome, null, `no catch latched from a held idle pointer at t=${t.toFixed(1)}`);
     }
   }
-  assert.ok(returned, "returned to LINEUP within 30s");
-  assert.equal(state.mode, "LINEUP");
-  assert.ok(Math.abs(state.locomotion.x - 0) < 1e-6, `x at anchor ${state.locomotion.x}`);
-  assert.ok(Math.abs(state.locomotion.z - 0) < 1e-6, `z at anchor ${state.locomotion.z}`);
-  assert.equal(state.paddleBack, null);
 });
 
-// Normal automatic return after a chase (timeout, abort or ride exit) always
-// reaches the exact anchor within the 75s watchdog on varied wave seeds.
-test("soak: automatic return reaches the exact lineup anchor within 75s across seeds", () => {
+// After a chase eases off (too-early) the surfer rests prone exactly where
+// the chase ended on varied wave seeds, and idle input afterwards never
+// drifts them again (no automatic paddle-back any more).
+test("soak: chase ease-off rests prone in place across seeds and idle never drifts", () => {
   for (let seed = 0; seed < 6; seed++) {
-    const field = new WaveField(P, `anchor-soak-${seed}`);
+    const field = new WaveField(P, `settle-soak-${seed}`);
     let state = createSurfer();
     let t = 0;
     let phase = "wait";
-    let leftAt = -1;
-    let returnedAt = -1;
     let chasing = false;
+    let easedAt = -1;
     const trig = 2.5 + seed * 0.8;
-    for (let i = 0; i < 60 * 90; i++) {
+    for (let i = 0; i < 60 * 90 && easedAt < 0; i++) {
       let frame = idle();
-      if (phase === "wait" && t >= trig && state.mode === "LINEUP") phase = "turn";
-      if (phase === "turn") {
-        if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down();
-        else if (state.mode === "LIE_DOWN" || state.mode === "CHASE") {
+      if (phase === "wait" && t >= trig && state.mode === "LINEUP") phase = "pull";
+      if (phase === "pull") {
+        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down();
+        else {
           phase = "chase";
           chasing = true;
         }
       }
-      if (chasing && (state.mode === "PUSH_OVER" || state.mode === "TURTLE_ROLL" || state.mode === "RIDING")) {
-        frame = idle();
-      }
+      if (phase === "chase" && state.mode === "READY") frame = up();
+      // An encounter or completed cycle can drop the surfer back to LINEUP;
+      // the player tries again with the next wave until a chase eases off.
+      if (phase === "chase" && state.mode === "LINEUP" && !state.encounter) phase = "pull";
       state = stepSurfer(state, frame, DT, t, field, P).state;
-      if (state.mode !== "LINEUP" && leftAt < 0) leftAt = t;
-      if (leftAt >= 0 && state.mode === "LINEUP" && state.locomotion.speed === 0) {
-        returnedAt = t;
-        break;
+      if (chasing && state.mode === "PADDLE" && !state.encounter && state.outcome !== null) {
+        easedAt = t;
       }
       t += DT;
     }
-    assert.ok(leftAt >= 0, `seed ${seed}: left lineup`);
-    assert.ok(returnedAt >= 0 && returnedAt - leftAt <= 75, `seed ${seed}: returned in ${(returnedAt - leftAt).toFixed(1)}s`);
-    assert.equal(state.mode, "LINEUP");
-    assert.ok(Math.abs(state.locomotion.x) < 1e-9, `seed ${seed}: x ${state.locomotion.x}`);
-    assert.ok(Math.abs(state.locomotion.z) < 1e-9, `seed ${seed}: z ${state.locomotion.z}`);
-    assert.equal(state.locomotion.speed, 0);
+    assert.ok(easedAt >= 0, `seed ${seed}: chase eases off within 90 s`);
+    assert.ok(
+      state.outcome === "too-early" || state.outcome === "weak",
+      `seed ${seed}: ease-off outcome, got ${state.outcome}`,
+    );
+    assert.equal(state.paddleBack?.active ?? false, false, `seed ${seed}: no automatic paddle-back`);
+    // The glide decays to a prone stop, then idle never drifts again.
+    let settled = false;
+    for (let i = 0; i < 60 * 20 && !settled; i++) {
+      state = stepSurfer(state, idle(), DT, t, field, P).state;
+      t += DT;
+      settled = state.locomotion.speed === 0 && state.pose.popUp < 0.05 &&
+        (state.mode === "PADDLE" || state.mode === "LINEUP");
+    }
+    assert.ok(settled, `seed ${seed}: settles prone within 20 s after the ease-off`);
+    const x0 = state.locomotion.x;
+    const z0 = state.locomotion.z;
+    for (let i = 0; i < 300; i++) {
+      state = stepSurfer(state, idle(), DT, t, field, P).state;
+      t += DT;
+      assert.equal(state.locomotion.x, x0, `seed ${seed}: idle drift in x at +${i} frames`);
+      assert.equal(state.locomotion.z, z0, `seed ${seed}: idle drift in z at +${i} frames`);
+      assert.equal(state.locomotion.speed, 0, `seed ${seed}: idle speed at +${i} frames`);
+    }
   }
 });

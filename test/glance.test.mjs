@@ -177,6 +177,68 @@ test("angle cap independence: the board angle channel is capped by chaseAngleMax
   assert.ok(d.look > (150 * Math.PI) / 180 && d.look < Math.PI);
 });
 
+test("no snap: the automatic bias fades out as the crest passes behind", () => {
+  const w = waveAt(20, 10);
+  // Sample the bias through the crest pass at 60 fps; the pass-behind fade
+  // window must keep every per-frame change small (no single-frame snap).
+  let prev = null;
+  let maxStep = 0;
+  let sawBias = false;
+  let survivedPastOldDrop = false;
+  let fadedBeforeDrop = true;
+  let prevPeak = null;
+  for (let t = 18; t <= 22.5; t += 1 / 60) {
+    const peak = nearestApproachingPeak([w], 0, 0, t, 90);
+    const b = peak ? peakHeadBias(peak, 0, 0, Math.PI, P) : 0;
+    if (prev !== null) maxStep = Math.max(maxStep, Math.abs(b - prev));
+    prev = b;
+    if (Math.abs(b) > 0.02) sawBias = true;
+    // The peak survives past the old instant-drop threshold while fading...
+    if (peak && peak.gap < -0.5) survivedPastOldDrop = true;
+    // ...and by the time the selection drops it, its bias is already ~0.
+    if (peak === null && prevPeak !== null && Math.abs(prev) > 0.01) {
+      fadedBeforeDrop = false;
+    }
+    prevPeak = peak;
+  }
+  assert.ok(sawBias, "bias was engaged during the pass");
+  assert.ok(survivedPastOldDrop, "peak persists past the old instant-drop threshold");
+  assert.ok(fadedBeforeDrop, "bias is ~0 when the wave is finally dropped");
+  assert.ok(maxStep <= 0.02, `max per-frame bias step ${maxStep.toFixed(4)} rad (snap threshold 0.02)`);
+});
+
+test("diagonal gaze sweep: monotonic, same-shoulder, natural mid-drag diagonal", () => {
+  // Analytic per-step bound: glanceAmount is a smoothstep with max slope
+  // 1.5 / (fullOffset - deadZone); the gaze sweep must stay within it plus a
+  // small epsilon (no discontinuities beyond the known eased slope).
+  const step = 0.02;
+  const maxStep =
+    (1.5 / (GLANCE.fullOffset - GLANCE.deadZone)) * step * (MAX_ANGLE + MAX_YAW) + 1e-9;
+  // Full drag sweep: no jumps, strictly monotonic total look, same shoulder.
+  let prevLook = 0;
+  for (let o = 0; o <= 1.2; o += step) {
+    const r = chaseLook(o, 0, MAX_YAW, MAX_ANGLE);
+    if (o > 0.12) {
+      assert.ok(r.angle > 0 && r.glance > 0 && r.look > 0, `same shoulder at ${o}`);
+    }
+    assert.ok(r.look >= prevLook - 1e-9, `monotonic look at ${o}`);
+    assert.ok(r.look - prevLook <= maxStep, `no jump at ${o}`);
+    prevLook = r.look;
+  }
+  // Mid-drag the gaze sweeps through a natural sideways diagonal (roughly
+  // between 55 and 95 degrees), not a skip straight over the shoulder.
+  const mid = chaseLook(0.35, 0, MAX_YAW, MAX_ANGLE);
+  const midDeg = (mid.look * 180) / Math.PI;
+  assert.ok(midDeg > 55 && midDeg < 95, `mid-drag diagonal ${midDeg.toFixed(1)} deg`);
+  // Reversing the drag sweeps back through forward: gaze passes near zero.
+  let sawNearZero = false;
+  for (let o = 0.5; o >= -0.5; o -= 0.01) {
+    const r = chaseLook(o, 0, MAX_YAW, MAX_ANGLE);
+    if (Math.abs(r.look) < (10 * Math.PI) / 180) sawNearZero = true;
+  }
+  assert.ok(sawNearZero, "reversal sweeps the gaze back through forward");
+});
+
 test("seatedTurnGaze: board lead toward shore eases out as a manual glance grows", () => {
   const base = seatedTurnGaze(0, 0, MAX_YAW, MAX_ANGLE, 0, Math.PI);
   assert.ok(base.desiredYaw > 0 && base.desiredYaw <= GLANCE.turnLead + 1e-9);

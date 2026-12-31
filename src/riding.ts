@@ -26,7 +26,7 @@ export const RIDE = {
   shoulderLateral: 0.52,
   shoulderShore: 0.854,
   /** Gaze lateral offset (fraction of gazeYawRange) needed to switch line. */
-  lineThreshold: 0.35,
+  lineThreshold: 0.25,
   /** Heading steering gain (rad/s per rad of heading error) and rate scale. */
   steerGain: 2.6,
   maxYawRateScale: 1.0,
@@ -44,6 +44,9 @@ export const RIDE = {
   cutbackExitFoam: 0.86,
   cutbackMinTime: 1.8,
   shoulderExitMargin: 0.7,
+  /** Target-speed bounds (m/s). The upper bound caps trim/pocket bonuses. */
+  minSpeed: 0.25,
+  maxSpeed: 9.5,
 } as const;
 
 export interface RideState {
@@ -145,7 +148,7 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   const sample = ctx.sample;
 
   // Trim smooths with its own inertia; input never snaps the body.
-  const trimTarget = clamp(ctx.trimInput, -1, 1);
+  const trimTarget = clamp(Number.isFinite(ctx.trimInput) ? ctx.trimInput : 0, -1, 1);
   const kTrim = 1 - Math.exp(-dt / RIDE.trimTau);
   const trim = prev.trim + (trimTarget - prev.trim) * kTrim;
   const elapsed = prev.elapsed + dt;
@@ -218,20 +221,26 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
 
   // Ride speed: wave carry + downhill face slope + pocket shoulder position,
   // modulated by trim weight shift. High trim / steep face / pocket is faster.
+  const steepness = Number.isFinite(sample.steepness) ? clamp(sample.steepness, 0, 1) : 0;
   const pocketBonus = (1 - shoulderPos) * 0.35;
   const shoulderDrag = shoulderPos * 0.4;
   let targetSpeed =
     c * 1.12 +
     faceSlope * RIDE.slopeSpeedGain +
-    Math.min(1, sample.steepness) * 0.35 +
+    steepness * 0.35 +
     pocketBonus -
     shoulderDrag +
     trim * RIDE.trimSpeedGain;
   if (line === "cutback") targetSpeed *= 0.92;
-  targetSpeed = clamp(targetSpeed, 0.25, 9.5);
+  targetSpeed = targetSpeed >= RIDE.minSpeed
+    ? clamp(targetSpeed, RIDE.minSpeed, RIDE.maxSpeed)
+    : RIDE.minSpeed;
 
   // Gentle exit conditions: wave dies, shoulder runs out, face is lost, or
   // the cutback carries cleanly behind the breaking front.
+  const behindFront = Number.isFinite(sample.behindFront) ? sample.behindFront : 0;
+  const foam = Number.isFinite(sample.foam) ? clamp(sample.foam, 0, 1) : 0;
+  const face = Number.isFinite(sample.face) ? clamp(sample.face, 0, 1) : 0;
   const cutbackTime = line === "cutback" ? prev.cutbackTime + dt : 0;
   let exit: RideExit = null;
   let lostFaceTime = 0;
@@ -241,13 +250,13 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     exit = "off-shoulder";
   } else if (
     line === "cutback" &&
-    (sample.behindFront > RIDE.cutbackExitBehind ||
-      (cutbackTime >= RIDE.cutbackMinTime && sample.behindFront > 1.2) ||
-      (cutbackTime >= RIDE.cutbackMinTime && sample.foam > RIDE.cutbackExitFoam))
+    (behindFront > RIDE.cutbackExitBehind ||
+      (cutbackTime >= RIDE.cutbackMinTime && behindFront > 1.2) ||
+      (cutbackTime >= RIDE.cutbackMinTime && foam > RIDE.cutbackExitFoam))
   ) {
     exit = "cutback-exit";
   } else {
-    const readable = sample.face > 0.035 || sample.foam > 0.12;
+    const readable = face > 0.035 || foam > 0.12;
     lostFaceTime = readable ? 0 : prev.lostFaceTime + dt;
     if (lostFaceTime > RIDE.lostFaceGrace) exit = "lost-face";
   }

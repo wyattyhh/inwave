@@ -1,10 +1,13 @@
 // One input only: a continuous pointer drag (mouse + touch unified through
 // Pointer Events). No keyboard, no buttons, no multi-touch required.
 //
-// Drag semantics (docs/design-review-2026-12-30.md):
+// Drag semantics (owner control scheme, 2026-12-31):
 //   up              -> paddle forward
 //   up-left/up-right -> diagonal positioning
-//   down            -> start the turn-around (interruptible, edge-disconnected)
+//   down + hold     -> prone: sit up (~0.8 s), then commit the seated pivot
+//                      turn (~2.5 s total); sitting: commit the pivot after a
+//                      short hold. Release in between stays sitting; release
+//                      before the sit-up threshold is nothing.
 //   distance        -> intensity
 //   pointer speed   -> intent change rate
 //   release         -> gradual release

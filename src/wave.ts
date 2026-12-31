@@ -105,6 +105,13 @@ export const WAVE_SHAPE = {
   // continuing swell line, never calm flat water. Foam stays gated to the
   // broken section only. Fraction of the wave's own height the row carries.
   swellShare: 0.35,
+  // Row-of-waves undulation of the swell line: its amplitude swings between
+  // this floor and full swell at the wave's own wavelength along the crest,
+  // so the crest line on BOTH sides of the breaking section reads as a
+  // continuing row of waves instead of dropping fast into flat water.
+  // Symmetric in along (left/right parity), crest of the undulation at the
+  // breaking section so the wall blends into the row without a step.
+  swellRowFloor: 0.35,
 } as const;
 
 export const LIFECYCLE = {
@@ -445,10 +452,16 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
 
   // Unbroken swell row along the crest line: rounded profile (back width) so
   // it reads as rolling swell, modulated by the same consistency lump and
-  // lifecycle height as the breaking section.
+  // lifecycle height as the breaking section, plus a row-of-waves undulation
+  // at the wave's own wavelength (crests of the undulation at along = 0, ±λ,
+  // ±2λ …) so the line continues as a row of waves on both sides of the
+  // breaking section instead of dropping fast into flat water.
   const profileSwell = Math.exp(-(d * d) / (widthBack * widthBack));
+  const rowMod =
+    s.swellRowFloor +
+    (1 - s.swellRowFloor) * 0.5 * (1 + Math.cos((2 * Math.PI * along) / wavelength));
   const swell =
-    w.height * s.heightScale * s.swellShare * shoal * profileSwell * lump * lifeHeight * dissipate;
+    w.height * s.heightScale * s.swellShare * shoal * profileSwell * rowMod * lump * lifeHeight * dissipate;
 
   if (envelope <= 0.005) {
     // Outside the breaking/rideable section the crest line still carries the

@@ -21,6 +21,23 @@ import {
   waveSpeed,
 } from "../src/wave.ts";
 import { MAX_WAVES, packWaves } from "../src/render/wave-glsl.ts";
+import {
+  auditSchedule,
+  expectedWavesPerMinute,
+  scheduleFeelIssues,
+} from "../src/wave-field.ts";
+
+function liveSchedule(field, windowSeconds) {
+  const byId = new Map();
+  // WaveField.wavesAt(t) is a lifecycle window, not an arrival list; walk it
+  // so the audit sees every wave that arrived inside [0, windowSeconds).
+  for (let t = 0; t <= windowSeconds + 20; t += 20) {
+    for (const w of field.wavesAt(t)) {
+      if (w.arrival >= 0 && w.arrival < windowSeconds) byId.set(w.id, w);
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.arrival - b.arrival);
+}
 
 function makeWave(overrides = {}) {
   return createWave({
@@ -437,4 +454,173 @@ test("setParams applies schedule and quality changes to live wave field", () => 
   // Same params again is a no-op and leaves the sequence untouched.
   field.setParams(cloneParams(tuned));
   assert.deepEqual(field.wavesAt(0).map((w) => w.id), after.map((w) => w.id));
+});
+
+test("swell row continues along the crest line on both sides of the rideable wall", () => {
+  const w = makeWave({ height: 1.8, shoulderLength: 30, consistency: 0.9 });
+  const t = w.breakStart + 4; // mid-peel
+  const crestZ = waveCrestZ(w, t);
+  const peak = sampleWave(w, w.peakX, crestZ, t);
+  const wallEnd = w.peakX + w.peelDir * w.shoulderLength;
+
+  // Beyond the shoulder end (down the peel line): unbroken swell continues
+  // with real height and the same rhythm, but no foam, face or whitewater.
+  const beyond = sampleWave(w, wallEnd + w.peelDir * 40, crestZ, t);
+  assert.ok(beyond.height > 0.4, `swell row continues beyond the shoulder end (${beyond.height.toFixed(2)})`);
+  assert.ok(beyond.height < peak.height * 0.6, "swell row stays lower than the rideable wall");
+  assert.equal(beyond.foam, 0, "no foam outside the breaking section");
+  assert.equal(beyond.face, 0, "no rideable face outside the wall");
+  assert.equal(beyond.steepness, 0, "swell row is not a steep face");
+  assert.equal(beyond.broken, 0, "swell row is unbroken");
+
+  // Behind the peak on the opposite side: the row continues the same way.
+  const behind = sampleWave(w, w.peakX - w.peelDir * 45, crestZ, t);
+  assert.ok(behind.height > 0.4, `swell row continues behind the peak (${behind.height.toFixed(2)})`);
+  assert.equal(behind.foam, 0);
+  assert.equal(behind.face, 0);
+
+  // Same rhythm: the row rides the same crest line as the breaking section,
+  // decaying away from it exactly like a travelling swell.
+  const offCrest = sampleWave(w, wallEnd + w.peelDir * 40, crestZ + 18, t);
+  assert.ok(offCrest.height < beyond.height * 0.5, "swell row is confined to the crest line band");
+
+  // Before breaking: the whole crest line already rises as an unbroken swell row.
+  const tForm = w.breakStart - 2;
+  const preBeyond = sampleWave(w, wallEnd + w.peelDir * 40, waveCrestZ(w, tForm), tForm);
+  assert.ok(preBeyond.height > 0.2, `swell row forms ahead of breaking (${preBeyond.height.toFixed(2)})`);
+  assert.equal(preBeyond.foam, 0);
+});
+
+test("schedule rhythm audit: live WaveField matches generateWaves over 10 minutes", () => {
+  const params = cloneParams(DEFAULT_PARAMS);
+  const seeds = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
+  const windowSeconds = 600;
+  for (const seed of seeds) {
+    const generated = generateWaves(params, rngFromSeed(seed), 500, 20, seed).filter(
+      (w) => w.arrival < windowSeconds,
+    );
+    const live = liveSchedule(new WaveField(params, seed), windowSeconds);
+    const fields = (w) => [w.id, w.arrival, w.setIndex, w.setSize, w.quality];
+    assert.deepEqual(live.map(fields), generated.map(fields), `${seed} live matches generator`);
+    const liveMetrics = auditSchedule(live, params, windowSeconds);
+    assert.deepEqual(auditSchedule(generated, params, windowSeconds), liveMetrics);
+    assert.deepEqual(scheduleFeelIssues(liveMetrics, params), [], `${seed} feel`);
+  }
+});
+
+test("set/lull feel: sets read as groups with bounded quiet spells and a middle peak", () => {
+  const params = cloneParams(DEFAULT_PARAMS);
+  const seeds = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
+  const windowSeconds = 600;
+  const bySeed = seeds.map((seed) => {
+    const waves = generateWaves(params, rngFromSeed(seed), 500, 20, seed).filter(
+      (w) => w.arrival < windowSeconds,
+    );
+    return { waves, metrics: auditSchedule(waves, params, windowSeconds) };
+  });
+  const audits = bySeed.map((r) => r.metrics);
+  const avg = (f) => audits.reduce((s, m) => s + f(m), 0) / audits.length;
+  assert.ok(Math.min(...audits.map((m) => m.separation)) > 0, "every lull exceeds every in-set gap");
+  assert.ok(Math.min(...audits.map((m) => m.contrast)) >= 2, "lulls read at least twice the in-set gap");
+  assert.ok(Math.max(...audits.map((m) => m.longestLull)) <= params.lullMax + 1e-9);
+  assert.ok(Math.min(...audits.map((m) => m.lullStd)) > 0, "lulls vary rather than ticking metronomically");
+  assert.ok(avg((m) => m.wavesPerMinute) > 3.2 && avg((m) => m.wavesPerMinute) < 4.2);
+  assert.ok(avg((m) => m.lullMean) >= 28 && avg((m) => m.lullMean) <= 37);
+  assert.ok(Math.abs(avg((m) => m.wavesPerMinute) - expectedWavesPerMinute(params)) < 0.5);
+
+  // Position in set: middle waves are the tallest on average (first/last smaller).
+  const byPosition = { first: [], middle: [], last: [] };
+  for (const { waves } of bySeed) {
+    for (const w of waves) {
+      const bucket =
+        w.indexInSet === 0 ? "first" : w.indexInSet === w.setSize - 1 ? "last" : "middle";
+      byPosition[bucket].push(w.height);
+    }
+  }
+  const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+  assert.ok(mean(byPosition.middle) > mean(byPosition.first) + 0.1, "middle waves bigger than first");
+  assert.ok(mean(byPosition.middle) > mean(byPosition.last) + 0.1, "middle waves bigger than last");
+});
+
+test("good wave share tracks tuning and leaves other draws untouched", () => {
+  const base = cloneParams(DEFAULT_PARAMS);
+  const shares = [0, 0.35, 1];
+  const draws = shares.map((g) => {
+    const p = cloneParams(base);
+    p.goodWaveShare = g;
+    return generateWaves(p, rngFromSeed("share"), 10000, 0);
+  });
+  for (let i = 0; i < shares.length; i++) {
+    const g = shares[i];
+    const p = cloneParams(base);
+    p.goodWaveShare = g;
+    const m = auditSchedule(draws[i], p);
+    const expected = qualityShares(g);
+    if (g === 0 || g === 1) assert.equal(m.goodShare, g);
+    else assert.ok(Math.abs(m.goodShare - g) < 0.02, `good share ${m.goodShare}`);
+    assert.ok(Math.abs(m.peelDefinedGoodShare - g) < 0.02, `peel-defined good share ${m.peelDefinedGoodShare}`);
+    assert.ok(Math.abs(m.exceptionalShare - expected.exceptional) < 0.02);
+    assert.ok(Math.abs(m.closeoutShare - expected.closeout) < 0.02);
+    assert.deepEqual(scheduleFeelIssues(m, p), [], `feel at goodWaveShare ${g}`);
+  }
+  // Changing only goodWaveShare must not perturb scheduling or the
+  // quality-independent draws (geometry bands intentionally follow quality).
+  for (let i = 0; i < draws[0].length; i++) {
+    const a = draws[0][i];
+    for (const w of [draws[1][i], draws[2][i]]) {
+      for (const key of [
+        "id", "arrival", "period", "height", "peakX", "setIndex", "indexInSet", "setSize",
+      ]) {
+        assert.equal(w[key], a[key], `${key} unchanged at wave ${i}`);
+      }
+    }
+  }
+  // Live retune applies immediately at both ends of the range.
+  const field = new WaveField(base, "live-share");
+  for (const g of [0, 1]) {
+    const tuned = cloneParams(base);
+    tuned.goodWaveShare = g;
+    field.setParams(tuned);
+    const m = auditSchedule(liveSchedule(field, 600), tuned, 600);
+    assert.equal(m.goodShare, g, `live good share ${g}`);
+    assert.ok(m.setSizeMin >= tuned.wavesPerSetMin && m.setSizeMax <= tuned.wavesPerSetMax);
+    assert.ok(m.gapMin >= tuned.waveGapMin - 1e-9 && m.gapMax <= tuned.waveGapMax + 1e-9);
+    assert.ok(m.lullMin >= tuned.lullMin - 1e-9 && m.lullMax <= tuned.lullMax + 1e-9);
+  }
+});
+
+test("schedule audit catches degenerate rhythm and handles empty schedules", () => {
+  const params = cloneParams(DEFAULT_PARAMS);
+  const empty = auditSchedule([], params, 600);
+  assert.equal(empty.waveCount, 0);
+  assert.equal(empty.wavesPerMinute, 0);
+  assert.ok(Number.isFinite(empty.separation));
+  assert.deepEqual(scheduleFeelIssues(empty, params), ["no waves in schedule"]);
+
+  // In-set gaps longer than lulls: the set boundary no longer reads.
+  const arrivals = [20, 60, 100, 120, 160, 200];
+  const bad = arrivals.map((arrival, i) =>
+    makeWave({
+      id: `bad-${i}`,
+      arrival,
+      setIndex: Math.floor(i / 3),
+      indexInSet: i % 3,
+      setSize: 3,
+    }),
+  );
+  const m = auditSchedule(bad, params);
+  assert.equal(m.separation, -20);
+  const issues = scheduleFeelIssues(m, params);
+  assert.ok(issues.includes("lulls overlap in-set gaps"));
+  assert.ok(issues.includes("in-set gap outside configured range"));
+
+  // Quality-share drift is enforced once the sample is large enough.
+  const allGood = Array.from({ length: 300 }, (_, i) =>
+    makeWave({ id: `good-${i}`, arrival: 20 + i * 11, quality: "good" }),
+  );
+  assert.ok(
+    scheduleFeelIssues(auditSchedule(allGood, params), params).includes(
+      "good wave share drifted from target",
+    ),
+  );
 });

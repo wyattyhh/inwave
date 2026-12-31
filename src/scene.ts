@@ -19,6 +19,12 @@ import {
 } from "./wave.ts";
 import { MAX_WAVES, packWaves, seaHeightGlsl, waveFieldGlsl } from "./render/wave-glsl.ts";
 import { createLandmarkField } from "./landmark-mesh.ts";
+import {
+  WORDMARK_LETTERS_D,
+  WORDMARK_CURL_D,
+  WORDMARK_CURL_WIDTH,
+  WORDMARK_WIDTH,
+} from "./wordmark.ts";
 // Third-person monkey surfer prototype (?monkey=1): lazily imported so the
 // default first-person bundle stays unchanged.
 import type { MonkeyRig } from "./monkey.ts";
@@ -710,19 +716,29 @@ function makeDeckTexture(): THREE.CanvasTexture {
     ctx.bezierCurveTo(51, 920, 28, 700, 26, 430);
     ctx.bezierCurveTo(24, 190, 51, 40, 128, 18);
     ctx.stroke();
-    // Large swirl + wordmark on the forward deck (canvas top is the nose).
-    ctx.strokeStyle = "rgba(30,38,44,0.9)";
-    ctx.lineWidth = 7;
-    ctx.beginPath();
-    ctx.arc(128, 210, 38, 0.4, Math.PI * 1.75);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(128, 210, 19, Math.PI * 0.9, Math.PI * 2.4);
-    ctx.stroke();
-    ctx.fillStyle = "rgba(30,38,44,0.95)";
-    ctx.font = "700 46px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("inwave", 128, 298);
+    // Shaper wordmark on the forward deck: "inwave" in Zilla Slab SemiBold
+    // (vector outlines from src/wordmark.ts, Google Fonts OFL) with the
+    // wave-curl i-dot, offset to the RIGHT rail and angled along the board
+    // length (canvas top is the nose; the word reads tail → nose with letter
+    // tops toward the stringer, like a glassed-on shaper logo). No swirl
+    // graphic on the deck any more — the type alone carries the identity.
+    ctx.save();
+    ctx.translate(200, 560);
+    ctx.rotate(-Math.PI / 2);
+    ctx.scale(0.064, -0.064);
+    // Deep blue → pink along the word (tail → nose); deeper tones than the
+    // UI tokens so the gradient stays readable on the white deck.
+    const deckGrad = ctx.createLinearGradient(0, 0, WORDMARK_WIDTH, 0);
+    deckGrad.addColorStop(0, "#1b4f7e");
+    deckGrad.addColorStop(1, "#e88aa4");
+    ctx.fillStyle = deckGrad;
+    ctx.fill(new Path2D(WORDMARK_LETTERS_D));
+    ctx.strokeStyle = deckGrad;
+    ctx.lineWidth = WORDMARK_CURL_WIDTH;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke(new Path2D(WORDMARK_CURL_D));
+    ctx.restore();
     // Faint wax speckle.
     ctx.fillStyle = "rgba(90,100,105,0.07)";
     for (let i = 0; i < 1500; i++) ctx.fillRect(Math.random() * 256, Math.random() * 1024, 2, 2);
@@ -738,14 +754,17 @@ function makeDeckTexture(): THREE.CanvasTexture {
 export type SurferMovementMode =
   | "LINEUP"
   | "POSITIONING"
+  | "SITTING"
   | "TURNING"
+  | "READY"
   | "PADDLE"
   | "LIE_DOWN"
   | "CHASE"
   | "TAKEOFF"
   | "RIDING"
   | "PUSH_OVER"
-  | "TURTLE_ROLL";
+  | "TURTLE_ROLL"
+  | "WIPEOUT";
 
 export interface SurferMovementState {
   mode: SurferMovementMode;
@@ -775,6 +794,11 @@ export interface SurferViewState {
   sit: number;
   /** Feet-kick pulse 0..1 during the lie-down start. */
   kick: number;
+  /**
+   * Weight-back / nose-lift blend 0..1: ramps subtly with the held pull-back
+   * (hold progress feedback) and holds high through the seated pivot turn.
+   */
+  pivot: number;
   mode: SurferMovementMode;
 }
 
@@ -1393,9 +1417,11 @@ export function createScene(
 
       landmarkField.update(palette, currentParams);
       const view = mainView;
-      const sit = view ? THREE.MathUtils.clamp(view.sit, 0, 1) : 1;
+      // Default pose is PRONE facing the sea; sitting is a deliberate gesture.
+      const sit = view ? THREE.MathUtils.clamp(view.sit, 0, 1) : 0;
       const sitSmooth = sit * sit * (3 - 2 * sit);
       const kick = view ? THREE.MathUtils.clamp(view.kick, 0, 1) : 0;
+      const pivot = view ? THREE.MathUtils.clamp(view.pivot, 0, 1) : 0;
       const px = view ? view.x : 0;
       const pz = view ? view.z : 0;
       const yaw = view ? view.yaw : 0;
@@ -1427,7 +1453,14 @@ export function createScene(
       }
       boardGroup.position.set(px, board.heave, pz);
       const turtleRoll = view ? view.roll : 0;
-      boardGroup.rotation.set(board.pitch + popUp * 0.07, -yaw, board.roll + poseLean + turtleRoll, "YXZ");
+      // Seated pivot: the nose lifts high out of the water (tail sinks) while
+      // the weight shifts back; the hold feedback ramps the same blend subtly.
+      boardGroup.rotation.set(
+        board.pitch + popUp * 0.07 + pivot * 0.26,
+        -yaw,
+        board.roll + poseLean + turtleRoll,
+        "YXZ",
+      );
       contactShadow.position.set(px, heightAt(px, pz) + 0.008, pz);
       contactShadow.rotation.y = -yaw;
 
@@ -1490,7 +1523,7 @@ export function createScene(
       torsoMesh.position.set(
         0,
         lerp(lerp(0.23, 0.42, bodySit), 1.06, popUpS) + torsoBob,
-        lerp(lerp(0.18, 0.08, bodySit), 0.0, popUpS),
+        lerp(lerp(0.18, 0.08, bodySit), 0.0, popUpS) + pivot * 0.10,
       );
       // Prone: chest flat on the deck (head end toward the nose). Sitting:
       // upright over the hips with a relaxed forward lean. Standing: tall.
@@ -1668,7 +1701,7 @@ export function createScene(
       const camLocal = new THREE.Vector3(
         Math.sin(bodyDelta) * 0.06,
         eyeY + headBob + trimShift * 0.02 * popUp,
-        eyeZ + popUp * 0.02 - trimShift * 0.08 * popUp,
+        eyeZ + popUp * 0.02 - trimShift * 0.08 * popUp + pivot * 0.09,
       );
       // Head position follows the board's heading and heave, but not its roll:
       // the horizon stays level and calm even while a turtle-roll spins the

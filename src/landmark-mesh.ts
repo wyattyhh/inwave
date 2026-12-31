@@ -154,7 +154,21 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
     const zb = z0 + shoreEdgeWobble(xb, sz);
     const wetZa = za + 2.4 * sz;
     const wetZb = zb + 2.4 * sz;
-    sand.quad([xa, -1, za], [xb, -1, zb], [xb, sandY(zb, wetZb), wetZb], [xa, sandY(za, wetZa), wetZa], wetTone);
+    // Thin brighter foam-edge line along the top of the wet band: the residue
+    // of the last breaker, so the beach edge reads as surf washing in rather
+    // than a hard colour step between sea and sand.
+    const foamZa = wetZa - 0.8 * sz;
+    const foamZb = wetZb - 0.8 * sz;
+    const foam = 1.12 + 0.05 * Math.sin(xa * 0.05 + 1.7);
+    const foamTone: Rgb = [foam + 0.04, foam + 0.02, foam - 0.06];
+    sand.quad([xa, -1, za], [xb, -1, zb], [xb, sandY(zb, foamZb), foamZb], [xa, sandY(za, foamZa), foamZa], wetTone);
+    sand.quad(
+      [xa, sandY(za, foamZa), foamZa],
+      [xb, sandY(zb, foamZb), foamZb],
+      [xb, sandY(zb, wetZb), wetZb],
+      [xa, sandY(za, wetZa), wetZa],
+      foamTone,
+    );
     const m = 0.97 + 0.05 * Math.sin(xa * 0.013 + 1.3) + 0.03 * Math.sin(xa * 0.041);
     const w = Math.sin(xa * 0.007 + 0.5);
     const dry: Rgb = [m * (1 + 0.025 * w), m, m * (1 - 0.025 * w)];
@@ -162,19 +176,27 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
   }
 
   // Low coastal land band behind the sand, with a soft deterministic skyline.
+  // Per-segment vertex tint gives the band a gentle long-wavelength tone
+  // drift so it never reads as one flat painted strip.
   const land = new Builder();
   const landCrestZ = z0 + 19 * sz;
   const landBackZ = z0 + 58 * sz;
   const landTop = (x: number): number =>
     (2.35 + 0.34 * Math.sin(x * 0.037 + 1.1) + 0.2 * Math.sin(x * 0.091 + 0.3) + 0.1 * Math.sin(x * 0.17)) * sz;
+  const landTone = (x: number): Rgb => {
+    const t = 0.96 + 0.045 * Math.sin(x * 0.019 + 0.8) + 0.03 * Math.sin(x * 0.053 + 2.4);
+    const w = Math.sin(x * 0.006 + 1.9);
+    return [t * (1 + 0.02 * w), t, t * (1 - 0.02 * w)];
+  };
   for (let i = 0; i < segs; i++) {
     const xa = xMin + ((xMax - xMin) * i) / segs;
     const xb = xMin + ((xMax - xMin) * (i + 1)) / segs;
     const ha = landTop(xa);
     const hb = landTop(xb);
-    land.quad([xa, sandBackY, sandBackZ], [xb, sandBackY, sandBackZ], [xb, hb, landCrestZ], [xa, ha, landCrestZ]);
-    land.quad([xa, ha, landCrestZ], [xb, hb, landCrestZ], [xb, hb, landBackZ], [xa, ha, landBackZ]);
-    land.quad([xa, ha, landBackZ], [xb, hb, landBackZ], [xb, -2, landBackZ], [xa, -2, landBackZ]);
+    const tone = landTone((xa + xb) / 2);
+    land.quad([xa, sandBackY, sandBackZ], [xb, sandBackY, sandBackZ], [xb, hb, landCrestZ], [xa, ha, landCrestZ], tone);
+    land.quad([xa, ha, landCrestZ], [xb, hb, landCrestZ], [xb, hb, landBackZ], [xa, ha, landBackZ], tone);
+    land.quad([xa, ha, landBackZ], [xb, hb, landBackZ], [xb, -2, landBackZ], [xa, -2, landBackZ], tone);
   }
 
   // Small indistinct hotel / resort blocks in two side clusters; the middle
@@ -305,7 +327,13 @@ function buildHeadland(size: number): THREE.Group {
   const b = new Builder();
   const W = 150 * sz;
   const H = 26 * sz;
-  // Hazier back ridge behind the main crest gives the mass a sense of depth.
+  // Mid bluff between the main crest and the far back ridge: a third layer at
+  // its own haze depth, so the mass reads as stepped ridges receding inland.
+  const mid = new Builder();
+  addRidgeProfile(mid, W * 0.78, HEADLAND_PROFILE, H * 0.7, 34 * sz, -38 * sz, -4, -W * 0.22);
+  const midMesh = new THREE.Mesh(mid.build(), materials.headlandMid);
+  midMesh.frustumCulled = false;
+  // Hazier back ridge behind the mid bluff completes the layered depth.
   const back = new Builder();
   addRidgeProfile(back, W * 0.92, HEADLAND_PROFILE, H * 0.55, 55 * sz, -60 * sz, -4, -W * 0.1);
   const backMesh = new THREE.Mesh(back.build(), materials.headlandBack);
@@ -316,7 +344,7 @@ function buildHeadland(size: number): THREE.Group {
   const mesh = new THREE.Mesh(b.build(), materials.headland);
   mesh.frustumCulled = false;
   const group = new THREE.Group();
-  group.add(backMesh, mesh);
+  group.add(backMesh, midMesh, mesh);
   return group;
 }
 
@@ -325,6 +353,14 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   const b = new Builder();
   const W = 86 * sz;
   const H = 11 * sz;
+  // Mid hill layer between the main ridge and the far hill, plus a small
+  // offshore rock islet: both sit at their own haze depth, so the island
+  // reads as low hills and rocks strung along a reef rather than one mound.
+  const mid = new Builder();
+  addRidgeProfile(mid, W * 0.6, ISLAND_PROFILE, H * 0.66, 26 * sz, -30 * sz, -4, -W * 0.1);
+  addRidgeProfile(mid, 14 * sz, [0.15, 0.7, 1.0, 0.55, 0.1], 3.2 * sz, 4 * sz, -5 * sz, -4, -W * 0.56);
+  const midMesh = new THREE.Mesh(mid.build(), materials.islandMid);
+  midMesh.frustumCulled = false;
   // Low hazier hill behind the main ridge, offset to one side.
   const back = new Builder();
   addRidgeProfile(back, W * 0.72, ISLAND_PROFILE, H * 0.5, 45 * sz, -50 * sz, -4, W * 0.18);
@@ -361,18 +397,20 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   island.frustumCulled = false;
   const lighthouse = new THREE.Mesh(light.build(), materials.lighthouse);
   lighthouse.frustumCulled = false;
-  group.add(backMesh, island, lighthouse);
+  group.add(backMesh, midMesh, island, lighthouse);
   return group;
 }
 
 const materials = {
   sand: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
-  land: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  land: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
   building: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
   palm: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   headland: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  headlandMid: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   headlandBack: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   island: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  islandMid: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   islandBack: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lighthouse: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lights: new THREE.MeshBasicMaterial({
@@ -481,8 +519,10 @@ export function createLandmarkField(): LandmarkField {
       // giving buildings and palms a readable dark silhouette against it.
       setColor(materials.land, LANDMARK_BASE.land, p.shore.distance + 42, palette, haze, LANDMARK_BASE.nightLand);
       setColor(materials.headland, LANDMARK_BASE.headland, p.headland.distance, palette, haze);
+      setColor(materials.headlandMid, LANDMARK_BASE.headland, p.headland.distance + 36, palette, haze);
       setColor(materials.headlandBack, LANDMARK_BASE.headland, p.headland.distance + 80, palette, haze);
       setColor(materials.island, LANDMARK_BASE.island, p.island.distance, palette, haze);
+      setColor(materials.islandMid, LANDMARK_BASE.island, p.island.distance + 26, palette, haze);
       setColor(materials.islandBack, LANDMARK_BASE.island, p.island.distance + 70, palette, haze);
       setColor(materials.lighthouse, LANDMARK_BASE.lighthouse, p.island.distance, palette, haze);
 

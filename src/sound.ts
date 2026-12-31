@@ -26,12 +26,19 @@ export function soundToggleLabel(enabled: boolean): string {
 export interface SeaState {
   /** Slow swell energy 0..1. */
   swell: number;
+  /**
+   * Rising-face wash 0..1: the drawn-out "draw" of an approaching face.
+   * Builds while the crest is still seaward and hands off to `foam` as the
+   * front breaks, so the sound anticipates the crash instead of jumping
+   * straight into hiss.
+   */
+  wash: number;
   /** Whitewater / breaking foam energy 0..1. */
   foam: number;
 }
 
 export function createSeaState(): SeaState {
-  return { swell: 0.14, foam: 0.02 };
+  return { swell: 0.14, wash: 0.02, foam: 0.02 };
 }
 
 function clamp01(x: number): number {
@@ -56,6 +63,7 @@ export function seaStateTarget(
 ): SeaState {
   let swellMax = 0;
   let swellSum = 0;
+  let washMax = 0;
   let foamMax = 0;
   for (const w of waves) {
     const crestZ = waveCrestZ(w, t);
@@ -70,6 +78,14 @@ export function seaStateTarget(
     if (energy > swellMax) swellMax = energy;
     swellSum += energy;
 
+    // Anticipation: the face "draws" while the crest is still seaward and
+    // relaxes as the front passes, peaking a couple of seconds BEFORE the
+    // foam gate below. Together they give the sound a rise -> crash -> hiss
+    // out arc instead of a single hiss step.
+    const washGate = smoothstep(-34, -6, gap) * (1 - smoothstep(0, 26, gap));
+    const washEnergy = washGate * (0.35 + 0.65 * hNorm);
+    if (washEnergy > washMax) washMax = washEnergy;
+
     const s = sampleWave(w, x, z, t);
     // Breaking-foam gate, smoothed instead of a binary step so the hiss
     // blooms in as the front arrives and relaxes as it passes (no zipper).
@@ -81,6 +97,7 @@ export function seaStateTarget(
   }
   return {
     swell: clamp01(0.15 + 0.58 * swellMax + 0.16 * Math.min(1, swellSum)),
+    wash: clamp01(0.02 + 0.75 * washMax),
     foam: clamp01(0.025 + 0.9 * foamMax),
   };
 }
@@ -90,9 +107,11 @@ export function stepSeaState(prev: SeaState, target: SeaState, dt: number): SeaS
   const step = Math.max(0, dt);
   if (step <= 0) return { ...prev };
   const kSwell = 1 - Math.exp(-step / 1.9);
+  const kWash = 1 - Math.exp(-step / 1.5);
   const kFoam = 1 - Math.exp(-step / 0.85);
   return {
     swell: prev.swell + (clamp01(target.swell) - prev.swell) * kSwell,
+    wash: prev.wash + (clamp01(target.wash ?? 0) - prev.wash) * kWash,
     foam: prev.foam + (clamp01(target.foam) - prev.foam) * kFoam,
   };
 }

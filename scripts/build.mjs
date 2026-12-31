@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { copyFile, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 
 // Owner-approved budget (decisions/2026-12-30-threejs.md):
@@ -7,8 +7,22 @@ import { gzipSync } from "node:zlib";
 // from the initial bundle via dynamic import and counted separately.
 export const BUDGET_GZIP_BYTES = 300 * 1024;
 
+// Static public assets (favicon SVG/PNGs, apple-touch-icon, og-image) are
+// copied verbatim into dist/ — they are browser/crawler-fetched files, not
+// part of the JS gzip budget.
+async function copyPublic() {
+  try {
+    for (const entry of await readdir("public")) {
+      await copyFile(`public/${entry}`, `dist/${entry}`);
+    }
+  } catch {
+    // no public/ directory — nothing to copy
+  }
+}
+
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist", { recursive: true });
+await copyPublic();
 const result = await build({
   entryPoints: ["src/main.ts"],
   bundle: true,

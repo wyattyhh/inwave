@@ -19,9 +19,9 @@ import { LIFECYCLE, sampleWave, waveSpeed } from "./wave.ts";
 export type CatchPhase = "none" | "approach" | "propulsion" | "takeoff";
 
 export const CATCH = {
-  faceMin: 0.16,
-  foamMax: 0.55,
-  brokenMax: 0.5,
+  faceMin: 0.07,
+  foamMax: 0.62,
+  brokenMax: 0.56,
   headingAngle: (60 * Math.PI) / 180,
   maxHeadingAngle: (80 * Math.PI) / 180,
   speedRatio: 0.24,
@@ -29,13 +29,13 @@ export const CATCH = {
   approachMin: 0.08, // s
   propulsionTau: 0.24, // s
   propulsionEstablish: 0.34,
-  sustainTime: 0.35, // s at generosity 1
+  sustainTime: 0.30, // s at generosity 1
   reachRatio: 0.85, // required speed never exceeds this share of paddleSpeed
   // Catch-only peel ease: the rendered wave keeps its true peel speed, while
   // the catch window samples the same analytic equation with the breaking
   // front advancing this much slower, so a fixed-lineup paddler is not closed
   // out by whitewater before the face reaches them.
-  peelScale: 0.55,
+  peelScale: 0.45,
   // Angled-takeoff line balance, relative to the wave's peel direction: the
   // open shoulder is the natural line, so a takeoff angled toward it earns
   // heading/face tolerance and earlier propulsion. The peak/closeout side
@@ -334,6 +334,71 @@ export function sampleCatch(wave: Wave, x: number, z: number, t: number): WaveSa
   if (peelSpeed >= wave.peelSpeed - 1e-9) return sampleWave(wave, x, z, t);
   const breakEnd = wave.breakStart + wave.shoulderLength / peelSpeed;
   const closeEnd = breakEnd + LIFECYCLE.closeDuration;
-  const endTime = closeEnd + LIFECYCLE.dissipateDuration;
+  const dissipateEnd = closeEnd + LIFECYCLE.dissipateDuration;
+  const endTime = dissipateEnd;
   return sampleWave({ ...wave, peelSpeed, breakEnd, closeEnd, endTime }, x, z, t);
+}
+
+// --- Probabilistic catch (owner, 2026-12-31) --------------------------------
+// The catch is not a perfect binary window. The deterministic machinery above
+// decides when a catch is POSSIBLE (gates + sustained propulsion); this
+// probability decides what actually happens when the window fires. Timing,
+// position, angle and wave quality shift the chance smoothly - perfect timing
+// on a good wave lands ~90%+, a marginal takeoff ~50%, a poor wave well timed
+// ~20-30%, a closeout only a small chance. There is no hard zero except the
+// absurdly early / late edges where the wave is not under the paddler at all.
+
+export const CATCH_LUCK = {
+  /** Well-timed, aligned, at-speed success base per wave quality class. */
+  qualityBase: {
+    closeout: 0.12,
+    weak: 0.30,
+    average: 0.55,
+    good: 0.92,
+    exceptional: 0.97,
+  } as Readonly<Record<string, number>>,
+  /** Probability curve on the 0..1 moment score (margins at the fire). */
+  momentFloor: 0.25,
+  momentGain: 1.15,
+  momentExp: 0.85,
+  /** Takeoff-line balance: the open shoulder carries more luck than the peak. */
+  lineShoulderBonus: 0.3,
+  linePeakPenalty: 0.25,
+  /** Smooth curve clamps: never exactly zero, never certain. */
+  pFloor: 0.02,
+  pCeil: 0.97,
+} as const;
+
+/**
+ * Continuous 0..1 success chance for the catch attempt that just reached the
+ * fire point. `gates` may be omitted; the current player sample is used.
+ */
+export function catchProbability(
+  wave: Wave,
+  sample: CatchSampleLike,
+  player: CatchPlayer,
+  params: Params,
+  gates?: CatchGates,
+): number {
+  const g = catchGenerosity(params);
+  const base = CATCH_LUCK.qualityBase[wave.quality] ?? 0.4;
+  // Steeper faces hold the wall under the paddler a touch longer.
+  const steep = 0.85 + 0.3 * clamp((wave.steepness - 0.3) / 0.7, 0, 1);
+  const gts = gates ?? evaluateCatchGates(player, wave, sample, params);
+  const moment = clamp(
+    0.55 * gts.faceMargin + 0.3 * gts.speedMargin + 0.15 * gts.headingMargin,
+    0,
+    1,
+  );
+  const curve = CATCH_LUCK.momentFloor +
+    CATCH_LUCK.momentGain * Math.pow(moment, CATCH_LUCK.momentExp);
+  // The open shoulder is the natural line: angling along the peel carries
+  // more luck, the peak/closeout side less. Smooth, never a step.
+  const line = takeoffLine(player.yaw, wave.peelDir);
+  const lineFactor = 1 +
+    CATCH_LUCK.lineShoulderBonus * Math.max(0, line) -
+    CATCH_LUCK.linePeakPenalty * Math.max(0, -line);
+  const p = base * steep * curve * lineFactor;
+  // Generosity lifts the whole curve smoothly (never a step).
+  return clamp(p * (0.75 + 0.25 * g), CATCH_LUCK.pFloor, CATCH_LUCK.pCeil);
 }

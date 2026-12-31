@@ -172,7 +172,8 @@ vec4 sampleWaveGlsl(vec4 core, vec4 peel, vec4 misc, vec2 p, float t) {
   float width = d > 0.0 ? widthFace : widthBack;
   float profile = exp(-(d * d) / (width * width));
   float profileSwell = exp(-(d * d) / (widthBack * widthBack));
-  float swell = core.y * ${f(s.heightScale)} * ${f(s.swellShare)} * shoal * profileSwell * lump * lifeHeight * dissipate;
+  float rowMod = ${f(s.swellRowFloor)} + (1.0 - ${f(s.swellRowFloor)}) * 0.5 * (1.0 + cos(${f(2 * Math.PI)} * along / wavelength));
+  float swell = core.y * ${f(s.heightScale)} * ${f(s.swellShare)} * shoal * profileSwell * rowMod * lump * lifeHeight * dissipate;
   if (envelope <= 0.005) return vec4(swell, 0.0, 0.0, 0.0);
   float faceBand = smoothstepGlsl(${f(s.faceStart)}, ${f(s.faceFull)}, d) * (1.0 - smoothstepGlsl(widthFace * ${f(s.faceBandStart)}, widthFace * ${f(s.faceBandEnd)}, d));
   float approachGate = ${f(s.faceApproachLo)} + ${f(s.faceApproachGain)} * smoothstepGlsl(${f(s.faceApproachStart)}, ${f(s.faceApproachEnd)}, -crestZ);

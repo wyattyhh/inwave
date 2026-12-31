@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
-import { createSurfer, stepSurfer } from "../src/surfer.ts";
+import { CHASE, createSurfer, stepSurfer, setOutcomeOverride } from "../src/surfer.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 import { createWave, waveCrestZ, waveStartTime } from "../src/wave.ts";
 import { evaluateCatchGates, headingAlignment } from "../src/catch-window.ts";
@@ -11,10 +11,13 @@ import { GLANCE } from "../src/glance.ts";
 const VIEW = 320;
 const DT = 1 / 60;
 const down = (dx = 0) => buildDragFrame(true, dx, 200, 180, VIEW);
+const up = () => buildDragFrame(true, 0, -200, 180, VIEW);
 const right = () => buildDragFrame(true, 160, 0, 180, VIEW);
 const left = () => buildDragFrame(true, -160, 0, 180, VIEW);
 const idle = () => idleFrame();
 const P = { ...DEFAULT_PARAMS };
+/** Held pull-back frames that sit up + commit the pivot from prone. */
+const HOLD_STEPS = Math.ceil(P.turnHoldProne / DT) + 3;
 
 function makeWave(arrival = 20) {
   return createWave({
@@ -47,12 +50,13 @@ function makeField(wave) {
 }
 
 /**
- * Scripted surfer run. `plan(t, state)` returns { frame, release } for the step
- * at time t; the default plan performs the full sitting sequence:
- * sit idle -> pull down (seated turn) -> release at lie-down -> hands-free
- * auto chase -> catch -> ride -> paddle back -> sit up.
+ * Scripted surfer run. `plan(t, state)` returns the drag frame for the step
+ * at time t; the default plan performs the full hold-based sequence:
+ * prone idle -> held pull-back (sit-up -> pivot commit) -> pivot completes
+ * into READY -> forward drag starts the catch paddle -> chase -> catch ->
+ * ride -> paddle back -> prone lineup.
  */
-function run({ trigT = 14, until = 45, dt = () => DT, params = P, wave = makeWave(), plan } = {}) {
+function run({ trigT = 11, until = 60, dt = () => DT, params = P, wave = makeWave(), plan } = {}) {
   const field = makeField(wave);
   let state = createSurfer();
   let t = 0;
@@ -66,10 +70,12 @@ function run({ trigT = 14, until = 45, dt = () => DT, params = P, wave = makeWav
     }
   };
   let phase = "wait";
+  let pullAt = -1;
   let chaseAt = -1;
   let maxKick = 0;
   let maxGazeTurnErr = 0;
   let ridePop = 0;
+  let maxPivot = 0;
   const trace = [];
   for (; i < 60 * until; i++) {
     const step = dt(i);
@@ -77,28 +83,43 @@ function run({ trigT = 14, until = 45, dt = () => DT, params = P, wave = makeWav
     if (plan) {
       frame = plan(t, state);
     } else {
-      if (phase === "wait" && t >= trigT && state.mode === "LINEUP") phase = "turn";
-      if (phase === "turn") {
-        if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down(0);
-        else phase = "chase";
+      if (phase === "wait" && t >= trigT && state.mode === "LINEUP") {
+        phase = "pull";
+        if (pullAt < 0) pullAt = t;
       }
-      if (phase === "chase" && state.mode === "CHASE" && chaseAt < 0) chaseAt = t;
-      if (phase === "chase" && state.mode === "CHASE" && t - chaseAt > 0.3) frame = idle();
+      if (phase === "pull") {
+        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") {
+          frame = down(0);
+        } else {
+          phase = "chase";
+        }
+      }
+      if (phase === "chase") {
+        if (state.mode === "READY") frame = up();
+        else if (state.mode === "LIE_DOWN" || state.mode === "CHASE") {
+          if (state.mode === "CHASE" && chaseAt < 0) chaseAt = t;
+          if (chaseAt >= 0 && t - chaseAt > 0.3) frame = idle();
+          else frame = up();
+        }
+      }
     }
     const res = stepSurfer(state, frame, step, t, field, params);
     state = res.state;
+    if (state.mode === "SITTING") mark("SITTING");
     if (state.mode === "TURNING") mark("TURNING");
+    if (state.mode === "READY") mark("READY");
     if (state.mode === "LIE_DOWN") mark("LIE_DOWN");
     if (state.mode === "CHASE") mark("CHASE");
     if (state.mode === "TAKEOFF") mark("TAKEOFF");
     if (state.mode === "RIDING") mark("RIDING");
     if (state.mode === "PUSH_OVER") mark("PUSH_OVER");
     if (state.mode === "TURTLE_ROLL") mark("TURTLE_ROLL");
-    if (state.mode === "PADDLE" && state.paddleBack?.active) mark("paddleBack");
+    if (state.mode === "WIPEOUT") mark("WIPEOUT");
     if (state.mode === "LINEUP" && events.length > 0) mark("LINEUP");
     maxKick = Math.max(maxKick, state.pose.kick);
+    maxPivot = Math.max(maxPivot, state.pose.pivot);
     if (state.mode === "RIDING") ridePop = Math.max(ridePop, state.pose.popUp);
-    // Seated turn: gaze should stay on the incoming wave while it is in range.
+    // Seated pivot: gaze should stay on the incoming wave while it is in range.
     if (state.mode === "TURNING" && t > trigT + 0.3) {
       // While the board still has a way to go the head keeps the wave in view;
       // in the last half radian it comes back around toward the direction of travel.
@@ -118,21 +139,21 @@ function run({ trigT = 14, until = 45, dt = () => DT, params = P, wave = makeWav
     if (until > 0 && t > until) break;
   }
   const at = (k) => events.find((e) => e.k === k)?.t ?? -1;
-  return { state, events, at, maxKick, maxGazeTurnErr, ridePop, trace };
+  return { state, events, at, pullAt, maxKick, maxGazeTurnErr, ridePop, maxPivot, trace };
 }
 
-test("sitting start: idle LINEUP holds the sitting pose facing the sea with no drift", () => {
+test("prone start: idle LINEUP holds the prone zen pose facing the sea with no drift", () => {
   const r = run({ until: 3, plan: () => idle() });
   assert.equal(r.state.mode, "LINEUP");
-  assert.ok(r.state.pose.sit > 0.99, `sitting pose ${r.state.pose.sit}`);
+  assert.ok(r.state.pose.sit < 0.02, `prone pose ${r.state.pose.sit}`);
   assert.equal(r.state.locomotion.yaw, 0);
   assert.equal(r.state.locomotion.speed, 0);
   assert.ok(Math.abs(r.state.pose.gazeYaw) < 0.01);
 });
 
-test("full sequence: SIT -> SEATED_TURN -> LIE_DOWN/KICK -> AUTO_CHASE -> RIDING -> paddle back -> SIT", () => {
-  const r = run({ trigT: 14, until: 60 });
-  const order = ["TURNING", "LIE_DOWN", "CHASE", "TAKEOFF", "RIDING", "paddleBack", "LINEUP"];
+test("full sequence: PRONE -> SIT (hold) -> PIVOT -> READY -> manual chase -> RIDING -> prone where the ride ended", () => {
+  const r = run({ trigT: 9, until: 150 });
+  const order = ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE", "TAKEOFF", "RIDING", "LINEUP"];
   let last = -1;
   for (const k of order) {
     const t = r.at(k);
@@ -140,21 +161,27 @@ test("full sequence: SIT -> SEATED_TURN -> LIE_DOWN/KICK -> AUTO_CHASE -> RIDING
     assert.ok(t > last, `${k} out of order`);
     last = t;
   }
-  // Turn completes into the lie-down, then the automatic chase starts with no input.
-  assert.ok(r.at("LIE_DOWN") - r.at("TURNING") > 3 && r.at("LIE_DOWN") - r.at("TURNING") < 4.5);
+  // Sit-up lands at the hold threshold; the pivot commits at the full hold.
+  assert.ok(r.at("SITTING") - r.pullAt >= P.sitUpHold - 0.05, "sit-up after the held threshold");
+  assert.ok(r.at("TURNING") - r.pullAt >= P.turnHoldProne - 0.05, "pivot commit at the full hold");
+  // The pivot completes into READY (no lie-down, no auto chase) and waits.
+  assert.ok(r.at("READY") - r.at("TURNING") > 2 && r.at("READY") - r.at("TURNING") < 4.5, "pivot duration");
+  assert.ok(r.at("LIE_DOWN") > r.at("READY"), "the chase waits for the player");
   assert.ok(r.at("CHASE") - r.at("LIE_DOWN") > 0.8 && r.at("CHASE") - r.at("LIE_DOWN") < 1.1, "lie-down duration");
-  // Feet kick pulses during the lie-down.
+  // Feet kick pulses during the lie-down; the pivot lifts the nose (pose blend).
   assert.ok(r.maxKick > 0.55, `kick pulse ${r.maxKick}`);
-  // Ride ends gently, paddle-back returns to the lineup and the surfer sits back up.
+  assert.ok(r.maxPivot > 0.5, `pivot nose-lift blend ${r.maxPivot}`);
+  // Ride ends gently: the surfer stays prone exactly where the ride ended.
+  // No automatic paddle-back, no anchor snap (owner 2026-12-31).
   const end = r.state;
   assert.equal(end.mode, "LINEUP");
-  assert.ok(end.pose.sit > 0.95, `sit back up ${end.pose.sit}`);
-  assert.ok(Math.abs(wrapAngle(end.locomotion.yaw)) < 0.05, `facing sea at lineup ${end.locomotion.yaw}`);
-  assert.ok(end.pose.popUp < 0.05, "prone/pop-up cleared at lineup");
+  assert.ok(end.pose.sit < 0.15, `settles prone ${end.pose.sit}`);
+  assert.ok(end.pose.popUp < 0.05, "pop-up cleared");
+  assert.equal(end.locomotion.speed, 0, "idle lineup never drifts");
 });
 
-test("seated turn: board rotates beneath while the gaze stays on the incoming wave", () => {
-  const r = run({ trigT: 14, until: 18 });
+test("pivot: board rotates beneath while the gaze stays on the incoming wave", () => {
+  const r = run({ trigT: 11, until: 22 });
   // Gaze error to the wave bearing stays small during the seated rotation.
   assert.ok(r.maxGazeTurnErr < 0.45, `gaze tracks wave bearing, max err ${r.maxGazeTurnErr}`);
   // Mid-turn the board is still sitting (no lie-down until the turn completes).
@@ -165,8 +192,9 @@ test("seated turn: board rotates beneath while the gaze stays on the incoming wa
 });
 
 test("auto chase continues hands-free after release and catch window fires on the angled heading", () => {
-  // Trigger so the turn completes before the wave: release at lie-down, idle.
-  const r = run({ trigT: 14, until: 22 });
+  // Trigger early enough that the chase has time to build speed before the
+  // wave face arrives: release at lie-down, idle.
+  const r = run({ trigT: 9, until: 24 });
   assert.ok(r.at("CHASE") > 0, "chase started");
   const ch = r.trace.filter((s) => s.mode === "CHASE");
   assert.ok(ch.length > 30, "chase lasts");
@@ -175,12 +203,14 @@ test("auto chase continues hands-free after release and catch window fires on th
   const late = ch[Math.min(ch.length - 1, 100)];
   assert.ok(late.state.locomotion.speed > early.state.locomotion.speed + 0.4, "speed ramps up hands-free");
   assert.ok(late.state.locomotion.z > early.state.locomotion.z + 0.5, "advances toward shore");
-  assert.ok(Math.abs(wrapAngle(late.state.locomotion.yaw - Math.PI)) < 0.05, "straight to shore");
+  // Auto chase adds only a slight shoulder-ward line bias, not a turn away.
+  const yawOff = wrapAngle(late.state.locomotion.yaw - Math.PI);
+  assert.ok(yawOff > 0.05 && yawOff <= CHASE.shoulderAssist + 0.03, `slight shoulder assist heading ${yawOff.toFixed(3)}`);
   assert.ok(r.at("TAKEOFF") > 0 && r.at("RIDING") > 0, "caught the wave");
   assert.ok(r.ridePop > 0.9, `standing pop-up ${r.ridePop}`);
 });
 
-test("angled takeoff left/right: signed angle cap, gaze further over the same shoulder, release keeps the line", () => {
+test("angled chase left/right: signed angle cap, gaze over the same shoulder, release keeps the line", () => {
   const params = { ...P };
   const maxAngle = params.chaseAngleMax;
   const maxYaw = params.glanceMaxYaw;
@@ -192,21 +222,24 @@ test("angled takeoff left/right: signed angle cap, gaze further over the same sh
     let phase = "wait";
     let dragAt = -1;
     let out = null;
-    for (let i = 0; i < 60 * 30 && !out; i++) {
+    for (let i = 0; i < 60 * 34 && !out; i++) {
       let frame = idle();
-      if (phase === "wait" && t >= 10) phase = "turn";
-      if (phase === "turn") {
-        if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down(0);
+      if (phase === "wait" && t >= 7) phase = "pull";
+      if (phase === "pull") {
+        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
         else phase = "chase";
       }
-      if (phase === "chase" && state.mode === "CHASE") {
-        if (dragAt < 0) dragAt = t;
-        const u = t - dragAt;
-        if (u >= 0.2 && u < 1.4) frame = right();
-        else if (u >= 1.4) {
-          out = { state, t };
-          break;
-        }
+      if (phase === "chase") {
+        if (state.mode === "READY") frame = up();
+        else if (state.mode === "CHASE") {
+          if (dragAt < 0) dragAt = t;
+          const u = t - dragAt;
+          if (u >= 0.2 && u < 1.4) frame = right();
+          else if (u >= 1.4) {
+            out = { state, t };
+            break;
+          }
+        } else frame = up();
       }
       state = stepSurfer(state, frame, DT, t, field, params).state;
       t += DT;
@@ -259,7 +292,7 @@ test("angled takeoff left/right: signed angle cap, gaze further over the same sh
   }
 });
 
-test("angled takeoff: left/right swipe catches the wave on the angled line", () => {
+test("angled chase: left/right swipe catches the wave on the angled line", () => {
   for (const [name, drag] of [["right", right], ["left", left]]) {
     let state = createSurfer();
     let t = 0;
@@ -271,13 +304,16 @@ test("angled takeoff: left/right swipe catches the wave on the angled line", () 
     const field = makeField(makeWave());
     for (let i = 0; i < 60 * 25; i++) {
       let frame = idle();
-      if (phase === "wait" && t >= 14) phase = "turn";
+      if (phase === "wait" && t >= 12) phase = "turn";
       if (phase === "turn") {
-        if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down(0);
+        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
         else phase = "chase";
       }
-      if (phase === "chase" && (state.mode === "LIE_DOWN" || state.mode === "CHASE")) frame = drag();
-      if (state.mode === "CHASE") lastChaseAngle = state.chaseAngle;
+      if (phase === "chase") {
+        if (state.mode === "READY") frame = up();
+        else if (state.mode === "LIE_DOWN" || state.mode === "CHASE") frame = drag();
+      }
+      if (state.mode === "LIE_DOWN" || state.mode === "CHASE") lastChaseAngle = state.chaseAngle;
       const res = stepSurfer(state, frame, DT, t, field, P);
       state = res.state;
       if (state.mode === "TAKEOFF" && !caught) {
@@ -311,7 +347,7 @@ test("catch window evaluates the angled heading: gate opens within the cap and c
   assert.ok(headingAlignment(Math.PI + P.chaseAngleMax) < headingAlignment(Math.PI));
 });
 
-test("abort: pulling down during the chase turns back seaward and returns to the sitting lineup", () => {
+test("abort: pulling down during the chase turns back seaward and returns to sitting", () => {
   let state = createSurfer();
   let t = 0;
   let phase = "wait";
@@ -321,17 +357,21 @@ test("abort: pulling down during the chase turns back seaward and returns to the
   let turnBackYaw = 0;
   let maxSitAfter = 0;
   const field = makeField(makeWave());
-  for (let i = 0; i < 60 * 40; i++) {
+  for (let i = 0; i < 60 * 45; i++) {
     let frame = idle();
-    if (phase === "wait" && t >= 8) phase = "turn";
-    if (phase === "turn") {
-      if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down(0);
+    if (phase === "wait" && t >= 7) phase = "pull";
+    if (phase === "pull") {
+      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
       else phase = "chase";
     }
-    if (phase === "chase" && !turnBackSeen && state.mode === "CHASE") {
-      if (chaseAt < 0) chaseAt = t;
-      if (t - chaseAt > 0.8 && abortAt < 0) abortAt = t;
-      if (abortAt >= 0) frame = down(0);
+    if (phase === "chase") {
+      if (state.mode === "READY") frame = up();
+      else if (state.mode === "LIE_DOWN") frame = up();
+      else if (state.mode === "CHASE") {
+        if (chaseAt < 0) chaseAt = t;
+        if (t - chaseAt > 0.8 && abortAt < 0) abortAt = t;
+        frame = abortAt >= 0 ? down(0) : idle();
+      }
     }
     // Keep the fresh pull-down held through the turn-back.
     if (turnBackSeen && (state.mode === "TURNING" || state.mode === "LIE_DOWN" || state.mode === "CHASE")) {
@@ -342,7 +382,7 @@ test("abort: pulling down during the chase turns back seaward and returns to the
       if (!turnBackSeen) turnBackYaw = state.locomotion.yaw;
       turnBackSeen = true;
     }
-    if (turnBackSeen && state.mode === "LINEUP") {
+    if (turnBackSeen && state.mode === "SITTING") {
       maxSitAfter = Math.max(maxSitAfter, state.pose.sit);
       if (state.pose.sit > 0.97 && state.locomotion.speed < 0.05) break;
     }
@@ -352,34 +392,42 @@ test("abort: pulling down during the chase turns back seaward and returns to the
   assert.ok(abortAt > 0, "abort pulled");
   assert.ok(turnBackSeen, "abort turns back toward the sea");
   assert.ok(Math.abs(wrapAngle(turnBackYaw - Math.PI)) < 0.6, `turn-back starts from the shore line ${turnBackYaw}`);
-  assert.equal(state.mode, "LINEUP");
+  assert.equal(state.mode, "SITTING");
   assert.ok(maxSitAfter > 0.97, `sits back up ${maxSitAfter}`);
   assert.ok(Math.abs(wrapAngle(state.locomotion.yaw)) < 0.05, `facing the sea again ${state.locomotion.yaw}`);
 });
 
-test("too early: chase times out, eases off and paddles back to the lineup sitting up", () => {
+test("too early: chase times out, eases off prone exactly where it stands", () => {
   const r = run({ trigT: 2, until: 45 });
   assert.ok(r.at("CHASE") > 0, "chase started early");
   assert.ok(r.at("TAKEOFF") < 0, "no catch when far too early");
-  assert.ok(r.at("paddleBack") > 0, "auto paddle-back after chaseMaxTime");
+  assert.ok(r.at("paddleBack") < 0, "no automatic paddle-back (owner 2026-12-31)");
   // The chase clock starts when the surfer commits to the lie-down/kick.
   assert.ok(
-    r.at("paddleBack") - r.at("LIE_DOWN") >= P.chaseMaxTime - 0.05,
+    r.at("LINEUP") - r.at("LIE_DOWN") >= P.chaseMaxTime - 0.05,
     "waited chaseMaxTime before easing off",
   );
+  // Outcome stages: the attempt reads as too-early; the surfer stays prone
+  // where the chase ended (no anchor snap) and idles without drift.
+  assert.equal(r.state.outcome, "too-early");
   assert.equal(r.state.mode, "LINEUP");
-  assert.ok(r.state.pose.sit > 0.95, `sits back up ${r.state.pose.sit}`);
-  assert.ok(Math.abs(wrapAngle(r.state.locomotion.yaw)) < 0.05);
+  assert.ok(r.state.pose.sit < 0.15, `stays prone ${r.state.pose.sit}`);
+  assert.equal(r.state.locomotion.speed, 0);
 });
 
-test("too late: whitewater push (no penalty), then paddle back to the sitting lineup", () => {
-  const r = run({ trigT: 15.2, until: 36 });
-  const pushed = r.at("TURTLE_ROLL") >= 0 || r.at("PUSH_OVER") >= 0;
-  assert.ok(pushed, `whitewater push expected, events ${r.events.map((e) => e.k).join(",")}`);
-  assert.ok(r.at("paddleBack") > 0, "paddle-back after the push");
+test("too late: gentle wipeout (no penalty), then prone where the water left them", () => {
+  // Force the sampled outcome to a weak glide so the whitewater reliably
+  // reaches the surfer mid-chase: a gentle wipeout, no penalty, no auto
+  // return - exactly the too-late stage of the owner's outcome list.
+  setOutcomeOverride(() => "weak");
+  const r = run({ trigT: 12, until: 40 });
+  setOutcomeOverride(null);
+  assert.ok(r.at("WIPEOUT") >= 0, `wipeout expected, events ${r.events.map((e) => e.k).join(",")}`);
+  assert.ok(r.at("paddleBack") < 0, "no automatic paddle-back (owner 2026-12-31)");
+  assert.equal(r.state.outcome, "wipeout");
   assert.equal(r.state.mode, "LINEUP");
-  assert.ok(r.state.pose.sit > 0.95, `sits back up ${r.state.pose.sit}`);
-  assert.ok(Math.abs(wrapAngle(r.state.locomotion.yaw)) < 0.05);
+  assert.ok(r.state.pose.sit < 0.15, `recovers prone ${r.state.pose.sit}`);
+  assert.equal(r.state.locomotion.speed, 0, "no drift after recovery");
 });
 
 test("preset angle: left/right drag during the seated turn pre-sets the takeoff side", () => {
@@ -391,21 +439,27 @@ test("preset angle: left/right drag during the seated turn pre-sets the takeoff 
   let angleDuringTurn = 0;
   let yawAtLieDown = null;
   let chaseStartT = 0;
-  for (let i = 0; i < 60 * 30; i++) {
+  for (let i = 0; i < 60 * 34; i++) {
     let frame = idle();
-    if (phase === "wait" && t >= 4) phase = "turn";
-    if (phase === "turn") {
-      if (state.mode === "TURNING" || state.mode === "LINEUP") {
-        frame = buildDragFrame(true, 80, 180, 180, VIEW); // pull down-right
+    if (phase === "wait" && t >= 4) phase = "pull";
+    if (phase === "pull") {
+      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") {
+        frame = buildDragFrame(true, 80, 200, 180, VIEW); // pull down-right
         if (state.mode === "TURNING" && state.locomotion.yaw > 1.5) angleDuringTurn = state.chaseAngle;
-      } else phase = "chase";
+      } else {
+        phase = "chase";
+      }
+    }
+    if (phase === "chase") {
+      if (state.mode === "READY") frame = up();
+      else if (state.mode === "LIE_DOWN" || state.mode === "CHASE") frame = buildDragFrame(true, 80, 0, 180, VIEW);
+      if (state.mode === "CHASE" && !sawChase) {
+        sawChase = true;
+        chaseStartT = t;
+      }
     }
     state = stepSurfer(state, frame, DT, t, field, P).state;
     if (state.mode === "LIE_DOWN" && yawAtLieDown === null) yawAtLieDown = state.locomotion.yaw;
-    if (state.mode === "CHASE" && !sawChase) {
-      sawChase = true;
-      chaseStartT = t;
-    }
     if (sawChase && t - chaseStartT > 2.0) break;
     t += DT;
   }
@@ -416,3 +470,7 @@ test("preset angle: left/right drag during the seated turn pre-sets the takeoff 
   assert.ok(yawAtLieDown !== null, "lie-down reached");
   assert.ok(Math.abs(wrapAngle(yawAtLieDown - Math.PI)) < 0.1, "turn itself finishes straight at the shore line");
 });
+
+// Silence unused-import lint-style complaints in review tooling.
+void GLANCE;
+void HOLD_STEPS;

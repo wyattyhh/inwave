@@ -48,6 +48,12 @@ export interface PoseState {
   sit: number;
   /** 0..1 kick-start activity (feet kicking at the surface during lie-down). */
   kick: number;
+  /**
+   * 0..1 weight-back / nose-lift blend: ramps subtly while a pull-back hold
+   * builds toward the pivot commit, then holds high through the seated pivot
+   * turn (nose rises, tail sinks) and eases out as the turn completes.
+   */
+  pivot: number;
 }
 
 export interface PoseStepInput {
@@ -72,6 +78,8 @@ export interface PoseStepInput {
   sitTarget?: number;
   /** 0..1 kick-start activity target. */
   kickTarget?: number;
+  /** 0..1 weight-back / nose-lift target (hold feedback + seated pivot). */
+  pivotTarget?: number;
 }
 
 export const GAZE_TAU = 0.1;
@@ -85,11 +93,13 @@ export const POPUP_RISE_TAU = 0.55;
 export const POPUP_FALL_TAU = 0.9;
 export const SIT_TAU = 0.42;
 export const KICK_TAU = 0.07;
+export const PIVOT_TAU_UP = 0.3;
+export const PIVOT_TAU_DOWN = 0.55;
 
 export function createPose(): PoseState {
   return {
     gazeYaw: 0,
-    gazePitch: SIT_GAZE_PITCH,
+    gazePitch: BASE_GAZE_PITCH,
     trim: 0,
     bodyYaw: 0,
     boardYaw: 0,
@@ -103,8 +113,9 @@ export function createPose(): PoseState {
     roll: 0,
     lift: 0,
     glanceYaw: 0,
-    sit: 1,
+    sit: 0,
     kick: 0,
+    pivot: 0,
   };
 }
 
@@ -159,6 +170,11 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const sit = prev.sit + (sitTarget - prev.sit) * (1 - Math.exp(-dt / SIT_TAU));
   const kickTarget = clamp(input.kickTarget ?? 0, 0, 1);
   const kick = prev.kick + (kickTarget - prev.kick) * (1 - Math.exp(-dt / KICK_TAU));
+  // Weight-back / nose-lift blend: engages quickly while the hold builds or
+  // the pivot turns, eases out slowly when it releases (no snap).
+  const pivotTarget = clamp(input.pivotTarget ?? 0, 0, 1);
+  const pivotTau = pivotTarget > prev.pivot ? PIVOT_TAU_UP : PIVOT_TAU_DOWN;
+  const pivot = prev.pivot + (pivotTarget - prev.pivot) * (1 - Math.exp(-dt / pivotTau));
 
   const eNorm = clamp(effort / 1.1, 0, 1.5);
   const blendTarget = input.mode === "TAKEOFF" ? 0 : clamp((eNorm - 0.05) / 0.27, 0, 1);
@@ -186,5 +202,6 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     glanceYaw,
     sit,
     kick,
+    pivot,
   };
 }

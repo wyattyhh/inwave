@@ -2,10 +2,10 @@
 // Contract sources: AGENTS.md, specs/001-inwave-homepage/plan.md, STATE.md,
 // and the state/layer comments in src/state-machine.ts and src/surfer.ts.
 //
-// The pure matrix is 10 states x 4 DragActions x 2 turnDisconnected x
-// 2 turnAtShore x 2 takeoff = 320 cells. Watchdog exits owned by the
-// orchestrator (turn completion, lie-down duration, chase timeout, pop-up,
-// ride exit, encounter duration, paddle-back settlement) are audited through
+// The pure matrix is 13 states x 4 DragActions x 2 turnDisconnected x
+// 2 takeoff = 208 cells. Watchdog exits owned by the orchestrator (hold
+// thresholds, turn completion, lie-down duration, chase timeout, pop-up,
+// ride exit, encounter duration, prone settle) are audited through
 // stepSurfer so no state is left without a bounded escape.
 
 import { test } from "node:test";
@@ -33,10 +33,8 @@ const EMPTY_FIELD = { activeWavesAt: () => [] };
 const CONTEXTS = [];
 for (const action of ACTIONS) {
   for (const turnDisconnected of FLAGS) {
-    for (const turnAtShore of FLAGS) {
-      for (const takeoff of FLAGS) {
-        CONTEXTS.push({ action, turnDisconnected, turnAtShore, takeoff });
-      }
+    for (const takeoff of FLAGS) {
+      CONTEXTS.push({ action, turnDisconnected, takeoff });
     }
   }
 }
@@ -102,10 +100,10 @@ function catchWave() {
   });
 }
 
-test("exhaustive 10 x 32 transition matrix: every cell is defined, valid and deterministic", () => {
-  assert.equal(SURFER_STATES.length, 10);
+test("exhaustive 13 x 16 transition matrix: every cell is defined, valid and deterministic", () => {
+  assert.equal(SURFER_STATES.length, 13);
   assert.equal(new Set(SURFER_STATES).size, SURFER_STATES.length);
-  assert.equal(CONTEXTS.length, 32);
+  assert.equal(CONTEXTS.length, 16);
 
   const edges = new Set();
   const nexts = new Set();
@@ -121,15 +119,16 @@ test("exhaustive 10 x 32 transition matrix: every cell is defined, valid and det
       cells++;
     }
   }
-  assert.equal(cells, 320);
+  assert.equal(cells, 208);
   assert.equal(nexts.size, SURFER_STATES.length, "every state must be reachable as a target of some cell");
   assert.ok(edges.size >= 20, `expected a non-trivial matrix, got ${edges.size} distinct edges`);
-  console.log(`state-matrix coverage: ${cells}/320 cells, ${edges.size} distinct edges, ${nexts.size}/10 target states`);
+  console.log(`state-matrix coverage: ${cells}/208 cells, ${edges.size} distinct edges, ${nexts.size}/13 target states`);
 });
 
 test("catch event (takeoff) interrupts LIE_DOWN / CHASE and all manual states; automatic states hold", () => {
   for (const prev of SURFER_STATES) {
-    const expected = prev === "RIDING" || prev === "PUSH_OVER" || prev === "TURTLE_ROLL" || prev === "TAKEOFF"
+    const expected = prev === "RIDING" || prev === "PUSH_OVER" || prev === "TURTLE_ROLL" ||
+      prev === "WIPEOUT" || prev === "TAKEOFF"
       ? prev
       : "TAKEOFF";
     for (const base of CONTEXTS.filter((c) => !c.takeoff)) {
@@ -143,46 +142,58 @@ test("catch event (takeoff) interrupts LIE_DOWN / CHASE and all manual states; a
   }
 });
 
-test("fresh pull-down aborts LIE_DOWN / CHASE into TURNING; consumed pull keeps the auto chase", () => {
-  const freshTurn = { action: "turn", turnDisconnected: false, turnAtShore: false, takeoff: false };
-    for (const prev of ["LIE_DOWN", "CHASE"]) {
-      assert.equal(resolveState(prev, freshTurn), "TURNING", `fresh turn must abort ${prev}`);
-      for (const ctx of CONTEXTS.filter((c) => !c.takeoff && c.action !== "turn")) {
+test("fresh pull-down aborts LIE_DOWN / CHASE into TURNING; consumed pull keeps the chase", () => {
+  const freshTurn = { action: "turn", turnDisconnected: false, takeoff: false };
+  for (const prev of ["LIE_DOWN", "CHASE"]) {
+    assert.equal(resolveState(prev, freshTurn), "TURNING", `fresh turn must abort ${prev}`);
+    for (const ctx of CONTEXTS.filter((c) => !c.takeoff && c.action !== "turn")) {
       assert.equal(resolveState(prev, ctx), prev, `${prev} is hands-free for ${ctx.action}`);
     }
-    for (const consumed of [
-      { ...freshTurn, turnDisconnected: true },
-      { ...freshTurn, turnAtShore: true },
-      { ...freshTurn, turnDisconnected: true, turnAtShore: true },
-    ]) {
-      assert.equal(resolveState(prev, consumed), prev, `turn edge already consumed from ${prev}`);
-    }
+    const consumed = { ...freshTurn, turnDisconnected: true };
+    assert.equal(resolveState(prev, consumed), prev, `turn edge already consumed from ${prev}`);
   }
 });
 
-test("manual states respond to every input sector; turn completion/disconnect never sticks in TURNING", () => {
-  const clean = { turnDisconnected: false, turnAtShore: false, takeoff: false };
-  for (const prev of ["LINEUP", "POSITIONING", "TURNING", "PADDLE"]) {
+test("manual states respond to every input sector; hold-gated transitions stay with the orchestrator", () => {
+  const clean = { turnDisconnected: false, takeoff: false };
+  for (const prev of ["LINEUP", "POSITIONING", "PADDLE"]) {
     assert.equal(resolveState(prev, { ...clean, action: "paddle" }), "PADDLE");
     assert.equal(resolveState(prev, { ...clean, action: "positioning" }), "POSITIONING");
-    assert.equal(resolveState(prev, { ...clean, action: "turn" }), "TURNING");
+    // A lone down drag never turns the board: the pivot commit is a hold.
+    assert.equal(resolveState(prev, { ...clean, action: "turn" }), "LINEUP");
     assert.equal(resolveState(prev, { ...clean, action: "idle" }), "LINEUP");
   }
-  for (const prev of ["RIDING", "PUSH_OVER", "TURTLE_ROLL", "TAKEOFF"]) {
+  for (const ctx of CONTEXTS.filter((c) => !c.takeoff)) {
+    // TURNING is fully orchestrator-owned in the pure matrix.
+    assert.equal(resolveState("TURNING", ctx), "TURNING", `TURNING owns the board for ${JSON.stringify(ctx)}`);
+  }
+  for (const ctx of CONTEXTS.filter((c) => !c.takeoff && c.action === "idle")) {
+    assert.equal(resolveState("SITTING", ctx), "SITTING", "sitting rests on idle");
+    assert.equal(resolveState("READY", ctx), "READY", "ready waits on idle");
+  }
+  assert.equal(resolveState("SITTING", { ...clean, action: "paddle" }), "PADDLE", "sitting + forward lies back down");
+  assert.equal(resolveState("SITTING", { ...clean, action: "positioning" }), "POSITIONING");
+  assert.equal(resolveState("SITTING", { ...clean, action: "turn" }), "SITTING", "pivot commit is hold-gated");
+  assert.equal(resolveState("READY", { ...clean, action: "paddle" }), "LIE_DOWN", "forward drag starts the chase");
+  assert.equal(resolveState("READY", { ...clean, action: "positioning" }), "READY", "sideways only fine-tunes the angle");
+  assert.equal(
+    resolveState("READY", { ...clean, action: "turn" }),
+    "TURNING",
+    "a fresh pull-back in READY turns back around",
+  );
+  assert.equal(
+    resolveState("READY", { action: "turn", turnDisconnected: true, takeoff: false }),
+    "READY",
+    "the consumed pivot gesture keeps READY waiting",
+  );
+  for (const prev of ["RIDING", "PUSH_OVER", "TURTLE_ROLL", "WIPEOUT", "TAKEOFF"]) {
     for (const ctx of CONTEXTS) {
       assert.equal(resolveState(prev, ctx), prev, `${prev} owns the board until its watchdog exit`);
     }
   }
-  for (const turnCtx of [
-    { action: "turn", turnDisconnected: true, turnAtShore: false, takeoff: false },
-    { action: "turn", turnDisconnected: false, turnAtShore: true, takeoff: false },
-    { action: "turn", turnDisconnected: true, turnAtShore: true, takeoff: false },
-  ]) {
-    assert.equal(resolveState("TURNING", turnCtx), "LINEUP", "completed/consumed turn releases TURNING");
-  }
 });
 
-test("angle helpers stay well-defined across the +/-PI branch cut used by turnAtShore", () => {
+test("angle helpers stay well-defined across the +/-PI branch cut", () => {
   for (let k = -5; k <= 5; k++) {
     for (const a of [0, 0.1, -0.1, Math.PI - 0.01, -Math.PI + 0.01, Math.PI, -Math.PI]) {
       const w = wrapAngle(a + k * Math.PI * 2);
@@ -200,13 +211,23 @@ test("angle helpers stay well-defined across the +/-PI branch cut used by turnAt
   assert.ok(Math.abs(wrapAngle(shoreTargetYaw(-0.1) + SHORE_YAW)) < 1e-9);
 });
 
-test("watchdog paths: TURNING, LIE_DOWN and CHASE always exit within bounded time", () => {
+test("watchdog paths: hold commit, TURNING, LIE_DOWN and CHASE always exit within bounded time", () => {
   let state = createSurfer();
-  const committed = runUntil(state, down(), (s) => s.mode !== "TURNING", 600);
-  assert.equal(committed.reached, true, "TURNING commit watchdog reaches completion");
-  assert.equal(committed.state.mode, "LIE_DOWN");
+  // Holding the pull sits up, then commits the pivot.
+  const sat = runUntil(state, down(), (s) => s.mode === "SITTING", 120);
+  assert.equal(sat.reached, true, "the sit-up hold threshold is reachable");
+  const committed = runUntil(sat.state, down(), (s) => s.mode === "TURNING", 240, sat.t);
+  assert.equal(committed.reached, true, "the pivot hold threshold is reachable");
+  const completed = runUntil(committed.state, down(), (s) => s.mode !== "TURNING", 600, committed.t);
+  assert.equal(completed.reached, true, "committed pivot watchdog reaches completion");
+  assert.equal(completed.state.mode, "READY");
 
-  const chase = runUntil(committed.state, idle(), (s) => s.mode === "CHASE", 120);
+  // READY waits forever on idle, and only a forward drag starts the chase.
+  const waiting = runUntil(completed.state, idle(), (s) => s.mode !== "READY", 240, completed.t);
+  assert.equal(waiting.reached, false, "no auto chase from READY");
+  const lie = runUntil(completed.state, up(), (s) => s.mode === "LIE_DOWN", 4, completed.t);
+  assert.equal(lie.reached, true, "forward drag starts the lie-down");
+  const chase = runUntil(lie.state, up(), (s) => s.mode === "CHASE", 120, lie.t);
   assert.equal(chase.reached, true, "LIE_DOWN duration watchdog enters CHASE");
   assert.ok(chase.steps <= Math.ceil(LIE_DOWN_DURATION / DT) + 2);
 
@@ -219,25 +240,39 @@ test("watchdog paths: TURNING, LIE_DOWN and CHASE always exit within bounded tim
   );
   assert.equal(timeout.reached, true, "CHASE too-early watchdog eases off");
   assert.equal(timeout.state.mode, "PADDLE");
-  assert.equal(timeout.state.paddleBack?.active, true);
-  const settled = runUntil(timeout.state, idle(), (s) => s.mode === "LINEUP", 1200, timeout.t);
-  assert.equal(settled.reached, true, "paddle-back settles back into LINEUP");
+  assert.equal(timeout.state.paddleBack?.active ?? false, false, "no automatic paddle-back after the chase");
+  assert.equal(timeout.state.outcome, "too-early");
+  // The surfer eases off exactly where the chase ended: under idle input the
+  const still = runUntil(timeout.state, idle(), (s) => s.locomotion.speed === 0, 1200, timeout.t);
+  assert.equal(still.reached, true, "the eased-off glide decays to a stop");
+  const x0 = still.state.locomotion.x;
+  const z0 = still.state.locomotion.z;
+  let drifts = false;
+  let s2 = still.state;
+  let t2 = still.t;
+  for (let i = 0; i < 300; i++) {
+    s2 = step(s2, idle(), t2).state;
+    t2 += DT;
+    if (s2.locomotion.x !== x0 || s2.locomotion.z !== z0) drifts = true;
+  }
+  assert.equal(drifts, false, "idle after easing off never drifts");
 
-  // Fresh pull-down during CHASE aborts back to the sitting lineup.
+  // Fresh pull-down during CHASE aborts back to the sitting pose.
   const aborted = runUntil(chase.state, down(), (s) => s.mode === "TURNING", 1, chase.t);
   assert.equal(aborted.reached, true, "CHASE remains interruptible by a fresh pull-down");
   assert.equal(aborted.state.turnBack, true);
-  const back = runUntil(aborted.state, down(), (s) => s.mode === "LINEUP", 600, aborted.t);
-  assert.equal(back.reached, true, "abort turn-back completes into LINEUP");
+  const back = runUntil(aborted.state, down(), (s) => s.mode === "SITTING", 600, aborted.t);
+  assert.equal(back.reached, true, "abort turn-back completes into SITTING");
 
-  // Drag-up during TURNING aborts the pull and returns to sitting seaward.
+  // Drag-up during the committed pivot aborts the pull and returns to sitting.
   let mid = createSurfer();
-  mid = runUntil(mid, down(), (s) => s.locomotion.yaw > 0.3, 60).state;
+  mid = runUntil(mid, down(), (s) => s.mode === "TURNING", 300).state;
+  mid = runUntil(mid, down(), (s) => s.locomotion.yaw > 0.3, 120).state;
   const turnAbort = step(mid, up(), 1);
   assert.equal(turnAbort.state.mode, "TURNING");
   assert.equal(turnAbort.state.turnBack, true);
-  const backFromMid = runUntil(turnAbort.state, idle(), (s) => s.mode === "LINEUP", 600, 1);
-  assert.equal(backFromMid.reached, true, "interrupted TURNING returns to LINEUP");
+  const backFromMid = runUntil(turnAbort.state, idle(), (s) => s.mode === "SITTING", 600, 1);
+  assert.equal(backFromMid.reached, true, "interrupted pivot returns to SITTING");
 });
 
 test("watchdog paths: TAKEOFF, RIDING, PUSH_OVER and TURTLE_ROLL all escape", () => {
@@ -259,65 +294,82 @@ test("watchdog paths: TAKEOFF, RIDING, PUSH_OVER and TURTLE_ROLL all escape", ()
   const riding = runUntil(takeoff.state, idle(), (s) => s.mode === "RIDING", 300, takeoff.t, field);
   assert.equal(riding.reached, true, "pop-up watchdog enters RIDING");
 
-  // Wave dissipation / riding exit -> automatic paddle-back -> lineup.
+  // Wave dissipation / riding exit -> prone in place, no automatic return.
   const exit = runUntil(
     { ...riding.state, rideWave: null, riding: null },
     idle(),
-    (s) => s.mode === "PADDLE" && Boolean(s.paddleBack?.active),
+    (s) => s.mode === "PADDLE",
     2,
     riding.t,
   );
-  assert.equal(exit.reached, true, "RIDING exit watchdog starts paddle-back");
-  const home = runUntil(exit.state, idle(), (s) => s.mode === "LINEUP", 1200, exit.t);
-  assert.equal(home.reached, true, "paddle-back returns from a ride to LINEUP");
+  assert.equal(exit.reached, true, "RIDING exit watchdog returns prone in place");
+  assert.equal(exit.state.paddleBack?.active ?? false, false, "no automatic paddle-back after a ride");
+  // The post-ride glide coasts down to a prone stop, then idle never drifts.
+  let s3 = exit.state;
+  let t3 = exit.t;
+  let settledRide = false;
+  for (let i = 0; i < 60 * 20 && !settledRide; i++) {
+    s3 = step(s3, idle(), t3).state;
+    t3 += DT;
+    settledRide = s3.locomotion.speed === 0 && s3.pose.popUp < 0.05;
+  }
+  assert.ok(settledRide, "post-ride glide settles prone in place");
+  const rx = s3.locomotion.x;
+  const rz = s3.locomotion.z;
+  for (let i = 0; i < 300; i++) {
+    s3 = step(s3, idle(), t3).state;
+    t3 += DT;
+    assert.equal(s3.locomotion.speed, 0);
+    assert.equal(s3.locomotion.x, rx);
+    assert.equal(s3.locomotion.z, rz);
+  }
 
-  // TAKEOFF wave-expiry watchdog (no ride wave) -> sitting lineup.
+  // TAKEOFF wave-expiry watchdog (no ride wave) -> prone lineup.
   const expired = step({ ...takeoff.state, rideWave: null }, idle(), takeoff.t, field);
   assert.equal(expired.state.mode, "LINEUP");
 
-  // Exposure watchdogs: small wave push-over, big wave turtle-roll.
-  for (const [height, kind] of [[0.8, "PUSH_OVER"], [1.5, "TURTLE_ROLL"]]) {
+  // Exposure watchdogs: small wave push-over, big wave turtle-roll. The
+  // surfer recovers prone exactly where the encounter left them.
+  for (const [height, kind] of [[0.8, "PUSH_OVER"], [3.0, "TURTLE_ROLL"]]) {
     const w = makeWave(height, 20, `audit-${height}`);
     const encounterField = { activeWavesAt: (t) => (t >= 14 && t <= w.endTime ? [w] : []) };
     let s = {
       ...createSurfer(),
       mode: "PADDLE",
       locomotion: { ...createSurfer().locomotion, x: 0, z: -8, yaw: 0, speed: 1.2 },
-      lineupX: 0,
-      lineupZ: 0,
     };
     let t = 17.4;
     let seen = false;
     let settled = false;
     for (let i = 0; i < 1200; i++) {
-      const frame = s.encounter || s.paddleBack || s.mode === "PUSH_OVER" || s.mode === "TURTLE_ROLL"
+      const frame = s.encounter || s.mode === "PUSH_OVER" || s.mode === "TURTLE_ROLL"
         ? idle()
         : up();
       s = step(s, frame, t, encounterField).state;
       t += DT;
       if (s.mode === kind) seen = true;
-      if (seen && s.mode === "LINEUP" && s.encounter === null && s.paddleBack === null) {
+      if (seen && s.mode === "LINEUP" && s.encounter === null && s.locomotion.speed === 0) {
         settled = true;
         break;
       }
     }
     assert.equal(seen, true, `${kind} watchdog must be reachable`);
-    assert.equal(settled, true, `${kind} encounter watchdog must return to LINEUP`);
+    assert.equal(settled, true, `${kind} encounter watchdog must return to a prone rest`);
+    assert.equal(s.paddleBack?.active ?? false, false, "no automatic paddle-back after an encounter");
   }
 });
 
-test("watchdog path: CHASE too-late whitewater hands off to an encounter, then returns to LINEUP", () => {
+test("watchdog path: CHASE too-late whitewater hands off to an encounter, then rests prone", () => {
   const wave = makeWave(1.5, 20, "audit-too-late");
   const field = { activeWavesAt: (t) => (t >= 14 && t <= wave.endTime ? [wave] : []) };
   let state = {
     ...createSurfer(),
     mode: "CHASE",
     locomotion: { ...createSurfer().locomotion, x: 0, z: 0, yaw: Math.PI, speed: 1.2 },
-    lineupX: 0,
-    lineupZ: 0,
   };
-  const hit = runUntil(state, idle(), (s) => s.mode === "TURTLE_ROLL" || s.mode === "PUSH_OVER", 120, 20, field);
+  const hit = runUntil(state, idle(), (s) => s.mode === "TURTLE_ROLL" || s.mode === "PUSH_OVER" || s.mode === "WIPEOUT", 120, 20, field);
   assert.equal(hit.reached, true, "too-late whitewater interrupts CHASE into an encounter");
-  const settled = runUntil(hit.state, idle(), (s) => s.mode === "LINEUP", 1200, hit.t, field);
-  assert.equal(settled.reached, true, "too-late encounter returns to LINEUP");
+  const settled = runUntil(hit.state, idle(), (s) => s.mode === "LINEUP" && s.encounter === null, 1200, hit.t, field);
+  assert.equal(settled.reached, true, "too-late encounter returns to a prone rest");
+  assert.equal(settled.state.locomotion.speed, 0);
 });

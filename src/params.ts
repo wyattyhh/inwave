@@ -52,7 +52,14 @@ export interface Params {
   glanceBias: number; // radians; automatic head bias toward the nearest wave peak
   chaseAngleMax: number; // radians; cap on angled takeoff offset from straight-to-shore
   chaseEffort: number; // multiplier on paddleSpeed for the automatic catch paddle
-  chaseMaxTime: number; // seconds before a chase with no catch eases off and paddles back
+  chaseMaxTime: number; // seconds before a chase with nothing there eases off prone in place
+  // Distant world-fixed landmarks (orientation references)
+  // Hold-gesture thresholds (owner control scheme, 2026-12-31)
+  sitUpHold: number; // seconds of held pull-back before the prone surfer sits up
+  turnHoldProne: number; // total held seconds from prone that commit the seated pivot turn
+  turnHoldSitting: number; // held seconds from sitting that commit the seated pivot turn
+  // Probabilistic catch outcomes (owner, 2026-12-31)
+  footSlipChance: number; // 0..1 chance the pop-up slips on marginal timing only
   // Distant world-fixed landmarks (orientation references)
   shoreDistance: number; // metres shoreward (+z) to the shoreline
   shoreSize: number; // scale of the shore silhouette (hotels, palms, land band)
@@ -108,6 +115,10 @@ export const DEFAULT_PARAMS: Params = {
   chaseAngleMax: 0.7,
   chaseEffort: 1.1,
   chaseMaxTime: 10,
+  sitUpHold: 0.8,
+  turnHoldProne: 2.5,
+  turnHoldSitting: 0.9,
+  footSlipChance: 0.1,
   shoreDistance: 225,
   shoreSize: 0.9,
   headlandDistance: 540,

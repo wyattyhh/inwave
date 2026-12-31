@@ -79,10 +79,10 @@ test("locomotion: progressive acceleration, natural deceleration, smooth stop", 
   assert.ok(state.locomotion.speed < DEFAULT_PARAMS.paddleSpeed * 0.78, "no instant max speed");
   assert.ok(state.locomotion.acceleration > 0);
   state = run(state, drag(0, -200), 6.0);
-  // Manual paddling while seated facing the sea is a calm, slow shuffle.
-  const shuffleCruise = DEFAULT_PARAMS.paddleSpeed * DEFAULT_PARAMS.sitShuffleScale;
-  assert.ok(state.locomotion.speed > shuffleCruise * 0.94, `cruise ${state.locomotion.speed}`);
-  assert.ok(state.locomotion.speed < DEFAULT_PARAMS.paddleSpeed * 0.7, "seated shuffle stays calm");
+  // Prone paddling at full drag cruises just under paddleSpeed (ACCEL_TAU
+  // has long converged after ~7 s).
+  assert.ok(state.locomotion.speed > DEFAULT_PARAMS.paddleSpeed * 0.8, `cruise ${state.locomotion.speed}`);
+  assert.ok(state.locomotion.speed < DEFAULT_PARAMS.paddleSpeed * 1.01, "no overspeed");
 
   // Release: coast with inertia, then come to an exact stop (no drift).
   const cruise = state.locomotion.speed;
@@ -118,14 +118,20 @@ test("idle lineup anchor: no input means no drift forever", () => {
 });
 
 test("inertia layers: gaze leads, body delays, board follows by inertia", () => {
+  // Hold the pull-back to commit the seated pivot; the yaw then sweeps with
+  // the documented lag chain (gaze > body > board).
   let state = createSurfer();
   state = stepSurfer(state, drag(0, 200), DT, 0, null, DEFAULT_PARAMS).state;
-  assert.equal(state.mode, "TURNING");
-  // Board heading cannot snap: first frame yaw/rate are small.
+  assert.equal(state.mode, "LINEUP");
+  for (let i = 1; i <= 153; i++) {
+    state = stepSurfer(state, drag(0, 200), DT, i * DT, null, DEFAULT_PARAMS).state;
+  }
+  assert.equal(state.mode, "TURNING", "held pull commits the pivot");
+  // Board heading cannot snap: the entry frame yaw/rate are small.
   assert.ok(state.locomotion.yaw > 0 && state.locomotion.yaw < 0.02, `first yaw ${state.locomotion.yaw}`);
   assert.ok(state.locomotion.yawRate < DEFAULT_PARAMS.turnRate * 0.15, `first yawRate ${state.locomotion.yawRate}`);
-  // Step to 0.2s and compare the lag chain.
-  for (let i = 1; i <= 12; i++) {
+  // Step 0.2 s into the pivot and compare the lag chain.
+  for (let i = 154; i <= 166; i++) {
     state = stepSurfer(state, drag(0, 200), DT, i * DT, null, DEFAULT_PARAMS).state;
   }
   const gaze = Math.abs(state.pose.gazeYaw);
@@ -393,5 +399,70 @@ test("mode interrupts blend from the actual state: continuous heading and speed"
   assert.ok(maxYawStep <= maxTurn * DT + 1e-9);
   assert.ok(maxRateStep <= accelLimit * DT + 1e-9);
   assert.ok(maxSpeedStep <= 0.03, `speed steps stay smooth (${maxSpeedStep.toFixed(4)})`);
+});
+
+test("graceful accel/decel: continuous acceleration, coasting when wave drive vanishes", () => {
+  const cadences = [
+    [DT],
+    [1 / 144, 1 / 60, 1 / 30, 1 / 75, 1 / 50, 1 / 120],
+  ];
+  for (const dts of cadences) {
+    let s = createLocomotion();
+    let t = 0;
+    let prevAcc = 0;
+    let maxAcc = 0;
+    let maxAccStep = 0;
+    let accelMonotonic = true;
+    let glideMonotonic = true;
+    let prevAccelSpeed = 0;
+    let prevGlideSpeed = Infinity;
+    let coastStartedAt = null;
+    let coastStartSpeed = 0;
+    for (let i = 0; i < 4000; i++) {
+      const dt = dts[i % dts.length];
+      // 0-1.25s paddle up, 1.25-2.5s coast to rest, 2.5-4.5s wave drive,
+      // then TAKEOFF with the wave gone: the board must coast, not freeze.
+      const mode = t < 1.25 ? "PADDLE" : t < 2.5 ? "LINEUP" : "TAKEOFF";
+      const waveDrive = mode === "TAKEOFF" && t < 4.5
+        ? { strength: 1, driveSpeed: 4 }
+        : null;
+      s = stepLocomotion(s, {
+        intent: mode === "PADDLE" ? held("paddle", { forward: 1 }) : idleIntent(),
+        mode,
+        dt,
+        params: DEFAULT_PARAMS,
+        waveDrive,
+      });
+      const accStep = Math.abs(s.acceleration - prevAcc);
+      maxAcc = Math.max(maxAcc, Math.abs(s.acceleration));
+      maxAccStep = Math.max(maxAccStep, accStep);
+      assert.ok(Number.isFinite(s.speed) && s.speed >= 0, "speed stays finite and non-negative");
+      if (mode === "PADDLE" && t < 1.2) {
+        if (s.speed + 1e-9 < prevAccelSpeed) accelMonotonic = false;
+        prevAccelSpeed = s.speed;
+      }
+      if (mode === "LINEUP") {
+        if (s.speed > prevGlideSpeed + 1e-9) glideMonotonic = false;
+        prevGlideSpeed = s.speed;
+      }
+      if (mode === "TAKEOFF" && !waveDrive) {
+        if (coastStartedAt === null) {
+          coastStartedAt = t;
+          coastStartSpeed = s.speed;
+        }
+        if (s.speed > coastStartSpeed + 1e-9) glideMonotonic = false;
+        coastStartSpeed = s.speed;
+      }
+      prevAcc = s.acceleration;
+      t += dt;
+      if (t > 18) break;
+    }
+    assert.ok(accelMonotonic, "paddle acceleration is progressive and monotonic");
+    assert.ok(glideMonotonic, "coasting never accelerates or reverses");
+    assert.ok(maxAcc < 2.5, `linear acceleration stays bounded (${maxAcc.toFixed(3)} m/s^2)`);
+    assert.ok(maxAccStep < 0.4, `reported acceleration is continuous (${maxAccStep.toFixed(4)} m/s^2/frame)`);
+    assert.ok(coastStartedAt !== null && s.speed === 0,
+      `board coasts to an exact stop after wave drive vanishes (${s.speed.toFixed(4)} m/s)`);
+  }
 });
 

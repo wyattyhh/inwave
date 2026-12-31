@@ -11,7 +11,8 @@ export const HINT_KEY = "inwave.hint.v1";
  * automatic catch paddle follow. Kept short so it stays one line on a 320px
  * phone without competing with the calm sea.
  */
-export const HINT_TEXT = "Drag down to turn and catch a wave";
+export const HINT_TEXT = "Drag up to paddle · hold back to turn";
+export const HINT_TEXT_ALTERNATES: readonly string[] = [HINT_TEXT, "Drag up · hold back to turn", "Hold back to turn, drag up to chase"];
 
 /** Copy/timing contract shared with index.html (all milliseconds). */
 export const HINT_FADE_IN_DELAY_MS = 1000;
@@ -19,6 +20,8 @@ export const HINT_FADE_IN_MS = 1100;
 export const HINT_FADE_OUT_MS = 900;
 /** Removal timeout in main.ts; fade-out must complete before it. */
 export const HINT_REMOVE_MS = 1650;
+export const HINT_GESTURE_MIN_DISTANCE = 0.22;
+export const HINT_LEGIBLE_MS = 2100;
 
 export type HintStatus = "unseen" | "seen" | "paddled";
 export type HintPhase = "hidden" | "visible" | "fading" | "done";
@@ -73,5 +76,5 @@ export function hintOnFadeDone(state: HintState): HintState {
 
 /** True when a drag frame is the first real paddle gesture. */
 export function isFirstPaddleGesture(active: boolean, action: string, distance: number): boolean {
-  return active && action === "paddle" && distance >= 0.2;
+  return active && action === "paddle" && distance >= HINT_GESTURE_MIN_DISTANCE;
 }

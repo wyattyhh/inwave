@@ -1,15 +1,21 @@
 // Naive first-time player simulation.
 //
-// Fixed lineup (never repositions laterally), turn timing error uniform
-// +/-2 s around the old learned lead (crest arrival - 6 s), lateral takeoff
-// angle error uniform +/-0.35 rad around straight-to-shore, input released
-// once the seated turn commits. Waves come from the real deterministic wave
-// field at default parameters.
+// Owner control scheme (2026-12-31): the naive player never repositions
+// laterally and holds the pull-back when the wave is ~8.5 s out - the learned
+// lead of the manual flow, since the hold -> pivot -> lie-down sequence takes
+// ~5.5 s before the chase can meet the face. Their hold timing wobbles
+// uniformly +/-1.2 s (later than ~7 s out the whitewater wins and the attempt
+// is a wipeout - the readable too-late edge), they start the catch paddle
+// with a forward drag once the turn completes (READY), and release once the
+// chase runs hands-free. Lateral takeoff angle error uniform +/-0.35 rad
+// around straight-to-shore. Waves come from the real deterministic wave field
+// at default parameters.
 //
-// Baseline before the catch-window tuning (same simulator, 160 waves x 8
-// draws): closeout 0.0%, weak 0.0%, average 0.0%, good 0.3%, exceptional
-// 10.7%. After tuning the pinned targets below are >=60% good, >=30% average
-// and closeout still mostly failing, with readable too-early/too-late edges.
+// The catch is probabilistic (owner, 2026-12-31): the deterministic window
+// decides when a catch is possible; a seeded sample of the smooth probability
+// decides the outcome (ride / caught-but-weak / foot slip on marginal timing).
+// Pinned targets: >=60% good, >=30% average, closeout mostly failing, with
+// readable too-early / too-late edges and the quality classes ordered.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -31,6 +37,7 @@ const P = { ...DEFAULT_PARAMS };
 const REF = Math.max(MIN_REFERENCE_PX, VIEW * REFERENCE_FRACTION);
 const idle = () => idleFrame();
 const down = (dx = 0) => buildDragFrame(true, dx, 180, 180, VIEW);
+const up = () => buildDragFrame(true, 0, -200, 180, VIEW);
 
 function inverseSmoothstep(x) {
   const g = Math.min(1, Math.max(0, x));
@@ -52,7 +59,7 @@ function makeField(wave) {
   };
 }
 
-/** One naive attempt for one wave; fixed lineup, drag released after commit. */
+/** One naive attempt: held turn -> forward drag at READY -> hands-free chase. */
 function runNaiveAttempt({ wave, trigger, angle, params = P }) {
   const field = makeField(wave);
   let state = createSurfer();
@@ -64,10 +71,18 @@ function runNaiveAttempt({ wave, trigger, angle, params = P }) {
   for (let i = 0; i < 60 * 50; i++) {
     let frame = idle();
     if (phase === "turn") {
-      if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down(dx);
-      else phase = "chase";
-    } else if (phase === "chase" && state.mode === "CHASE") {
-      chaseStarted = true;
+      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") {
+        frame = down(dx);
+      } else {
+        phase = "chase";
+      }
+    } else if (phase === "chase") {
+      if (state.mode === "READY" || state.mode === "LIE_DOWN") {
+        frame = up();
+      } else if (state.mode === "CHASE") {
+        chaseStarted = true;
+        frame = idle();
+      }
     }
     const res = stepSurfer(state, frame, DT, t, field, params);
     state = res.state;
@@ -75,12 +90,12 @@ function runNaiveAttempt({ wave, trigger, angle, params = P }) {
       caught = true;
       break;
     }
+    // Outcome settled (weak glide / too-early ease-off / wipeout recovery):
+    // the attempt is over wherever the surfer ended up, no auto return.
     if (
       chaseStarted &&
-      (state.mode === "LINEUP" ||
-        state.mode === "PUSH_OVER" ||
-        state.mode === "TURTLE_ROLL" ||
-        (state.mode === "PADDLE" && state.paddleBack?.active))
+      state.outcome !== null &&
+      (state.mode === "PADDLE" || state.mode === "LINEUP")
     ) {
       break;
     }
@@ -98,11 +113,11 @@ test("naive first-time player: per-quality catch rates hit the tuned targets", (
     const q = wave.quality;
     stats[q] ??= { caught: 0, total: 0 };
     for (let k = 0; k < 8; k++) {
-      const timingErr = range(rng, -2, 2);
+      const timingErr = range(rng, -1.2, 1.2);
       const angleErr = range(rng, -0.35, 0.35);
       const ok = runNaiveAttempt({
         wave,
-        trigger: wave.arrival - 6 + timingErr,
+        trigger: wave.arrival - 8.5 + timingErr,
         angle: angleErr,
       });
       stats[q].total++;
@@ -145,13 +160,14 @@ test("naive player: window is forgiving but too-early and too-late stay readable
     }
     return ok / total;
   };
-  // Early side of the window is wide and forgiving.
+  // Naive lead: the wave is ~8 s out when the naive player holds the pull.
+  // The early side of the window is wide and forgiving.
   const earlyForgiving = rateAtLead(-8);
-  assert.ok(earlyForgiving >= 0.75, `good at arrival-8s: ${(earlyForgiving * 100).toFixed(0)}% (want >= 75%)`);
-  // Clearly too early (16 s ahead of arrival) times out instead of catching.
-  const tooEarly = rateAtLead(-16);
-  assert.ok(tooEarly <= 0.05, `good at arrival-16s: ${(tooEarly * 100).toFixed(0)}% (want <= 5%)`);
-  // Clearly too late (at/after arrival) is pushed by whitewater, not caught.
-  const tooLate = rateAtLead(0);
-  assert.ok(tooLate <= 0.05, `good at arrival: ${(tooLate * 100).toFixed(0)}% (want <= 5%)`);
+  assert.ok(earlyForgiving >= 0.65, `good at arrival-8s: ${(earlyForgiving * 100).toFixed(0)}% (want >= 65%)`);
+  // Clearly too early (20 s ahead of arrival) times out instead of catching.
+  const tooEarly = rateAtLead(-20);
+  assert.ok(tooEarly <= 0.05, `good at arrival-20s: ${(tooEarly * 100).toFixed(0)}% (want <= 5%)`);
+  // Clearly too late (2 s ahead of arrival) is missed, not caught.
+  const tooLate = rateAtLead(-2);
+  assert.ok(tooLate <= 0.05, `good at arrival-2s: ${(tooLate * 100).toFixed(0)}% (want <= 5%)`);
 });

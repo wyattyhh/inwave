@@ -2,11 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
-import { createSurfer, stepSurfer } from "../src/surfer.ts";
+import { createSurfer, stepSurfer, setOutcomeOverride } from "../src/surfer.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 import { createWave, waveCrestZ, waveStartTime } from "../src/wave.ts";
 import { createIntent } from "../src/intent.ts";
-import { createLocomotion, stepLocomotion } from "../src/movement.ts";
+import {
+  TURN_COMPLETE_ANGLE,
+  createLocomotion,
+  stepLocomotion,
+} from "../src/movement.ts";
 
 // Numeric smoothness regression for the board heading: a full turn + look-back
 // + angled takeoff must never twitch, snap or oscillate. The board yaw comes
@@ -18,6 +22,7 @@ const down = (dx = 0) => buildDragFrame(true, dx, 200, 180, VIEW);
 const right = () => buildDragFrame(true, 160, 0, 180, VIEW);
 const left = () => buildDragFrame(true, -160, 0, 180, VIEW);
 const idle = () => idleFrame();
+const up = () => buildDragFrame(true, 0, -200, 180, VIEW);
 
 function makeWave() {
   return createWave({
@@ -48,15 +53,20 @@ function makeField(wave) {
 }
 
 /**
- * Scripted run: sit -> pull down (seated turn) -> release -> auto chase with
- * look-back left, then look-back right (reversing the angled takeoff line),
- * then hands-free into the catch. `dts[i % dts.length]` gives the frame time
- * (variable dt). Derivatives use an effective frame time floored at 1/60 s so
- * short frames do not amplify finite-difference noise.
+ * Scripted run: prone -> held pull (sit-up -> pivot commit) -> READY ->
+ * forward drag starts the chase with look-back left, then look-back right
+ * (reversing the angled takeoff line), then hands-free into the catch.
+ * `dts[i % dts.length]` gives the frame time (variable dt). Derivatives use
+ * an effective frame time floored at 1/60 s so short frames do not amplify
+ * finite-difference noise.
  */
-function run(dts, params = DEFAULT_PARAMS) {
+function run(dts, params = { ...DEFAULT_PARAMS, chaseMaxTime: 9 }) {
   const wave = makeWave();
   const field = makeField(wave);
+  // Force deterministic catches: the outcome is seeded from the exact trigger
+  // millisecond, so a different frame cadence can sample "weak" for a nearly
+  // identical trajectory. This audit is about yaw smoothness, not luck.
+  setOutcomeOverride(() => "ride");
   let state = createSurfer();
   let t = 0;
   let phase = "wait";
@@ -82,18 +92,25 @@ function run(dts, params = DEFAULT_PARAMS) {
   for (let i = 0; i < 9000; i++) {
     const dt = dts[i % dts.length];
     let frame = idle();
-    if (phase === "wait" && t >= 10 && state.mode === "LINEUP") phase = "turn";
-    if (phase === "turn") {
-      if (state.mode === "TURNING" || state.mode === "LINEUP") frame = down(0);
+    if (phase === "wait" && t >= 7 && state.mode === "LINEUP") phase = "pull";
+    if (phase === "pull") {
+      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
       else {
         phase = "chase";
         dragUntil = t + 0.3;
       }
     }
-    if (phase === "chase" && (state.mode === "LIE_DOWN" || state.mode === "CHASE")) {
-      if (t >= dragUntil && t < dragUntil + 1.2) frame = left();
-      else if (t >= dragUntil + 1.8 && t < dragUntil + 3.0) frame = right();
-      else frame = idle();
+    if (phase === "chase") {
+      if (state.mode === "READY") frame = up();
+      else if (state.mode === "LIE_DOWN" || state.mode === "CHASE") {
+        // Adaptive chase: stroke while the crest is still ahead, then glide
+        // as it closes in, so any frame cadence arrives inside the window
+        // instead of either falling behind or stroking past the crest.
+        if (t >= dragUntil && t < dragUntil + 1.2) frame = left();
+        else if (t >= dragUntil + 1.8 && t < dragUntil + 3.0) frame = right();
+        else if (waveCrestZ(wave, t) - state.locomotion.z > 2.5) frame = up();
+        else frame = idle();
+      }
     }
     if (state.mode === "CHASE") lastChaseAngle = state.chaseAngle;
     state = stepSurfer(state, frame, dt, t, field, params).state;
@@ -134,6 +151,7 @@ function run(dts, params = DEFAULT_PARAMS) {
     t += dt;
     if (t > 60 || state.mode === "TAKEOFF") break;
   }
+  setOutcomeOverride(null);
   return {
     maxDYaw,
     maxRate,
@@ -287,4 +305,139 @@ test("assist steering stays critically damped and dt-correct under variable fram
   assert.ok(maxAcc < 3.2, `bounded angular acceleration ${maxAcc.toFixed(2)} rad/s^2`);
   assert.ok(maxJerk < 300, `bounded angular jerk ${maxJerk.toFixed(1)} rad/s^3`);
   assert.ok(Math.abs(wrapAngle(desired - s.yaw)) < 0.01, "heading arrives on the line");
+});
+
+// --- Numeric yaw-twitch audit (movement layer, direct step response) --------
+// A committed turn hands off to LIE_DOWN at turnCompleted. Completion is a
+// signal only: it must never snap yaw or zero yawRate in one frame, and a
+// later lower rate cap (tune change / tighter assist) must bleed off at the
+// angular-acceleration limit instead of jumping.
+
+const ANGULAR_ACCEL_LIMIT = Math.max(1.2, DEFAULT_PARAMS.turnRate * 4.5);
+const CADENCES = [
+  [1 / 60],
+  [1 / 144, 1 / 60, 1 / 30, 1 / 75, 1 / 50, 1 / 120],
+];
+
+test("turn completion is continuous: no yaw or rate snap at the hand-off", () => {
+  for (const dts of CADENCES) {
+    let s = createLocomotion();
+    let t = 0;
+    let prevYaw = s.yaw;
+    let prevRate = 0;
+    let prevAcc = 0;
+    let completion = null;
+    let maxAccViolation = -Infinity;
+    let maxJerk = 0;
+    let flips = 0;
+    let lastSign = 0;
+    for (let i = 0; i < 2000; i++) {
+      const dt = dts[i % dts.length];
+      s = stepLocomotion(s, {
+        intent: createIntent(),
+        mode: "TURNING",
+        dt,
+        params: DEFAULT_PARAMS,
+        waveDrive: null,
+        turnCommitted: true,
+      });
+      const dYaw = Math.abs(wrapAngle(s.yaw - prevYaw));
+      const dRate = Math.abs(s.yawRate - prevRate);
+      maxAccViolation = Math.max(maxAccViolation, dRate - ANGULAR_ACCEL_LIMIT * dt);
+      const edt = Math.max(dt, 1 / 60);
+      const acc = (s.yawRate - prevRate) / edt;
+      if (i > 2) maxJerk = Math.max(maxJerk, Math.abs((acc - prevAcc) / edt));
+      if (Math.abs(s.yawRate) > 0.02) {
+        const sign = Math.sign(s.yawRate);
+        if (lastSign !== 0 && sign !== lastSign) flips++;
+        lastSign = sign;
+      }
+      prevYaw = s.yaw;
+      prevRate = s.yawRate;
+      prevAcc = acc;
+      t += dt;
+      if (s.turnCompleted) {
+        completion = {
+          t,
+          dYaw,
+          dRate,
+          jerk: i > 2 ? Math.abs((acc - prevAcc) / edt) : 0,
+          rate: s.yawRate,
+        };
+        break;
+      }
+    }
+    assert.ok(completion !== null, `committed turn completes (${dts.length} cadence)`);
+    assert.ok(Math.abs(wrapAngle(Math.PI - s.yaw)) < TURN_COMPLETE_ANGLE + 1e-9,
+      `heading arrives within the completion cone (${Math.abs(wrapAngle(Math.PI - s.yaw)).toFixed(5)})`);
+    // The completion step moves by yawRate*dt (<= 0.001 rad) and changes rate
+    // by <= accelLimit*dt, not by the old 0.012 rad / 0.035 rad/s snap.
+    assert.ok(completion.dYaw < 0.002, `no yaw snap at completion (${completion.dYaw.toFixed(5)} rad)`);
+    assert.ok(completion.dRate < 0.005, `no rate zeroing at completion (${completion.dRate.toFixed(5)} rad/s)`);
+    assert.ok(completion.jerk < 10, `no jerk spike at completion (${completion.jerk.toFixed(1)} rad/s^3)`);
+    assert.ok(maxAccViolation <= 1e-9, `angular acceleration never exceeds the limit (${maxAccViolation.toFixed(4)})`);
+    assert.ok(maxJerk < 120, `angular jerk stays bounded (${maxJerk.toFixed(1)} rad/s^3)`);
+    assert.equal(flips, 0, "no yaw-rate sign flip / oscillation around the branch cut");
+  }
+});
+
+test("lower rate cap bleeds off at the angular-acceleration limit (no rate snap)", () => {
+  for (const dts of CADENCES) {
+    let s = createLocomotion();
+    for (let i = 0; i < 72; i++) {
+      s = stepLocomotion(s, {
+        intent: createIntent(),
+        mode: "TURNING",
+        dt: 1 / 60,
+        params: DEFAULT_PARAMS,
+        waveDrive: null,
+        turnCommitted: true,
+      });
+    }
+    const startRate = s.yawRate;
+    assert.ok(startRate > DEFAULT_PARAMS.turnRate * 0.9, `turn built momentum (${startRate.toFixed(3)})`);
+    let maxDrop = 0;
+    let maxAccViolation = -Infinity;
+    let flips = 0;
+    let lastSign = 0;
+    let prevYaw = s.yaw;
+    let t = 0;
+    for (let i = 0; i < 600; i++) {
+      const dt = dts[i % dts.length];
+      const prevRate = s.yawRate;
+      s = stepLocomotion(s, {
+        intent: createIntent(),
+        mode: "CHASE",
+        dt,
+        params: DEFAULT_PARAMS,
+        waveDrive: null,
+        assist: {
+          targetSpeed: 1,
+          desiredYaw: Math.PI,
+          maxYawRate: 0.5,
+          effort: 1,
+          yawTau: 0.5,
+        },
+      });
+      const drop = prevRate - s.yawRate;
+      maxDrop = Math.max(maxDrop, Math.abs(drop));
+      maxAccViolation = Math.max(maxAccViolation, Math.abs(s.yawRate - prevRate) - ANGULAR_ACCEL_LIMIT * dt);
+      if (Math.abs(s.yawRate) > 0.02) {
+        const sign = Math.sign(s.yawRate);
+        if (lastSign !== 0 && sign !== lastSign) flips++;
+        lastSign = sign;
+      }
+      assert.ok(Math.abs(wrapAngle(s.yaw - prevYaw)) < DEFAULT_PARAMS.turnRate * dt + 1e-9,
+        "heading keeps moving continuously while the rate bleeds off");
+      prevYaw = s.yaw;
+      t += dt;
+      if (t > 5) break;
+    }
+    assert.ok(maxDrop <= ANGULAR_ACCEL_LIMIT * (1 / 144) + 1e-9,
+      `first-frame rate drop is acceleration-limited (${maxDrop.toFixed(4)} rad/s)`);
+    assert.ok(maxAccViolation <= 1e-9, `no angular-acceleration violation (${maxAccViolation.toFixed(4)})`);
+    assert.equal(flips, 0, "rate decays without reversing");
+    assert.ok(Math.abs(s.yawRate) < 0.002, `rate settles below the new cap (${s.yawRate.toFixed(4)})`);
+    assert.ok(Math.abs(wrapAngle(Math.PI - s.yaw)) < 0.01, "heading arrives on the assist line");
+  }
 });

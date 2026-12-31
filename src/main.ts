@@ -263,6 +263,7 @@ function frame(now: number) {
       roll: pose.roll,
       sit: pose.sit,
       kick: pose.kick,
+      pivot: pose.pivot,
       mode: surfer.mode,
     });
 
@@ -291,11 +292,16 @@ function frame(now: number) {
       reviewState.weightShift = pose.weightShift;
       reviewState.line = surfer.riding?.line ?? "";
       reviewState.trim = surfer.riding?.trim ?? 0;
-      reviewState.strokes = surfer.paddleBack?.strokesDone ?? 0;
       reviewState.encounter = surfer.encounter?.kind ?? "";
+      reviewState.outcome = surfer.outcome ?? "";
+      reviewState.outcomeTime = surfer.outcomeTime;
+      reviewState.weakGlide = surfer.weakGlide;
+      reviewState.slipTime = surfer.slipTime;
       reviewState.roll = pose.roll;
       reviewState.sit = pose.sit;
       reviewState.kick = pose.kick;
+      reviewState.pivot = pose.pivot;
+      reviewState.holdTime = surfer.holdTime;
       reviewState.chaseAngle = surfer.chaseAngle;
       reviewState.turnBack = surfer.turnBack;
       reviewState.strokePhase = scene.getStrokePhase();

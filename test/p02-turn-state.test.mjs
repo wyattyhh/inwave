@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
-import { TURN_COMMIT_ANGLE, createSurfer, stepSurfer } from "../src/surfer.ts";
+import { CHASE, createSurfer, stepSurfer, setOutcomeOverride } from "../src/surfer.ts";
 import { createWave, sampleWave } from "../src/wave.ts";
+import { wrapAngle } from "../src/state-machine.ts";
 
 const VIEW = 320;
 const DT = 1 / 60;
@@ -16,7 +17,10 @@ function step(state, frame, t, field = EMPTY_FIELD) {
   return stepSurfer(state, frame, DT, t, field, DEFAULT_PARAMS);
 }
 
-test("state transitions follow drag sectors: LINEUP -> PADDLE / POSITIONING / TURNING", () => {
+const HOLD_STEPS = Math.ceil(DEFAULT_PARAMS.turnHoldProne / DT) + 3;
+const SIT_STEPS = Math.ceil(DEFAULT_PARAMS.sitUpHold / DT);
+
+test("prone sectors: LINEUP -> PADDLE / POSITIONING; a down drag begins a hold", () => {
   let state = createSurfer();
   assert.equal(state.mode, "LINEUP");
   let res = step(state, up(), 0);
@@ -28,99 +32,93 @@ test("state transitions follow drag sectors: LINEUP -> PADDLE / POSITIONING / TU
   res = step(state, idle(), 0.2);
   state = res.state;
   assert.equal(state.mode, "LINEUP");
+  // A down drag alone stays prone: the hold has not reached the sit-up
+  // threshold yet.
   res = step(state, down(), 0.3);
   state = res.state;
-  assert.equal(state.mode, "TURNING");
+  assert.equal(state.mode, "LINEUP");
+  assert.ok(Math.abs(state.locomotion.yaw) < 0.01, "a lone down drag does not turn the board");
 });
 
-test("drag up during the seated pull aborts back to sitting facing the sea", () => {
+test("hold thresholds: prone sit-up at sitUpHold, pivot commit at turnHoldProne", () => {
   let state = createSurfer();
   let res = { state, takeoff: false };
-  for (let i = 0; i < 48; i++) {
+  for (let i = 0; i < SIT_STEPS - 1; i++) {
     res = step(res.state, down(), i * DT);
-    assert.equal(res.state.mode, "TURNING");
+    assert.equal(res.state.mode, "LINEUP", "below the sit-up hold nothing happens");
   }
-  const yawMid = res.state.locomotion.yaw;
-  assert.ok(yawMid > 0.3 && yawMid < Math.PI - 0.6, `mid-turn yaw ${yawMid}`);
+  res = step(res.state, down(), SIT_STEPS * DT);
+  assert.equal(res.state.mode, "SITTING", "holding the pull sits the surfer up");
+  // Release between the thresholds: stays sitting facing the sea.
+  res = step(res.state, idle(), 1.0);
+  assert.equal(res.state.mode, "SITTING");
+  let t = 1.0 + DT;
+  for (let i = 0; i < 120; i++) {
+    res = step(res.state, idle(), t);
+    t += DT;
+    assert.equal(res.state.mode, "SITTING", "sitting is a stable rest state");
+  }
+  assert.ok(res.state.pose.sit > 0.9, `sitting pose settles ${res.state.pose.sit}`);
 
-  // Drag up mid-turn: the pull is aborted and the board turns back to the
-  // seaward sitting lineup instead of paddling off sideways.
+  // Continue the same hold: the pivot commits at the full prone hold time.
+  let hold = createSurfer();
+  let r2 = { state: hold, takeoff: false };
+  for (let i = 0; i < HOLD_STEPS; i++) {
+    r2 = step(r2.state, down(), i * DT);
+  }
+  assert.equal(r2.state.mode, "TURNING", "holding to turnHoldProne commits the pivot");
+  assert.equal(r2.state.turnBack, false);
+  assert.equal(r2.state.turnDisconnected, true, "the gesture is consumed by the commit");
+});
+
+test("release before the sit-up threshold is nothing: the surfer stays prone", () => {
+  let state = createSurfer();
+  let res = { state, takeoff: false };
+  for (let i = 0; i < Math.floor(SIT_STEPS / 2); i++) {
+    res = step(res.state, down(), i * DT);
+  }
+  assert.equal(res.state.mode, "LINEUP");
+  res = step(res.state, idle(), 0.5);
+  assert.equal(res.state.mode, "LINEUP");
+  assert.ok(res.state.pose.sit < 0.35, `still prone ${res.state.pose.sit}`);
+  assert.equal(res.state.locomotion.yaw, 0, "no accidental yaw");
+});
+
+test("drag up during the committed pivot interrupts back to sitting facing the sea", () => {
+  let state = createSurfer();
+  let res = { state, takeoff: false };
+  for (let i = 0; i < HOLD_STEPS + 30; i++) {
+    res = step(res.state, down(), i * DT);
+  }
+  assert.equal(res.state.mode, "TURNING");
+  const yawMid = res.state.locomotion.yaw;
+  assert.ok(yawMid > 0.25 && yawMid < Math.PI - 0.6, `mid-pivot yaw ${yawMid}`);
+
+  // Drag up mid-pivot: the pivot is aborted and the board turns back to the
+  // seaward sitting pose instead of paddling off sideways.
   res = step(res.state, up(), 1.0);
   assert.equal(res.state.mode, "TURNING");
   assert.equal(res.state.turnBack, true);
   let t = 1.0 + DT;
-  for (let i = 0; i < 600 && res.state.mode !== "LINEUP"; i++) {
+  for (let i = 0; i < 600 && res.state.mode !== "SITTING"; i++) {
     res = step(res.state, idle(), t);
     t += DT;
   }
   state = res.state;
-  assert.equal(state.mode, "LINEUP");
+  assert.equal(state.mode, "SITTING");
   assert.equal(state.turnBack, false);
   assert.ok(Math.abs(state.locomotion.yaw) < 0.03, `faces sea again, yaw ${state.locomotion.yaw}`);
   assert.ok(state.pose.sit > 0.5, "still sitting");
   assert.equal(state.locomotion.speed, 0);
 });
 
-test("released pull after the commit threshold finishes the turn; a tiny flick eases back", () => {
-  // A normal drag (held ~0.8 s) then released: the turn keeps going on its own
-  // and commits into lie-down + automatic chase.
-  let state = createSurfer();
-  let res = { state, takeoff: false };
-  let t = 0;
-  for (let i = 0; i < 48; i++) {
-    res = step(res.state, down(), t);
-    t += DT;
-  }
-  assert.ok(res.state.mode === "TURNING");
-  assert.ok(res.state.locomotion.yaw > TURN_COMMIT_ANGLE, `past commit threshold ${res.state.locomotion.yaw}`);
-  let reachedLie = false;
-  for (let i = 0; i < 600; i++) {
-    res = step(res.state, idle(), t);
-    t += DT;
-    if (res.state.mode === "LIE_DOWN") {
-      reachedLie = true;
-      break;
-    }
-    assert.equal(res.state.mode, "TURNING");
-  }
-  assert.ok(reachedLie, "released pull commits into LIE_DOWN");
-  assert.ok(Math.abs(res.state.locomotion.yaw - Math.PI) < 0.03, `shore yaw ${res.state.locomotion.yaw}`);
-  for (let i = 0; i < 120; i++) {
-    res = step(res.state, idle(), t);
-    t += DT;
-  }
-  assert.equal(res.state.mode, "CHASE");
-
-  // Tiny flick: released before the commit threshold → eases back to the sea.
-  let flick = createSurfer();
-  let r2 = { state: flick, takeoff: false };
-  let t2 = 0;
-  for (let i = 0; i < 3; i++) {
-    r2 = step(r2.state, down(), t2);
-    t2 += DT;
-  }
-  assert.ok(Math.abs(r2.state.locomotion.yaw) < TURN_COMMIT_ANGLE, "flick below threshold");
-  let backToLineup = false;
-  for (let i = 0; i < 600; i++) {
-    r2 = step(r2.state, idle(), t2);
-    t2 += DT;
-    if (r2.state.mode === "LINEUP") {
-      backToLineup = true;
-      break;
-    }
-  }
-  assert.ok(backToLineup, "uncommitted flick eases back to LINEUP");
-  assert.ok(Math.abs(r2.state.locomotion.yaw) < 0.03, `faces sea ${r2.state.locomotion.yaw}`);
-  assert.ok(r2.state.pose.sit > 0.5, "sitting");
-});
-
-test("completed turn starts automatic chase hands-free; abort turn-back returns to sitting lineup", () => {
+test("committed pivot completes into READY facing shore; forward drag starts the chase", () => {
   let state = createSurfer();
   let res = { state, takeoff: false };
   let t = 0;
   let wasTurning = false;
   let completedAt = -1;
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 900; i++) {
     res = step(res.state, down(), t);
     t += DT;
     if (res.state.mode === "TURNING") wasTurning = true;
@@ -131,32 +129,54 @@ test("completed turn starts automatic chase hands-free; abort turn-back returns 
   }
   assert.ok(completedAt > 0, "turn completed");
   state = res.state;
-  assert.equal(state.mode, "LIE_DOWN");
+  assert.equal(state.mode, "READY");
   assert.equal(state.turnDisconnected, true);
   assert.ok(Math.abs(state.locomotion.yaw - Math.PI) < 0.03, `shore yaw ${state.locomotion.yaw}`);
 
-  // Holding down after completion consumes nothing: the lie-down starts and
-  // the automatic catch paddle takes over without any further input.
+  // The chase does NOT start by itself: waiting idle (or holding the consumed
+  // pull) keeps the surfer in READY facing shore.
+  let tAfter = t;
+  for (let i = 0; i < 240; i++) {
+    res = step(res.state, idle(), tAfter);
+    tAfter += DT;
+    assert.equal(res.state.mode, "READY", "READY waits for the player");
+  }
+  for (let i = 0; i < 60; i++) {
+    res = step(res.state, down(), tAfter);
+    tAfter += DT;
+    assert.equal(res.state.mode, "READY", "a consumed pull does not retrigger anything");
+  }
+
+  // A forward drag starts the lie-down/kick and the catch paddle takes over
+  // hands-free. The chase carries only a slight shoulder-ward heading assist,
+  // never a full turn away from shore.
+  res = step(res.state, up(), tAfter);
+  tAfter += DT;
+  assert.equal(res.state.mode, "LIE_DOWN", "forward drag starts the catch paddle");
   for (let i = 0; i < 180; i++) {
-    res = step(res.state, down(), t);
-    t += DT;
-    assert.equal(res.state.turnDisconnected, true);
-    assert.ok(Math.abs(res.state.locomotion.yaw - Math.PI) < 0.05, "chase keeps shore heading");
+    res = step(res.state, idle(), tAfter);
+    tAfter += DT;
+    assert.equal(res.state.turnDisconnected, false);
+    const yawOff = Math.abs(wrapAngle(res.state.locomotion.yaw - Math.PI));
+    assert.ok(yawOff <= CHASE.shoulderAssist + 0.05, `chase keeps a near-shore heading (${yawOff.toFixed(3)} rad)`);
     assert.notEqual(res.state.mode, "TURNING");
   }
   state = res.state;
   assert.equal(state.mode, "CHASE");
+  assert.ok(
+    Math.abs(wrapAngle(state.locomotion.yaw - (Math.PI + CHASE.shoulderAssist))) < 0.05,
+    `chase eases toward the shoulder line (${state.locomotion.yaw.toFixed(3)})`,
+  );
   const chaseZ = state.locomotion.z;
-  assert.ok(state.locomotion.speed > 0.5, "auto chase builds speed");
+  assert.ok(state.locomotion.speed > 0.5, "chase builds speed hands-free");
 
   // Release: chase continues hands-free toward shore.
-  res = step(res.state, idle(), t);
-  t += DT;
-  assert.equal(res.state.turnDisconnected, false);
+  res = step(res.state, idle(), tAfter);
+  tAfter += DT;
   const z0 = res.state.locomotion.z;
   for (let i = 0; i < 120; i++) {
-    res = step(res.state, idle(), t);
-    t += DT;
+    res = step(res.state, idle(), tAfter);
+    tAfter += DT;
   }
   state = res.state;
   assert.equal(state.mode, "CHASE");
@@ -164,19 +184,19 @@ test("completed turn starts automatic chase hands-free; abort turn-back returns 
   assert.ok(chaseZ < z0, "chase had already advanced shoreward");
 
   // Fresh pull down during the chase aborts: turn back seaward, then sit.
-  res = step(res.state, down(), t);
-  t += DT;
+  res = step(res.state, down(), tAfter);
+  tAfter += DT;
   assert.equal(res.state.mode, "TURNING");
   assert.equal(res.state.turnBack, true);
-  for (let i = 0; i < 600 && res.state.mode !== "LINEUP"; i++) {
-    res = step(res.state, down(), t);
-    t += DT;
+  for (let i = 0; i < 600 && res.state.mode !== "SITTING"; i++) {
+    res = step(res.state, down(), tAfter);
+    tAfter += DT;
   }
   state = res.state;
-  assert.equal(state.mode, "LINEUP");
+  assert.equal(state.mode, "SITTING");
   assert.equal(state.turnBack, false);
   assert.ok(Math.abs(state.locomotion.yaw) < 0.03, `faces seaward after abort, yaw ${state.locomotion.yaw}`);
-  assert.ok(state.pose.sit > 0.5, "sitting back up in lineup");
+  assert.ok(state.pose.sit > 0.5, "sitting back up facing the sea");
 });
 
 test("auto pop-up: catch window takeoff enters TAKEOFF without input and raises pose", () => {
@@ -210,6 +230,9 @@ test("auto pop-up: catch window takeoff enters TAKEOFF without input and raises 
     locomotion: { ...state.locomotion, x: 0, z: 0, yaw: Math.PI, speed: 1.5 },
     pose: { ...state.pose, gazeYaw: Math.PI, bodyYaw: Math.PI, boardYaw: Math.PI },
   };
+  // The window decides when a catch is possible; force the sampled outcome to
+  // a ride so this test exercises the deterministic takeoff machinery.
+  setOutcomeOverride(() => "ride");
   let t = 99;
   let takeoffs = 0;
   let takeoffStep = -1;
@@ -223,6 +246,7 @@ test("auto pop-up: catch window takeoff enters TAKEOFF without input and raises 
     }
     if (state.mode === "TAKEOFF") break;
   }
+  setOutcomeOverride(null);
   assert.equal(takeoffs, 1, "takeoff fires once");
   assert.ok(takeoffStep > 10, "takeoff needs sustained propulsion, not a single frame");
   assert.equal(state.mode, "TAKEOFF");

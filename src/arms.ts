@@ -249,15 +249,17 @@ function catmull(p0: number, p1: number, p2: number, p3: number, t: number): num
 // [wx, wz, wAbove, poleAzDeg, poleElDeg, wristFlex, yawOutRad, roll, mcpCurl, pipCurl]
 // wristFlex is palmar wrist flexion relative to the forearm axis (keeps hand flat as a paddle).
 // u = 0 catch (fingertips pierce), 0.04..0.30 underwater pull, ~0.375 release, 0.45..0.85 aerial recovery.
+// The recovery arc (keys 4-6) sweeps a high elbow with a trailing relaxed wrist so
+// the swing reads as a graceful reach instead of a mechanical windmill.
 const ARM_KEYS: readonly (readonly number[])[] = [
-  [0.42, -0.52, 0.095, 48.0, -14.0, 0.94, 0.16, -0.02, 0.04, 0.07], // 0 catch: fingers knife down ahead of the rail
+  [0.42, -0.52, 0.095, 48.0, -14.0, 0.90, 0.16, -0.02, 0.03, 0.07], // 0 catch: fingers spear down ahead of the rail
   [0.435, -0.50, 0.084, 52.0, -20.0, 0.92, 0.14, 0.0, 0.05, 0.08], // 1 early pull: open hand buried to the knuckles
   [0.44, -0.45, 0.088, 56.0, -20.0, 0.88, 0.12, 0.02, 0.05, 0.08], // 2 mid pull: hand drives back underwater
-  [0.44, -0.40, 0.105, 60.0, -8.0, 0.70, 0.08, 0.01, 0.07, 0.11], // 3 release: palm lifts, fingertips exit last
-  [0.43, -0.42, 0.30, 64.0, 20.0, 0.10, -0.10, -0.16, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
-  [0.41, -0.45, 0.33, 58.0, 18.0, 0.08, -0.14, -0.20, 0.04, 0.08], // 5 aerial swing forward, open relaxed hand
-  [0.40, -0.50, 0.27, 52.0, 8.0, 0.14, -0.07, -0.08, 0.05, 0.09], // 6 reach forward relaxed above surface
-  [0.41, -0.52, 0.17, 50.0, -6.0, 0.42, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
+  [0.44, -0.40, 0.105, 60.0, -8.0, 0.62, 0.08, 0.01, 0.07, 0.13], // 3 release: wrist trails, fingertips exit last
+  [0.43, -0.42, 0.30, 64.0, 26.0, 0.10, -0.10, -0.12, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
+  [0.41, -0.45, 0.33, 55.0, 23.0, 0.08, -0.14, -0.15, 0.04, 0.08], // 5 aerial swing forward, relaxed trailing hand
+  [0.40, -0.50, 0.27, 52.0, 13.0, 0.12, -0.07, -0.08, 0.05, 0.09], // 6 reach forward relaxed above surface
+  [0.41, -0.52, 0.17, 50.0, -2.0, 0.38, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
 ];
 
 const REST_VALUES = [0.42, -0.48, 0.105, 50.0, -10.0, 0.16, 0.08, 0.0, 0.03, 0.05];
@@ -280,6 +282,17 @@ export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): v
     const v = catmull(k0[k]!, k1[k]!, k2[k]!, k3[k]!, t);
     out[k] = REST_VALUES[k]! + (v - REST_VALUES[k]!) * paddleBlend;
   }
+  // Channel 10 carries the relaxation factor (1 = idle rest, 0 = active stroke)
+  // so the hand solver can soften thumb and finger shaping without re-deriving it.
+  out[10] = 1 - THREE.MathUtils.clamp(paddleBlend, 0, 1);
+}
+
+// Fallback rest inference for callers that pass a bare 10-slot pose array:
+// idle hands sit at REST_VALUES, so deviation from rest proxies stroke activity.
+function inferRelax(paramsArr: readonly number[]): number {
+  const wfDev = Math.abs(paramsArr[5]! - REST_VALUES[5]!);
+  const waDev = Math.abs(paramsArr[2]! - REST_VALUES[2]!);
+  return THREE.MathUtils.clamp(1 - Math.max(wfDev / 0.35, waDev / 0.18), 0, 1);
 }
 
 function solveElbow(S: THREE.Vector3, W: THREE.Vector3, pole: THREE.Vector3, l1: number, l2: number, out: THREE.Vector3): THREE.Vector3 {
@@ -355,6 +368,7 @@ function computeCanonicalBoneMatrices(
   popUp: number,
   waterRefLocalY: number,
   sit: number,
+  relaxIn: number,
 ): void {
   const wx = paramsArr[0]!;
   const wz = paramsArr[1]!;
@@ -374,6 +388,9 @@ function computeCanonicalBoneMatrices(
   // at the wrist).
   const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
+  // Seated hands drape over the rails with their own explicit grip shaping
+  // (SIT_ARM_VALUES), so the idle relaxation must not soften them a second time.
+  const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitS);
   vS.set(
     (0.20 * (1 - sitS) + 0.19 * sitS) * widthScale + turnSpread * 0.3,
     0.20 * (1 - sitS) + 0.48 * sitS,
@@ -432,7 +449,18 @@ function computeCanonicalBoneMatrices(
   // Finger chains in hand-local coordinates, cumulative flexion around each finger axis.
   const mcpScale = [0.85, 1.0, 1.06, 1.16, 1.12];
   const pipScale = [0.75, 1.0, 1.05, 1.15, 1.1];
-  const splayFactor = 0.7 + mcp * 1.4;
+  // Per-finger DIP follow-through tapers naturally (pinky and ring coil the most).
+  const dipScale = [0.48, 0.55, 0.6, 0.64, 0.58];
+  // Gentle per-finger rest cascade (index least, pinky most): a relaxed hand keeps
+  // a soft natural arc instead of rigid straight fingers splayed like a mannequin.
+  const restCurl = [
+    [0.05, 0.08, 0.04],
+    [0.09, 0.13, 0.06],
+    [0.13, 0.17, 0.08],
+    [0.17, 0.21, 0.1],
+    [0.2, 0.24, 0.11],
+  ];
+  const splayFactor = (0.7 + mcp * 1.4) * (1 - 0.25 * relax);
   for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
   for (let f = 0; f < 5; f++) {
     const bi0 = 3 + f * 3;
@@ -440,17 +468,26 @@ function computeCanonicalBoneMatrices(
     if (f >= 1) canonBases[f - 1]!.copy(vPHead);
     qCum.identity();
     const angles = f === 0
-      ? [mcp * 0.85 + 0.18, pip * 0.8 + 0.16, pip * 0.5 + 0.1]
-      : [mcp * mcpScale[f]!, pip * pipScale[f]!, pip * 0.55];
+      ? [
+          (mcp * 0.85 + 0.18) * (1 - 0.45 * relax) + 0.05 * relax,
+          (pip * 0.8 + 0.16) * (1 - 0.45 * relax) + 0.04 * relax,
+          (pip * 0.5 + 0.1) * (1 - 0.45 * relax) + 0.03 * relax,
+        ]
+      : [
+          mcp * mcpScale[f]! * (1 - relax) + restCurl[f]![0]! * relax,
+          pip * pipScale[f]! * (1 - relax) + restCurl[f]![1]! * relax,
+          pip * dipScale[f]! * (1 - relax) + restCurl[f]![2]! * relax,
+        ];
     for (let j = 0; j < 3; j++) {
       const bi = bi0 + j;
       qSeg.setFromAxisAngle(FINGER_AXES[f]!, angles[j]!);
       qCum.multiply(qSeg);
       if (f === 0) {
-        // Thumb tuck: adduct toward index and lift out of the palmar plane so the
-        // silhouette reads as a relaxed hand alongside the fingers, never a C-pincer.
-        qThumbTilt.setFromAxisAngle(AXIS_X_LOCAL, 0.35);
-        qThumbAdd.setFromAxisAngle(AXIS_Z_LOCAL, -0.52 - mcp * 0.2);
+        // Thumb rest: at idle the tilt/adduction ease off so the thumb lies open
+        // alongside the fingers as on a floating hand, never a C-pincer; during
+        // the power pull the full tuck wraps the thumb against the paddle hand.
+        qThumbTilt.setFromAxisAngle(AXIS_X_LOCAL, 0.35 - 0.18 * relax);
+        qThumbAdd.setFromAxisAngle(AXIS_Z_LOCAL, -0.52 - mcp * 0.2 + 0.16 * relax);
         qThumbTilt.multiply(qThumbAdd);
         qLocalTotal.multiplyQuaternions(qThumbTilt, qCum);
       } else {
@@ -515,7 +552,8 @@ export function poseArmAndHand(
     }
     armParams = blended;
   }
-  computeCanonicalBoneMatrices(armParams, turnRate * rig.side, widthScale, popUp, waterRefLocalY, sitS);
+  const relax = typeof paramsArr[10] === "number" ? THREE.MathUtils.clamp(paramsArr[10]!, 0, 1) : inferRelax(paramsArr);
+  computeCanonicalBoneMatrices(armParams, turnRate * rig.side, widthScale, popUp, waterRefLocalY, sitS, relax);
 
   if (rig.side > 0) {
     for (let i = 0; i < ARM_BONE_COUNT; i++) rig.bones[i]!.matrix.copy(canonMats[i]!);

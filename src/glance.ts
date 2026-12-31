@@ -22,6 +22,12 @@ export const GLANCE = {
   biasFullAngle: 2.2,
   /** Approaching-wave range (m) where the automatic bias starts to engage. */
   biasWaveRange: 38,
+  /**
+   * Metres the crest may pass behind (shoreward of) the rider while its bias
+   * fades to zero. Without this window the wave is dropped the instant it
+   * passes and the bias target snaps to zero in one frame.
+   */
+  biasPassFade: 1.8,
   /** Lateral metres over which the peak side gate opens (no flip at dead behind). */
   biasSideMeters: 1.5,
   /** Manual glance amplifies the automatic bias up to 1 + this. */
@@ -70,11 +76,18 @@ export interface ApproachingPeak {
   x: number;
   /** Crest world z at the sampled time. */
   z: number;
-  /** Metres the crest is still behind (seaward of) the player. */
+  /**
+   * Metres the crest is behind (seaward of) the player; slightly negative
+   * (up to `GLANCE.biasPassFade`) while a just-passed crest's bias fades out.
+   */
   gap: number;
 }
 
-/** Nearest wave crest still approaching from seaward (behind a shore-facing surfer). */
+/**
+ * Nearest wave crest approaching from seaward (behind a shore-facing surfer),
+ * kept briefly after the crest passes so its head bias can fade out smoothly
+ * instead of snapping to zero the frame it crosses the rider.
+ */
 export function nearestApproachingPeak(
   waves: readonly Wave[],
   x: number,
@@ -87,7 +100,7 @@ export function nearestApproachingPeak(
     if (t > wave.endTime) continue;
     const crestZ = waveCrestZ(wave, t);
     const gap = z - crestZ;
-    if (gap < -0.5 || gap > range) continue;
+    if (gap < -GLANCE.biasPassFade || gap > range) continue;
     if (best === null || gap < best.gap) {
       best = { wave, x: wave.peakX, z: crestZ, gap };
     }
@@ -112,7 +125,11 @@ export function peakHeadBias(
   // Board right vector is (cos yaw, sin yaw); its sign picks the shoulder side.
   const lateral = dx * Math.cos(boardYaw) + dz * Math.sin(boardYaw);
   const side = smoothstep(0, GLANCE.biasSideMeters, Math.abs(lateral));
-  const proximity = 1 - smoothstep(GLANCE.biasWaveRange * 0.35, GLANCE.biasWaveRange, Math.max(0, peak.gap));
+  // Engagement envelope: fades in over the approach range and back out while
+  // the crest passes behind, so the bias never pops in or out at full strength.
+  const approach = 1 - smoothstep(GLANCE.biasWaveRange * 0.35, GLANCE.biasWaveRange, Math.max(0, peak.gap));
+  const passed = 1 - smoothstep(0, GLANCE.biasPassFade, Math.max(0, -peak.gap));
+  const proximity = approach * passed;
   return Math.sign(lateral) * params.glanceBias * behind * side * proximity;
 }
 

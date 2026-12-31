@@ -185,7 +185,11 @@ export function shoreNightLights(shoreDistance: number, shoreSize: number): Shor
       const y = b.baseY + range(rng, 0.18 + k * 0.28, 0.58 + k * 0.24) * Math.max(0.4, b.h - h);
       const z = b.z - b.d / 2 - 0.05 * sz;
       const tint = mixRgb(LANDMARK_BASE.window, WINDOW_WARM_SOFT, rng());
-      const brightness = range(rng, 0.25, 1.0);
+      // Skewed brightness: most windows read as faint life behind glass, a few
+      // late-night anchors stay bright. The t*t spread keeps the rng draw
+      // sequence (and therefore the deterministic layout) exactly as before.
+      const t = rng();
+      const brightness = 0.2 + 0.8 * t * t;
       lights.push({
         x,
         y,
@@ -232,7 +236,10 @@ const HAZE_FULL_RANGE = 260;
 export function landmarkHazeAmount(distance: number, palette: Palette, hazeStrength: number): number {
   const night = landmarkNight(palette);
   const lowSun = lowSunFactor(palette);
-  const distFactor = clamp01((distance - HAZE_FULL_DISTANCE) / HAZE_FULL_RANGE);
+  // Smooth (not linear) distance ramp: near layers keep their clarity and the
+  // far coast eases into the haze without a visible knee at the band edge.
+  const t = clamp01((distance - HAZE_FULL_DISTANCE) / HAZE_FULL_RANGE);
+  const distFactor = t * t * (3 - 2 * t);
   const duskBoost = 1 + 1.3 * lowSun;
   return Math.min(0.9, clamp01(hazeStrength * (0.35 + 0.5 * distFactor) * (1 - 0.68 * night) * duskBoost));
 }
@@ -259,7 +266,9 @@ export function landmarkColor(
   ] as Rgb;
   // Warm forward scatter under a low sun: distant silhouettes pick up a
   // whisper of the sun colour beyond the plain sky blend, adding depth.
-  const warm = lowSunFactor(palette) * clamp01((distance - HAZE_FULL_DISTANCE) / 420) * 0.16;
+  // Smoothed with the same ramp as the haze so the two effects breathe together.
+  const wt = clamp01((distance - HAZE_FULL_DISTANCE) / 420);
+  const warm = lowSunFactor(palette) * wt * wt * (3 - 2 * wt) * 0.16;
   if (warm > 0) {
     const glitter = palette.glitter;
     out = [

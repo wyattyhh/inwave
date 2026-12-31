@@ -93,7 +93,10 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   { key: "turnRate", label: "Turn speed (rad/s)", group: "Paddling & turning", min: 0.4, max: 3.5, step: 0.05 },
   { key: "catchGenerosity", label: "Catch forgiveness", group: "Paddling & turning", min: 0.5, max: 2, step: 0.05, hint: "How wide the window is for catching a wave." },
   { key: "sitShuffleScale", label: "Seated shuffle speed", group: "Paddling & turning", min: 0.15, max: 1, step: 0.05, hint: "Small calm repositioning while sitting in the lineup." },
-  { key: "pushOverHeight", label: "Turtle-roll threshold (m)", group: "Paddling & turning", min: 0.4, max: 2.5, step: 0.05, hint: "Oncoming waves taller than this flip you into the roll; smaller ones just wash over." },
+  { key: "pushOverHeight", label: "Turtle-roll threshold (m)", group: "Paddling & turning", min: 0.4, max: 3.5, step: 0.05, hint: "Oncoming waves taller than this flip you into the roll; smaller ones just wash over." },
+  { key: "sitUpHold", label: "Sit-up hold (s)", group: "Paddling & turning", min: 0.3, max: 1.5, step: 0.05, hint: "How long you hold the pull-back before the prone surfer sits up." },
+  { key: "turnHoldProne", label: "Turn hold from prone (s)", group: "Paddling & turning", min: 1, max: 4, step: 0.05, hint: "Total held seconds from prone that commit the seated pivot turn." },
+  { key: "turnHoldSitting", label: "Turn hold from sitting (s)", group: "Paddling & turning", min: 0.3, max: 2, step: 0.05, hint: "Held seconds from sitting that commit the seated pivot turn." },
   // Looking around
   { key: "gazeYawRange", label: "Head turn range (rad)", group: "Looking around", min: 0.3, max: 1.4, step: 0.02, hint: "How far you can look left and right." },
   { key: "gazePitchRange", label: "Look up/down range (rad)", group: "Looking around", min: 0.2, max: 1.1, step: 0.02 },
@@ -102,7 +105,8 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   // The chase
   { key: "chaseAngleMax", label: "Takeoff angle cap (rad)", group: "The chase", min: 0, max: 1.05, step: 0.01, hint: "How far off straight-to-shore you can angle your line." },
   { key: "chaseEffort", label: "Chase paddle effort ×", group: "The chase", min: 0.6, max: 1.3, step: 0.01 },
-  { key: "chaseMaxTime", label: "Give-up time (s)", group: "The chase", min: 2, max: 12, step: 0.1, hint: "Chasing this long without catching eases off and paddles back." },
+  { key: "chaseMaxTime", label: "Ease-off time (s)", group: "The chase", min: 2, max: 12, step: 0.1, hint: "Chasing this long with nothing there eases off; you paddle back manually." },
+  { key: "footSlipChance", label: "Foot slip chance", group: "The chase", min: 0, max: 0.3, step: 0.01, hint: "Chance the pop-up slips on marginal timing only; perfect timing never slips." },
   // Distant shore
   { key: "shoreDistance", label: "Shore distance (m)", group: "Distant shore", min: 120, max: 320, step: 5 },
   { key: "shoreSize", label: "Shore size ×", group: "Distant shore", min: 0.4, max: 2.2, step: 0.05 },

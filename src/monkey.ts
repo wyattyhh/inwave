@@ -34,13 +34,19 @@ export type MonkeyMode =
   | "TAKEOFF"
   | "RIDING"
   | "PUSH_OVER"
-  | "TURTLE_ROLL";
+  | "TURTLE_ROLL"
+  | "WIPEOUT"
+  | "SITTING"
+  | "READY";
 
 /** High-level body stance; the pose targets per stance follow the refined design. */
 export type MonkeyStance = "zen" | "paddle" | "sit" | "stand";
 
 export function monkeyStanceFor(mode: MonkeyMode): MonkeyStance {
   switch (mode) {
+    case "SITTING":
+    case "READY":
+      return "sit";
     case "LINEUP":
       return "zen"; // default idle: 佛系放空趴平 screensaver pose
     case "TURNING":

@@ -6,13 +6,15 @@
 //   1. no NaN / Infinity anywhere in the full state graph or sampled surface
 //   2. board nose stays above water outside pearl / turtle-roll states
 //   3. yaw angular velocity stays inside the movement law's hard rate limits
-//   4. surfer returns to the lineup anchor after every miss / ride / encounter
+//   4. after every miss / ride / encounter the surfer settles prone in place
+//      (idle input: speed and pop-up decay to zero, then no drift at all)
 //   5. active wave field cap is respected
 //   6. no state is stuck: every entered state exits within a bounded time
 //
-// Notes on the domain: LINEUP is the resting / screensaver state, so its dwell
-// time is only bounded while a return to the anchor is pending (or while a
-// gesture is held). Pearl is not implemented in this build; TURTLE_ROLL is the
+// Notes on the domain: LINEUP / PADDLE are the resting / screensaver states
+// (no automatic paddle-back any more - the player paddles manually), so their
+// dwell time is only bounded while a settle is pending (or while a gesture is
+// held). Pearl is not implemented in this build; TURTLE_ROLL is the
 // only nose-submersion exemption. Types imported from src/*.ts are stripped by
 // Node's built-in TypeScript support; no DOM, WebGL or audio is required.
 
@@ -39,11 +41,12 @@ const STEPS = Math.round(SOAK_SECONDS / DT);
 const SEEDS = ["inwave", "soak-01", "soak-02", "soak-03", "soak-04", "soak-05"];
 const VIEW = 320;
 
-// Movement law rate limits (src/movement.ts): the assist drives used by
-// paddle-back may reach turnRate * 1.6; all other drives cap at turnRate.
+// Movement law rate limits (src/movement.ts): all drives cap at turnRate.
 const YAW_RATE_CAP = DEFAULT_PARAMS.turnRate * 1.6;
 const YAW_ACCEL_CAP = DEFAULT_PARAMS.turnRate * 4.5;
-const MAX_RETURN_SECONDS = 45;
+// After a miss / ride / encounter the surfer coasts down by inertia and the
+// pop-up falls back to prone. Idle input must reach that rest within a bound.
+const MAX_SETTLE_SECONDS = 20;
 const NOSE_TOLERANCE_M = 0.02;
 const MAX_EXAMPLES = 5;
 
@@ -53,9 +56,10 @@ const MAX_EXAMPLES = 5;
 const NOSE_HALF_LENGTH = 1.17;
 const NOSE_DECK_LOCAL_Y = 0.154;
 
-// Bounded dwell times (seconds) for non-resting states. LINEUP is excluded
-// because idling there is the intended screensaver behaviour; pending returns
-// are checked separately by MAX_RETURN_SECONDS.
+// Bounded dwell times (seconds) for non-resting states. LINEUP / PADDLE
+// (prone rest), SITTING and READY (deliberate rest poses) are excluded because
+// idling there is the intended screensaver behaviour; pending settles are
+// checked separately by MAX_SETTLE_SECONDS.
 const DWELL_BOUNDS = {
   TURNING: 8,
   LIE_DOWN: 3,
@@ -64,8 +68,8 @@ const DWELL_BOUNDS = {
   RIDING: 70,
   PUSH_OVER: 4,
   TURTLE_ROLL: 5,
+  WIPEOUT: 4,
   POSITIONING: 6,
-  PADDLE: 25,
 };
 
 const down = (dx = 0) => buildDragFrame(true, dx, 200, 180, VIEW);
@@ -74,13 +78,13 @@ const diag = (dx) => buildDragFrame(true, dx, -140, 180, VIEW);
 const horiz = (dx) => buildDragFrame(true, dx, 0, 180, VIEW);
 const idle = () => idleFrame();
 
-/** Wave-aware deterministic gesture policy; never interrupts an auto return. */
+/** Wave-aware deterministic gesture policy; never interrupts a settle. */
 function makePolicy(seed, field) {
   const rng = rngFromSeed(`${seed}:soak-policy`);
   let plan = null;
   let nextDecision = 0;
-  return (state, t, awaitingReturn) => {
-    if (awaitingReturn) {
+  return (state, t, awaitingSettle) => {
+    if (awaitingSettle) {
       plan = null;
       return idle();
     }
@@ -90,9 +94,12 @@ function makePolicy(seed, field) {
         plan = null;
       } else if (
         (plan.kind === "turn" &&
-          (mode === "LIE_DOWN" || mode === "CHASE" || (mode === "TURNING" && state.turnBack))) ||
-        (plan.kind === "clean-turn" && mode === "TURNING" && state.turnBack) ||
-        (plan.kind === "paddle-out" && (state.encounter || state.paddleBack?.active))
+          (mode === "READY" || mode === "LIE_DOWN" || mode === "CHASE" ||
+            (mode === "TURNING" && state.turnBack))) ||
+        (plan.kind === "lie-down" &&
+          (mode === "PADDLE" || mode === "POSITIONING" || mode === "TURNING")) ||
+        (plan.kind === "chase-start" && (mode === "LIE_DOWN" || mode === "CHASE" || state.encounter)) ||
+        (plan.kind === "paddle-out" && state.encounter)
       ) {
         plan = null;
       } else {
@@ -100,30 +107,49 @@ function makePolicy(seed, field) {
       }
     }
     if (mode === "TURNING") return down(0);
-    if (mode === "CHASE" && plan?.kind === "clean-turn") return idle();
+    if (mode === "SITTING") {
+      if (t < nextDecision) return idle();
+      nextDecision = t + 0.25 + rng() * 0.6;
+      const r = rng();
+      if (r < 0.45) {
+        plan = { kind: "lie-down", until: t + 1.2, frame: () => up() };
+      } else if (r < 0.8) {
+        plan = { kind: "turn", until: t + 6, frame: () => down(0) };
+      }
+      return plan ? plan.frame() : idle();
+    }
+    if (mode === "READY") {
+      if (t < nextDecision) return idle();
+      nextDecision = t + 0.25 + rng() * 0.6;
+      const r = rng();
+      if (r < 0.55) {
+        plan = { kind: "chase-start", until: t + 1.5, frame: () => up() };
+      } else {
+        // A fresh pull-back in READY undoes the pivot (turn back seaward).
+        plan = { kind: "turn", until: t + 1.0, frame: () => down(0) };
+      }
+      return plan.frame();
+    }
     if (mode === "LIE_DOWN" || mode === "PADDLE" || mode === "PUSH_OVER" || mode === "TURTLE_ROLL") {
       return idle();
     }
     if (mode === "LINEUP") {
-      // Time the seated pull to approaching waves: slow-peel long-wall waves
-      // get an early clean catch attempt (exercises TAKEOFF / RIDING / exit),
-      // other waves get angled or aborted attempts (exercises misses).
+      // Time the held pull to approaching waves: slow-peel long-wall waves
+      // with the crest still well out to sea of the surfer get an early clean
+      // catch attempt (exercises TAKEOFF / RIDING / exit); other waves get
+      // angled or aborted attempts (exercises misses).
       const waves = field.activeWavesAt(t);
-      const nearAnchor = Math.hypot(
-        state.locomotion.x - state.lineupX,
-        state.locomotion.z - state.lineupZ,
-      ) < 4;
-      const clean = nearAnchor && waves.find((w) => {
-        const crestZ = waveCrestZ(w, t);
-        return crestZ > -36 && crestZ < -32 && w.peelSpeed < 2.2 && w.shoulderLength > 32;
+      const clean = waves.find((w) => {
+        const gap = waveCrestZ(w, t) - state.locomotion.z;
+        return gap > -42 && gap < -38 && w.peelSpeed < 2.2 && w.shoulderLength > 32;
       });
       if (clean) {
-        plan = { kind: "clean-turn", until: t + 12, frame: () => down(0) };
+        plan = { kind: "clean-turn", until: t + 14, frame: () => down(0) };
         return plan.frame();
       }
       const incoming = waves.find((w) => {
-        const crestZ = waveCrestZ(w, t);
-        return crestZ > -30 && crestZ < -16;
+        const gap = waveCrestZ(w, t) - state.locomotion.z;
+        return gap > -34 && gap < -20;
       });
       if (incoming) {
         if (rng() < 0.5) {
@@ -188,7 +214,6 @@ function snapshot(seed, t, state, board, extra = {}) {
     sit: Number(pose.sit.toFixed(3)),
     popUp: Number(pose.popUp.toFixed(3)),
     roll: Number(pose.roll.toFixed(3)),
-    paddleBack: Boolean(state.paddleBack?.active),
     encounter: state.encounter?.kind ?? "",
     activeWaveId: state.activeWaveId,
     boardHeave: Number(board.heave.toFixed(3)),
@@ -237,23 +262,26 @@ function runSoak(seed) {
   const rateViolations = [];
   const accelViolations = [];
   const noseViolations = [];
-  const returnViolations = [];
+  const settleViolations = [];
+  const driftViolations = [];
   const dwellViolations = [];
-  let pendingReturn = null;
+  let pendingSettle = null;
+  let wasResting = false;
+  let prevRest = { x: 0, z: 0 };
   let maxActiveWaves = 0;
   let maxYawRate = 0;
   let maxYawAccel = 0;
   let minNoseClearance = Infinity;
   let minClampedNoseClearance = Infinity;
   let noseFramesBelow = 0;
-  let returnCount = 0;
-  let maxReturnSeconds = 0;
+  let settleCount = 0;
+  let maxSettleSeconds = 0;
   let dwellMode = state.mode;
   let dwellStart = 0;
   let prevYawRate = 0;
 
   for (let i = 0; i < STEPS; i++) {
-    const frame = policy(state, t, Boolean(pendingReturn));
+    const frame = policy(state, t, Boolean(pendingSettle));
     const prevMode = state.mode;
     const res = stepSurfer(state, frame, DT, t, field, params);
     state = res.state;
@@ -297,7 +325,7 @@ function runSoak(seed) {
     const accel = Math.abs(rate - prevYawRate) / DT;
     maxYawRate = Math.max(maxYawRate, Math.abs(rate));
     maxYawAccel = Math.max(maxYawAccel, accel);
-    const modeCap = state.paddleBack?.active ? params.turnRate * 1.6 : params.turnRate;
+    const modeCap = params.turnRate;
     if (Math.abs(rate) > modeCap + 1e-6 && rateViolations.length < MAX_EXAMPLES) {
       rateViolations.push(snapshot(seed, t, state, board, {
         violation: "yaw-rate-over-limit",
@@ -322,48 +350,63 @@ function runSoak(seed) {
     const active = field.activeWavesAt(t);
     maxActiveWaves = Math.max(maxActiveWaves, active.length);
 
-    // 4. Return to lineup anchor after a miss / ride / whitewater encounter.
-    if (
-      !pendingReturn &&
-      prevMode !== "PADDLE" &&
-      state.mode === "PADDLE" &&
-      state.paddleBack?.active
-    ) {
-      pendingReturn = {
-        start: t,
-        anchorX: state.paddleBack.anchorX,
-        anchorZ: state.paddleBack.anchorZ,
-        reason: prevMode,
-      };
-    } else if (pendingReturn) {
-      const dist = Math.hypot(
-        state.locomotion.x - pendingReturn.anchorX,
-        state.locomotion.z - pendingReturn.anchorZ,
-      );
+    // 4. After a miss / ride / encounter the surfer settles prone in place
+    //    under idle input (speed and pop-up decay to zero wherever the water
+    //    left them - no automatic paddle-back), and while resting with zero
+    //    speed the position never changes again (no drift).
+    const settleTriggers =
+      (prevMode === "RIDING" || prevMode === "TAKEOFF" || prevMode === "WIPEOUT" ||
+        prevMode === "PUSH_OVER" || prevMode === "TURTLE_ROLL" || prevMode === "CHASE") &&
+      (state.mode === "PADDLE" || state.mode === "LINEUP");
+    if (!pendingSettle && settleTriggers && !state.encounter) {
+      pendingSettle = { start: t, reason: prevMode };
+    } else if (pendingSettle) {
+      const loco = state.locomotion;
       if (
-        state.mode === "LINEUP" &&
-        state.locomotion.speed === 0 &&
-        dist < 1e-6 &&
-        Math.abs(state.locomotion.x - state.lineupX) < 1e-6 &&
-        Math.abs(state.locomotion.z - state.lineupZ) < 1e-6
+        loco.speed === 0 &&
+        state.pose.popUp < 0.05 &&
+        (state.mode === "LINEUP" || state.mode === "PADDLE") &&
+        !state.encounter
       ) {
-        const duration = t - pendingReturn.start;
-        returnCount++;
-        maxReturnSeconds = Math.max(maxReturnSeconds, duration);
-        pendingReturn = null;
-      } else if (t - pendingReturn.start > MAX_RETURN_SECONDS && returnViolations.length < MAX_EXAMPLES) {
-        returnViolations.push(snapshot(seed, t, state, board, {
-          violation: "no-anchor-return",
-          reason: pendingReturn.reason,
-          anchorX: pendingReturn.anchorX,
-          anchorZ: pendingReturn.anchorZ,
-          distanceFromAnchor: Number(dist.toFixed(3)),
-          elapsed: Number((t - pendingReturn.start).toFixed(3)),
-          boundSeconds: MAX_RETURN_SECONDS,
+        const duration = t - pendingSettle.start;
+        settleCount++;
+        maxSettleSeconds = Math.max(maxSettleSeconds, duration);
+        pendingSettle = null;
+      } else if (t - pendingSettle.start > MAX_SETTLE_SECONDS && settleViolations.length < MAX_EXAMPLES) {
+        settleViolations.push(snapshot(seed, t, state, board, {
+          violation: "no-prone-settle",
+          reason: pendingSettle.reason,
+          elapsed: Number((t - pendingSettle.start).toFixed(3)),
+          boundSeconds: MAX_SETTLE_SECONDS,
           trace: trace.slice(),
         }));
-        pendingReturn = null; // avoid repeating the same stuck episode
+        pendingSettle = null; // avoid repeating the same stuck episode
       }
+    }
+    const restingNow =
+      (state.mode === "LINEUP" || state.mode === "PADDLE") &&
+      state.locomotion.speed === 0 &&
+      !state.encounter;
+    if (restingNow && wasResting) {
+      const drift = Math.hypot(
+        state.locomotion.x - prevRest.x,
+        state.locomotion.z - prevRest.z,
+      );
+      if (drift > 1e-9 && driftViolations.length < MAX_EXAMPLES) {
+        driftViolations.push(snapshot(seed, t, state, board, {
+          violation: "idle-drift",
+          driftPerFrame: Number(drift.toExponential(2)),
+          prevX: prevRest.x,
+          prevZ: prevRest.z,
+          trace: trace.slice(),
+        }));
+      }
+    }
+    if (restingNow) {
+      wasResting = true;
+      prevRest = { x: state.locomotion.x, z: state.locomotion.z };
+    } else {
+      wasResting = false;
     }
 
     // 2. Board nose stays above the water (mirrors scene.ts board buoyancy).
@@ -423,7 +466,6 @@ function runSoak(seed) {
       x: Number(px.toFixed(2)),
       z: Number(pz.toFixed(2)),
       roll: Number(state.pose.roll.toFixed(2)),
-      pb: Boolean(state.paddleBack?.active),
       enc: state.encounter?.kind ?? "",
       clearance: Number(clearance.toFixed(3)),
     });
@@ -456,13 +498,14 @@ function runSoak(seed) {
     minNoseClearance,
     minClampedNoseClearance,
     noseFramesBelow,
-    returnCount,
-    maxReturnSeconds,
+    settleCount,
+    maxSettleSeconds,
     nanViolations,
     rateViolations,
     accelViolations,
     noseViolations,
-    returnViolations,
+    settleViolations,
+    driftViolations,
     dwellViolations,
   };
 }
@@ -483,11 +526,13 @@ test("soak: yaw angular velocity stays within the movement law limits", () => {
   }
 });
 
-test("soak: surfer always returns to the lineup anchor after a miss, ride, or encounter", () => {
-  const violations = all("returnViolations");
-  assert.equal(violations.length, 0, formatViolation("Anchor return failures", violations));
+test("soak: after every miss/ride/encounter the surfer settles prone in place, then never drifts", () => {
+  const violations = all("settleViolations");
+  assert.equal(violations.length, 0, formatViolation("Prone settle failures", violations));
+  const drifts = all("driftViolations");
+  assert.equal(drifts.length, 0, formatViolation("Idle drift at zero speed", drifts));
   for (const r of reports) {
-    assert.ok(r.returnCount > 0, `${r.seed}: expected at least one return episode`);
+    assert.ok(r.settleCount > 0, `${r.seed}: expected at least one settle episode`);
   }
 });
 
@@ -528,7 +573,7 @@ const summary = {
   yawRateCap: YAW_RATE_CAP,
   yawAccelCap: YAW_ACCEL_CAP,
   waveCap: MAX_ACTIVE_WAVES,
-  maxReturnSecondsBound: MAX_RETURN_SECONDS,
+  maxSettleSecondsBound: MAX_SETTLE_SECONDS,
   dwellBounds: DWELL_BOUNDS,
   perSeed: reports.map((r) => ({
     seed: r.seed,
@@ -541,8 +586,8 @@ const summary = {
     maxYawAccel: Number(r.maxYawAccel.toFixed(2)),
     yawAccelDiscontinuities: r.accelViolations.length,
     maxActiveWaves: r.maxActiveWaves,
-    returnCount: r.returnCount,
-    maxReturnSeconds: Number(r.maxReturnSeconds.toFixed(2)),
+    settleCount: r.settleCount,
+    maxSettleSeconds: Number(r.maxSettleSeconds.toFixed(2)),
     minNoseClearance: Number(r.minNoseClearance.toFixed(4)),
     minClampedNoseClearance: Number(r.minClampedNoseClearance.toFixed(4)),
     noseFramesBelowWater: r.noseFramesBelow,
@@ -551,7 +596,8 @@ const summary = {
     nanViolations: all("nanViolations").length,
     rateViolations: all("rateViolations").length,
     accelDiscontinuitySamples: all("accelViolations").length,
-    returnViolations: all("returnViolations").length,
+    settleViolations: all("settleViolations").length,
+    driftViolations: all("driftViolations").length,
     dwellViolations: all("dwellViolations").length,
     noseViolations: all("noseViolations").length,
     noseFramesBelowWater: reports.reduce((a, r) => a + r.noseFramesBelow, 0),

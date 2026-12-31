@@ -86,3 +86,6 @@ Keep working through milestones without waiting to be told: dispatch next slice 
 - Rationale: screenshot iteration is the main credit/time sink; one harsh external check beats agent self-judged frames.
 - Lucy acceptance is player-view only: default forward camera as a visitor sees it (sit idle facing sea, drag-down turn, auto-chase, ride, paddle-back; landscape + portrait; noon + night). No debug angles, no down-45/down-80 matrices. If it does not read in the player's forward view, it fails regardless of agent acceptance shots.
 - Quality bar (Wyatt, 2026-12-31): the picture must be genuinely beautiful and every motion graceful. "Works" is not passing. Jerky, twitchy, mechanical or ugly output fails acceptance even if tests pass; elegance of motion (inertia, easing, continuity) is a first-class criterion in every visual/movement review.
+
+## Kimi ban (owner, 2026-12-31)
+Kimi is permanently fired from this project. Never dispatch Kimi models again; use DeepSeek / GLM / Hy free models.

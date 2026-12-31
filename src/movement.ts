@@ -145,9 +145,9 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     targetYawRate = clamp(dYaw * TURN_GAIN - prev.yawRate * TURN_DAMP, -rateCap, rateCap);
     targetSpeed = 0;
   } else if (mode === "TAKEOFF") {
-    targetSpeed = waveDrive
-      ? Math.max(waveDrive.driveSpeed, prev.speed)
-      : prev.speed;
+    // Wave propulsion never brakes the board (max keeps momentum), but if the
+    // wave vanishes the board coasts down by GLIDE_TAU instead of freezing.
+    targetSpeed = waveDrive ? Math.max(waveDrive.driveSpeed, prev.speed) : 0;
     targetYawRate = 0;
   } else {
     targetSpeed = 0;
@@ -184,16 +184,22 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   const accelLimit = Math.max(1.2, maxTurn * 4.5);
   const maxDelta = accelLimit * dt;
   let yawRate = prev.yawRate + clamp(followed - prev.yawRate, -maxDelta, maxDelta);
-  yawRate = clamp(yawRate, -rateLimit, rateLimit);
+  // The cap is a hard limit from within: never let a step cross it. If the cap
+  // itself drops below the current rate (e.g. a live tune change or a tighter
+  // assist), bleed the excess off at the angular-acceleration limit rather than
+  // snapping yawRate in one frame.
+  if (Math.abs(prev.yawRate) <= rateLimit + 1e-9) {
+    yawRate = clamp(yawRate, -rateLimit, rateLimit);
+  }
   if (releasing && Math.abs(yawRate) < 0.002 && Math.abs(yawRateTarget) < 0.002) yawRate = 0;
-  let yaw = wrapAngle(prev.yaw + yawRate * dt);
+  const yaw = wrapAngle(prev.yaw + yawRate * dt);
   let turnCompleted = false;
   if (mode === "TURNING") {
     const targetYaw = input.turnBack ? 0 : Math.PI;
     const dYaw = wrapAngle(targetYaw - yaw);
+    // Completion is a signal only: do not snap yaw or zero the rate here, so
+    // the hand-off into lie-down / chase is continuous (no completion twitch).
     if (Math.abs(dYaw) < TURN_COMPLETE_ANGLE && Math.abs(yawRate) < TURN_COMPLETE_RATE) {
-      yaw = wrapAngle(targetYaw);
-      yawRate = 0;
       turnCompleted = true;
     }
   }
@@ -205,7 +211,7 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
 
   // Actual movement effort (not raw drag): speed and turning effort.
   const speedEffort = Math.min(1, speed / paddleSpeed);
-  const turnEffort = Math.min(1, Math.abs(turnCompleted ? prev.yawRate : yawRate) / maxTurn) * 0.55;
+  const turnEffort = Math.min(1, Math.abs(yawRate) / maxTurn) * 0.55;
   const targetEffort = assist
     ? Math.max(0, assist.effort)
     : mode === "TAKEOFF" ? 0 : Math.max(speedEffort, turnEffort);
@@ -215,8 +221,8 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     x,
     z,
     yaw,
-    yawRate: turnCompleted ? 0 : yawRate,
-    yawRateTarget: turnCompleted ? 0 : yawRateTarget,
+    yawRate,
+    yawRateTarget,
     speed,
     acceleration,
     effort,

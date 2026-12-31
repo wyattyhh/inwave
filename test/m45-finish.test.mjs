@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import {
+  HINT_FADE_IN_DELAY_MS,
+  HINT_FADE_IN_MS,
+  HINT_FADE_OUT_MS,
   HINT_KEY,
+  HINT_REMOVE_MS,
+  HINT_TEXT,
   createHintState,
   hintOnFadeDone,
   hintOnFirstPaddle,
@@ -55,6 +60,41 @@ test("hint lifecycle: first visit only, fades permanently after first paddle", (
   assert.equal(isFirstPaddleGesture(true, "paddle", 0.1), false);
   assert.equal(isFirstPaddleGesture(true, "turn", 1), false);
   assert.equal(isFirstPaddleGesture(false, "paddle", 1), false);
+});
+
+test("first-visit hint copy, fade timing and mobile legibility match the sitting start", async () => {
+  const html = await readFile("index.html", "utf8");
+
+  // One-line hint for the sitting start: one downward drag turns toward the
+  // wave; lying down and the catch paddle follow automatically.
+  assert.match(HINT_TEXT, /^Drag down to turn and catch/);
+  assert.ok(HINT_TEXT.length <= 40, "fits one line on a 320px phone");
+  assert.match(html, /<div id="hint"[^>]*>[^<]+<\/div>/, "single-line hint element");
+  assert.ok(html.includes(`>${HINT_TEXT}</div>`), "HTML copy matches HINT_TEXT");
+
+  // Calm sea first, hint fully legible by ~2.1s, crisp dismissal on first drag.
+  assert.ok(HINT_FADE_IN_DELAY_MS >= 800 && HINT_FADE_IN_DELAY_MS <= 1400);
+  assert.ok(HINT_FADE_IN_DELAY_MS + HINT_FADE_IN_MS <= 2500);
+  assert.ok(HINT_FADE_OUT_MS > 0 && HINT_FADE_OUT_MS <= HINT_REMOVE_MS, "fade finishes before removal");
+  assert.match(
+    html,
+    new RegExp(`#hint \\{[^}]*transition: opacity ${HINT_FADE_OUT_MS}ms ease, transform ${HINT_FADE_OUT_MS}ms ease`),
+    "fade-out duration matches the timing contract",
+  );
+  assert.match(
+    html,
+    new RegExp(
+      `#hint\\.is-visible \\{[^}]*transition: opacity ${HINT_FADE_IN_MS}ms ease ${HINT_FADE_IN_DELAY_MS}ms, transform ${HINT_FADE_IN_MS}ms ease ${HINT_FADE_IN_DELAY_MS}ms`,
+    ),
+    "fade-in delay and duration match the timing contract",
+  );
+
+  // Mobile legibility: >= 12px, stronger contrast, safe-area clearance,
+  // no horizontal overflow, and reduced-motion users get no transition.
+  assert.match(html, /#hint \{[^}]*font: 400 12px\/1\.45/);
+  assert.match(html, /#hint \{[^}]*width: max-content; max-width: calc\(100vw - 28px\)/);
+  assert.match(html, /@media \(max-width: 520px\) \{[\s\S]*?#hint \{ font-size: 12px; letter-spacing: 0\.05em;/);
+  assert.match(html, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?#hint, #sound-toggle \{ transition: none; \}/);
 });
 
 test("sound toggle defaults off and sea state follows swell/foam calmly", () => {
@@ -172,7 +212,7 @@ test("M4 states are part of the state machine and hold until their own exit", as
 
   const html = await readFile("index.html", "utf8");
   assert.match(html, /inwave<\/span> · <a href="https:\/\/github\.com\/wyattyhh\/inwave"[^>]*>GitHub<\/a> · <span>Wyatt/);
-  assert.match(html, /id="hint"[^>]*>Drag to paddle · pull down to turn for a wave<\/div>/);
+  assert.ok(html.includes(`>${HINT_TEXT}</div>`), "hint copy stays in sync with src/hint.ts");
   assert.match(html, /id="sound-toggle"[^>]*aria-label="Ocean sound off"[^>]*aria-pressed="false"[^>]*data-sound="off"/);
   assert.match(html, /#hint \{[^}]*pointer-events: none/);
   assert.match(html, /#corner \{[^}]*pointer-events: none/);

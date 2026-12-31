@@ -5,6 +5,21 @@
 
 export const HINT_KEY = "inwave.hint.v1";
 
+/**
+ * One-line sitting-start hint. The surfer begins seated facing the sea: the
+ * single downward drag turns toward the incoming wave, then lying down and the
+ * automatic catch paddle follow. Kept short so it stays one line on a 320px
+ * phone without competing with the calm sea.
+ */
+export const HINT_TEXT = "Drag down to turn and catch a wave";
+
+/** Copy/timing contract shared with index.html (all milliseconds). */
+export const HINT_FADE_IN_DELAY_MS = 1000;
+export const HINT_FADE_IN_MS = 1100;
+export const HINT_FADE_OUT_MS = 900;
+/** Removal timeout in main.ts; fade-out must complete before it. */
+export const HINT_REMOVE_MS = 1650;
+
 export type HintStatus = "unseen" | "seen" | "paddled";
 export type HintPhase = "hidden" | "visible" | "fading" | "done";
 

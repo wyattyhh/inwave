@@ -8,7 +8,8 @@
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
     "test": "node --test \"test/*.test.mjs\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:fast": "node --test --test-concurrency=4 $(ls test/*.test.mjs | grep -v soak)"
   },
   "dependencies": {
     "three": "^0.187.0"

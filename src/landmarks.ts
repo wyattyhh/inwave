@@ -73,6 +73,11 @@ export const LANDMARK_BASE = {
   island: [0.11, 0.17, 0.16] as Rgb,
   lighthouse: [0.80, 0.78, 0.72] as Rgb,
   night: [0.006, 0.012, 0.020] as Rgb,
+  // Night silhouette tones: the land band further back is hazier/lighter,
+  // while nearer hotel and palm shapes stay darker so they read against it.
+  nightLand: [0.012, 0.024, 0.038] as Rgb,
+  nightBuilding: [0.0025, 0.005, 0.008] as Rgb,
+  nightPalm: [0.002, 0.004, 0.007] as Rgb,
   window: [1.0, 0.52, 0.18] as Rgb,
 } as const;
 
@@ -116,8 +121,8 @@ export function shoreBuildingLayout(shoreDistance: number, shoreSize: number): S
     return {
       x: ax + range(rng, -4, 4) * sz,
       z: z0 + (wing ? range(rng, 14.5, 17.5) : range(rng, 17, 22)) * sz,
-      w: (wing ? range(rng, 14, 18) : range(rng, 4.6, 8.0)) * sz,
-      h: (wing ? range(rng, 1.5, 2.1) : range(rng, 2.4, 4.5)) * sz,
+      w: (wing ? range(rng, 14, 18) : range(rng, 5.0, 8.6)) * sz,
+      h: (wing ? range(rng, 1.8, 2.5) : range(rng, 2.9, 5.2)) * sz,
       d: (wing ? range(rng, 4.5, 6.0) : range(rng, 4.0, 5.8)) * sz,
       baseY: (wing ? 1.28 : 1.4) * sz,
       wing,
@@ -195,14 +200,20 @@ export function landmarkHazeAmount(distance: number, palette: Palette, hazeStren
   const lowSun = day * (1 - smoothstep(0.05, 0.6, palette.sunElevation));
   const distFactor = clamp01((distance - 120) / 420);
   const duskBoost = 1 + 1.3 * lowSun;
-  return Math.min(0.9, clamp01(hazeStrength * (0.35 + 0.5 * distFactor) * (1 - 0.5 * night) * duskBoost));
+  return Math.min(0.9, clamp01(hazeStrength * (0.35 + 0.5 * distFactor) * (1 - 0.68 * night) * duskBoost));
 }
 
 /** Flat silhouette colour blended toward the horizon/sky colour by distance and time of day. */
-export function landmarkColor(base: Rgb, distance: number, palette: Palette, hazeStrength: number): Rgb {
+export function landmarkColor(
+  base: Rgb,
+  distance: number,
+  palette: Palette,
+  hazeStrength: number,
+  nightTone: Rgb = LANDMARK_BASE.night,
+): Rgb {
   const night = landmarkNight(palette);
   const haze = landmarkHazeAmount(distance, palette, hazeStrength);
-  const nb = LANDMARK_BASE.night;
+  const nb = nightTone;
   const r = base[0] + (nb[0] - base[0]) * night;
   const g = base[1] + (nb[1] - base[1]) * night;
   const b = base[2] + (nb[2] - base[2]) * night;

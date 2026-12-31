@@ -177,13 +177,13 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
   const rng = rngFromSeed("inwave-shore-v2");
   for (const pxBase of palmX) {
     const px = pxBase + range(rng, -3.5, 3.5) * sz;
-    const pz = z0 + range(rng, 10.5, 17) * sz;
+    const pz = z0 + range(rng, 9.5, 14.5) * sz;
     const baseY = 1.1 * sz;
-    const h = range(rng, 3.2, 4.6) * sz;
+    const h = range(rng, 4.2, 5.8) * sz;
     const lean = range(rng, -0.5, 0.5) * sz;
     const topX = px + lean;
     const topY = baseY + h;
-    const tw = 0.11 * sz;
+    const tw = 0.24 * sz;
     // Two crossed trunk quads.
     palms.quad([px - tw, baseY, pz], [px + tw, baseY, pz], [topX + tw * 0.7, topY, pz], [topX - tw * 0.7, topY, pz]);
     palms.quad([px, baseY, pz - tw], [px, baseY, pz + tw], [topX, topY, pz + tw * 0.7], [topX, topY, pz - tw * 0.7]);
@@ -191,12 +191,12 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
     const fronds = 6;
     for (let f = 0; f < fronds; f++) {
       const ang = (f / fronds) * Math.PI * 2 + 0.35 + rng() * 0.25;
-      const len = range(rng, 1.05, 1.55) * sz;
+      const len = range(rng, 1.3, 1.9) * sz;
       const dx = Math.cos(ang) * len;
       const dz = Math.sin(ang) * len * 0.45;
       const droop = (0.2 + 0.55 * Math.abs(Math.cos(ang))) * len;
       const tip: Vec3 = [topX + dx, topY + 0.18 * len - droop, pz + dz];
-      const perpX = -Math.sin(ang) * 0.16 * sz;
+      const perpX = -Math.sin(ang) * 0.20 * sz;
       const perpZ = Math.cos(ang) * 0.1 * sz;
       palms.tri([topX - perpX, topY, pz - perpZ], [topX + perpX, topY, pz + perpZ], tip);
     }
@@ -288,8 +288,15 @@ const materials = {
   }),
 };
 
-function setColor(material: THREE.MeshBasicMaterial, base: Rgb, distance: number, palette: Palette, haze: number): void {
-  const c = landmarkColor(base, distance, palette, haze);
+function setColor(
+  material: THREE.MeshBasicMaterial,
+  base: Rgb,
+  distance: number,
+  palette: Palette,
+  haze: number,
+  nightTone?: Rgb,
+): void {
+  const c = landmarkColor(base, distance, palette, haze, nightTone);
   material.color.setRGB(c[0], c[1], c[2]);
 }
 
@@ -368,9 +375,11 @@ export function createLandmarkField(): LandmarkField {
       const p = landmarkPlacements(params);
       const haze = params.landmarkHaze;
       setColor(materials.sand, LANDMARK_BASE.sand, p.shore.distance + 5, palette, haze);
-      setColor(materials.land, LANDMARK_BASE.land, p.shore.distance + 22, palette, haze);
-      setColor(materials.building, LANDMARK_BASE.building, p.shore.distance + 24, palette, haze);
-      setColor(materials.palm, LANDMARK_BASE.palm, p.shore.distance + 14, palette, haze);
+      // The land band sits behind the coast so it stays hazier/lighter at night,
+      // giving buildings and palms a readable dark silhouette against it.
+      setColor(materials.land, LANDMARK_BASE.land, p.shore.distance + 38, palette, haze, LANDMARK_BASE.nightLand);
+      setColor(materials.building, LANDMARK_BASE.building, p.shore.distance + 20, palette, haze, LANDMARK_BASE.nightBuilding);
+      setColor(materials.palm, LANDMARK_BASE.palm, p.shore.distance + 12, palette, haze, LANDMARK_BASE.nightPalm);
       setColor(materials.headland, LANDMARK_BASE.headland, p.headland.distance, palette, haze);
       setColor(materials.island, LANDMARK_BASE.island, p.island.distance, palette, haze);
       setColor(materials.lighthouse, LANDMARK_BASE.lighthouse, p.island.distance, palette, haze);

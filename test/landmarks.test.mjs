@@ -183,3 +183,46 @@ test("haze thickens under a low sun, dissolving the sunset coast while night sta
   const luma = (c) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
   assert.ok(luma(nightCoast) < 0.05, "night coast stays a dark silhouette");
 });
+
+test("night silhouettes read as distant buildings and palms without brightening lights", () => {
+  const night = paletteAtHour(22);
+  const noon = paletteAtHour(12);
+  const sunset = paletteAtHour(18.2);
+  const haze = P.landmarkHaze;
+  const luma = (c) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+  const sd = P.shoreDistance;
+
+  // The land band sits behind the coast (hazier/lighter), hotels and palms
+  // in front are darker, so they separate from both the band and the sky.
+  const land = landmarkColor(LANDMARK_BASE.land, sd + 38, night, haze, LANDMARK_BASE.nightLand);
+  const building = landmarkColor(LANDMARK_BASE.building, sd + 20, night, haze, LANDMARK_BASE.nightBuilding);
+  const palm = landmarkColor(LANDMARK_BASE.palm, sd + 12, night, haze, LANDMARK_BASE.nightPalm);
+  const skyLuma = luma(night.skyHorizon);
+
+  assert.ok(luma(land) > luma(building) + 0.01, "hotels read against the land band");
+  assert.ok(luma(land) > luma(palm) + 0.01, "palms read against the land band");
+  assert.ok(skyLuma - luma(building) > 0.06, "hotels have silhouette contrast against the night sky");
+  assert.ok(skyLuma - luma(palm) > 0.06, "palms have silhouette contrast against the night sky");
+  assert.ok(luma(land) < 0.05 && luma(building) < 0.03 && luma(palm) < 0.03, "still dark night silhouettes");
+  const hazeAmount = landmarkHazeAmount(sd + 20, night, haze);
+  assert.ok(hazeAmount > 0.05 && hazeAmount < 0.2, `night landmark haze ${hazeAmount} stays soft`);
+
+  // Night tones do not touch noon or sunset silhouettes.
+  for (const day of [noon, sunset]) {
+    for (const [base, tone] of [
+      [LANDMARK_BASE.land, LANDMARK_BASE.nightLand],
+      [LANDMARK_BASE.building, LANDMARK_BASE.nightBuilding],
+      [LANDMARK_BASE.palm, LANDMARK_BASE.nightPalm],
+    ]) {
+      const withTone = landmarkColor(base, sd + 20, day, haze, tone);
+      const plain = landmarkColor(base, sd + 20, day, haze);
+      assert.ok(Math.abs(withTone[0] - plain[0]) + Math.abs(withTone[1] - plain[1]) + Math.abs(withTone[2] - plain[2]) < 1e-9);
+    }
+  }
+
+  // Buildings stay small, and night windows remain sparse and unchanged.
+  const buildings = shoreBuildingLayout(sd, P.shoreSize);
+  assert.ok(Math.max(...buildings.map((b) => b.h)) <= 6 * P.shoreSize, "buildings remain small");
+  const lights = shoreNightLights(sd, P.shoreSize);
+  assert.ok(lights.length >= 5 && lights.length <= 10, "night lights stay sparse");
+});

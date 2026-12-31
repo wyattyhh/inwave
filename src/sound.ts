@@ -38,6 +38,12 @@ function clamp01(x: number): number {
   return x < 0 ? 0 : x > 1 ? 1 : x;
 }
 
+/** Smooth 0..1 ramp between edges (Hermite), for zipper-free sound gates. */
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
 /**
  * Map the live wave field near the player to calm sound targets. Set
  * proximity raises the swell bed; a crest arriving/passing raises foam hiss.
@@ -65,7 +71,11 @@ export function seaStateTarget(
     swellSum += energy;
 
     const s = sampleWave(w, x, z, t);
-    const breakNear = t > w.breakStart && gap > -4 && gap < 18 ? 1 : 0.25;
+    // Breaking-foam gate, smoothed instead of a binary step so the hiss
+    // blooms in as the front arrives and relaxes as it passes (no zipper).
+    const frontRise = smoothstep(-14, -2, gap);
+    const frontFall = 1 - smoothstep(16, 42, gap);
+    const breakNear = t > w.breakStart ? 0.25 + 0.75 * frontRise * frontFall : 0.25;
     const foamEnergy = clamp01((s.foam * 0.8 + s.crest * 0.35) * breakNear) * (0.35 + 0.65 * hNorm);
     if (foamEnergy > foamMax) foamMax = foamEnergy;
   }

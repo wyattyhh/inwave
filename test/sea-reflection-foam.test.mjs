@@ -12,6 +12,12 @@
 //     gated by board speed / wave energy / catch burst, leaving only a faint
 //     contact line on calm water. The speed spray/wake after pop-up is kept.
 //
+// (3) Moonlight reflection path (Wyatt 2027-01-02): the night sea reflects
+//     the moon. The path is allowed back ONLY as one coherent column aligned
+//     with the moon azimuth (`iwMoonPathWeight`), built from the world plane
+//     and moon horizontal direction - never from the surface normal,
+//     faceBlend or geoSlope - so it cannot split into the old twin streaks.
+//
 // These are shader-parameter tests: the exact display GLSL helpers used by
 // src/scene.ts are compiled to JS and evaluated numerically.
 
@@ -42,9 +48,10 @@ const compiled = new Function(
   "sin",
   "floor",
   "fract",
+  "sqrt",
   "dot",
-  `${glslToJs(displayGlsl)}\nreturn { iwNoise2, iwSkyReflectionWeight, iwNaturalGlitter, iwWaterlineEnergy, iwWaterlineFoam };`,
-)(V2, clamp, mix, smoothstep, Math.max, Math.min, Math.abs, Math.sin, Math.floor, fract, (a, b) => a.x * b.x + a.y * b.y + (a.z ?? 0) * (b.z ?? 0));
+  `${glslToJs(displayGlsl)}\nreturn { iwNoise2, iwSkyReflectionWeight, iwNaturalGlitter, iwMoonPathWeight, iwWaterlineEnergy, iwWaterlineFoam };`,
+)(V2, clamp, mix, smoothstep, Math.max, Math.min, Math.abs, Math.sin, Math.floor, fract, Math.sqrt, (a, b) => a.x * b.x + a.y * b.y + (a.z ?? 0) * (b.z ?? 0));
 
 const ride = new Function(
   "V2",
@@ -233,4 +240,137 @@ test("scene.ts wires the calm-vs-riding waterline gate to speed, wave energy and
   assert.match(src, /float waveEnergy = clamp\(max\(max\(foamField, crestField\)/);
   assert.match(src, /iwWaterlineEnergy\(uBoardSpeed, waveEnergy, uRideBurst\.x\)/);
   assert.match(src, /iwWaterlineFoam\(boardLocal, boardSdf, vWorld\.xz, uTime,\s*waterlineEnergy, foamAlpha, nightAmt\)/);
+});
+
+// --- (3) Single coherent moon path ------------------------------------------
+
+test("moon path: one column aligned with the moon azimuth, broken into glints", () => {
+  // Moon from the scene's night override: sunDir = normalize(0.24, 0.20, -0.95).
+  const moonX = 0.24;
+  const moonZ = -0.95;
+  const w = (x, z, t = 3.2, vd = Math.hypot(x, z), night = 1, strength = 1) =>
+    compiled.iwMoonPathWeight(x, z, 0, 0, moonX, moonZ, t, vd, night, strength);
+  // Path centre at depth z (z < 0 is sea in front of the camera).
+  const pathX = (z) => (moonX / -moonZ) * -z;
+
+  // Off-path water is completely dark: nothing outside the moon column.
+  let maxOff = 0;
+  for (const z of [-15, -25, -40, -60, -90]) {
+    const cx = pathX(z);
+    for (let x = -120; x <= 120; x += 0.5) {
+      const az = Math.atan2(x, -z);
+      const moonAz = Math.atan2(moonX, -moonZ);
+      if (Math.abs(az - moonAz) < 0.16) continue;
+      maxOff = Math.max(maxOff, w(x, z));
+    }
+  }
+  assert.equal(maxOff, 0, `moon path leaks outside the moon column (max ${maxOff})`);
+
+  // Along the column: real glints with dark gaps (not a solid flat stripe).
+  let maxOn = 0;
+  let bright = 0;
+  let dark = 0;
+  let total = 0;
+  for (const t of [0, 2.3, 5.1, 9.4]) {
+    for (let z = -80; z <= -6; z += 1.5) {
+      const cx = pathX(z);
+      for (let dx = -1.5; dx <= 1.5; dx += 0.75) {
+        const v = w(cx + dx, z, t);
+        assert.ok(v >= 0 && v <= 0.85 && Number.isFinite(v), `moon path ${v}`);
+        maxOn = Math.max(maxOn, v);
+        total++;
+        if (v > 0.25) bright++;
+        if (v < 0.08) dark++;
+      }
+    }
+  }
+  assert.ok(maxOn > 0.5, `moon path glints must be visible (max ${maxOn.toFixed(3)})`);
+  assert.ok(maxOn <= 0.85, `moon path stays bounded (max ${maxOn.toFixed(3)})`);
+  assert.ok(bright / total > 0.08, `broken glints present (${(bright / total).toFixed(2)})`);
+  assert.ok(dark / total > 0.1, `dark gaps break the path (${(dark / total).toFixed(2)})`);
+
+  // Single contiguous path envelope per depth: every bright sample sits inside
+  // one lateral wedge around the moon azimuth (no second parallel rail).
+  for (const z of [-20, -35, -55, -75]) {
+    const cx = pathX(z);
+    let left = Infinity;
+    let right = -Infinity;
+    for (let x = cx - 40; x <= cx + 40; x += 0.25) {
+      if (w(x, z) > 0.02) {
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+      }
+    }
+    assert.ok(Number.isFinite(left), `path present at z=${z}`);
+    // No energy in the 1.5 m gap just outside each side of the envelope.
+    assert.equal(w(left - 1.5, z), 0, `no rail outside left edge at z=${z}`);
+    assert.equal(w(right + 1.5, z), 0, `no rail outside right edge at z=${z}`);
+    // The envelope's angular half-width stays a narrow moon column.
+    const halfAngle = Math.max(cx - left, right - cx) / -z;
+    assert.ok(halfAngle < 0.16, `column stays narrow at z=${z}: ${halfAngle.toFixed(3)} rad`);
+  }
+
+  // Alignment follows the moon: rotate the moon to front-left and the column
+  // rotates with it (centroid of weighted samples lands on the new azimuth).
+  const m2x = -0.6;
+  const m2z = -0.8;
+  let sumW = 0;
+  let sumX = 0;
+  for (let z = -70; z <= -8; z += 2) {
+    const cx = (m2x / -m2z) * -z;
+    for (let dx = -3; dx <= 3; dx += 0.25) {
+      const v = compiled.iwMoonPathWeight(cx + dx, z, 0, 0, m2x, m2z, 3.2, Math.hypot(cx + dx, z), 1, 1);
+      sumW += v;
+      sumX += v * (cx + dx) / -z; // azimuth tangent
+    }
+  }
+  assert.ok(sumW > 0, "rotated moon path present");
+  const azMean = sumX / sumW;
+  assert.ok(Math.abs(azMean - m2x / -m2z) < 0.02, `path follows moon azimuth (${azMean.toFixed(3)})`);
+
+  // Twinkle: a fixed point on the path visibly shimmers over time.
+  const zT = -20;
+  const xT = pathX(zT);
+  let lo = 1;
+  let hi = 0;
+  for (let t = 0; t <= 3; t += 0.25) {
+    const v = w(xT, zT, t);
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  assert.ok(hi - lo > 0.15, `moon glints twinkle at a fixed point (${hi.toFixed(2)}-${lo.toFixed(2)})`);
+
+  // Gates: day, zero strength, near-camera board zone, far horizon.
+  assert.equal(w(0, -30, 3.2, 30, 0, 1), 0, "no moon path in daylight");
+  assert.equal(w(0, -30, 3.2, 30, 1, 0), 0, "uGlitterStrength=0 kills the path");
+  assert.equal(w(0.5, -1.5, 3.2, 1.5, 1, 1), 0, "no path splotch under the board");
+  assert.equal(w(0, -240, 3.2, 240, 1, 1), 0, "path fades out at the horizon haze");
+  assert.equal(compiled.iwMoonPathWeight(0, -30, 0, 0, 0, 0, 3.2, 30, 1, 1), 0, "degenerate moon armed safely");
+});
+
+test("moon path source: no normal/faceBlend/geoSlope input, single scene wire", async () => {
+  const moonSrc = displayGlsl.slice(displayGlsl.indexOf("float iwMoonPathWeight"));
+  assert.ok(moonSrc.length > 100, "iwMoonPathWeight present in display GLSL");
+  for (const forbidden of ["faceBlend", "nGeo", "geoSlope", "fresnel", "sheen", "sunPath", "reflect("]) {
+    assert.ok(!moonSrc.includes(forbidden), `iwMoonPathWeight must not depend on ${forbidden}`);
+  }
+  assert.match(
+    moonSrc,
+    /float iwMoonPathWeight\(float px, float pz, float camX, float camZ,\s*float moonX, float moonZ, float t, float viewDist,\s*float nightAmt, float strength\)/,
+    "moon path takes only world/camera/moon-plane parameters",
+  );
+  const src = await readFile("src/scene.ts", "utf8");
+  const start = src.indexOf("const seaFragment = /* glsl */ `");
+  const end = src.indexOf("const skyVertex =", start);
+  const frag = src.slice(start, end).replace(/\/\/[^\n]*/g, "");
+  assert.match(
+    frag,
+    /iwMoonPathWeight\(vWorld\.x, vWorld\.z, cameraPosition\.x, cameraPosition\.z, uSunDir\.x, uSunDir\.z, uTime, vViewDist, nightAmt, uGlitterStrength\)/,
+    "moon path wired from world xz + camera xz + moon horizontal direction",
+  );
+  for (const line of frag.split("\n")) {
+    if (/\bfaceBlend\b/.test(line)) {
+      assert.ok(!/moon|reflection|glint/i.test(line), `faceBlend must never gate the moon path: ${line.trim()}`);
+    }
+  }
 });

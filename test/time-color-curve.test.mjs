@@ -154,3 +154,23 @@ test("night readability floor holds at every hour of the cycle", () => {
     assert.ok(maxChannel(p.foam) <= 0.55, `h=${h} night foam channel ${maxChannel(p.foam)}`);
   }
 });
+
+test("night sea is deep indigo/navy: blue-dominant and saturated, not grey-blue", () => {
+  // Wyatt 2027-01-02: the old night anchors were cyan-grey (green close to
+  // blue, low saturation) and rendered as a flat grey-blue sea. Night water
+  // must be true deep blue: blue channel clearly dominant over green, red
+  // lowest, and saturated enough to read as deep indigo/navy.
+  const night = paletteAtHour(1);
+  for (const k of ["seaDeep", "seaShallow", "faceDark", "skyHorizon"]) {
+    const rgb = night[k];
+    const max = maxChannel(rgb);
+    const min = Math.min(...rgb);
+    const sat = (max - min) / Math.max(max, 1e-4);
+    assert.ok(rgb[2] >= rgb[1] * 1.8, `night ${k} must be blue-dominant: ${rgb}`);
+    assert.ok(rgb[1] > rgb[0], `night ${k} keeps red lowest: ${rgb}`);
+    assert.ok(sat >= 0.7, `night ${k} saturation ${sat.toFixed(3)}`);
+  }
+  // Foam is moonlit silver-blue, not teal-grey, and still capped below glare.
+  assert.ok(night.foam[2] > night.foam[1], `night foam cool blue tint ${night.foam}`);
+  assert.ok(maxChannel(night.foam) <= 0.55, `night foam ceiling ${maxChannel(night.foam)}`);
+});

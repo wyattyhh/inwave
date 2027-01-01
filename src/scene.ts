@@ -465,7 +465,7 @@ void main() {
   // night - instead of keeping the noon mint/teal under every sky.
   vec3 seaTint = mix(
     mix(vec3(1.0), vec3(1.32, 0.80, 0.55), lowSunAmt),
-    vec3(0.38, 0.52, 0.86),
+    vec3(0.36, 0.46, 0.96),
     nightAmt
   );
   vec3 deepTone = uSeaDeep * mix(vec3(0.22, 0.4, 0.38), vec3(0.28, 0.52, 0.46), sunHigh) * seaTint;
@@ -511,7 +511,7 @@ void main() {
   // low sun, so the shoulder silhouette reads warm instead of merely dark.
   faceTone += vec3(0.30, 0.12, 0.03) * lowSunAmt * faceLift * 0.22;
   // Moon rim lifts the dark shoulder just enough to keep the wave readable.
-  faceTone += vec3(0.034, 0.058, 0.082) * faceLift * nightAmt * (0.45 + 0.55 * slopeFace);
+  faceTone += vec3(0.026, 0.050, 0.108) * faceLift * nightAmt * (0.45 + 0.55 * slopeFace);
   // Curl/lip shading: a shadowed pocket directly beneath the crest lip and
   // a lit rim along the crest top. Both ride the analytic crest line, so
   // the curl reads on the unbroken shoulder as well as at the breaking
@@ -521,6 +521,9 @@ void main() {
   faceTone *= 1.0 - (0.36 + 0.16 * proneAmt) * curlShadow;
   float lipRim = smoothstep(0.22, 0.78, lipCore) * (0.40 + 0.60 * smoothstep(0.32, 0.78, nGeo.y));
   faceTone += uGlitter * vec3(0.17, 0.16, 0.12) * lipRim * (0.55 + 0.45 * sunHigh + 0.35 * proneAmt * sunHigh);
+  // Moonlit crest rim: cool silver-blue lift so the lip reads under the moon
+  // instead of falling into the indigo open sea.
+  faceTone += vec3(0.030, 0.052, 0.090) * nightAmt * lipRim * (0.55 + 0.45 * proneAmt);
   // Peel-front seam: a soft shadow on the clean face just ahead of the
   // breaking lip makes the peel direction legible at a glance.
   faceTone *= 1.0 - (0.18 + 0.10 * proneAmt) * frontSeam;
@@ -586,11 +589,9 @@ void main() {
   // reflection into two parallel rails running to the horizon after pop-up,
   // so neither the perturbed normal nor faceBlend gates it any more.
   float farBias = smoothstep(14.0, 130.0, vViewDist);
-  vec3 reflectionSky = mix(
-    uSkyHorizon * vec3(0.30, 0.44, 0.48),
-    uSkyHorizon * vec3(0.55, 0.64, 0.64),
-    farBias
-  );
+  vec3 reflNear = mix(vec3(0.30, 0.44, 0.48), vec3(0.30, 0.42, 0.62), nightAmt);
+  vec3 reflFar = mix(vec3(0.55, 0.64, 0.64), vec3(0.48, 0.58, 0.78), nightAmt);
+  vec3 reflectionSky = mix(uSkyHorizon * reflNear, uSkyHorizon * reflFar, farBias);
   col = mix(col, reflectionSky, iwSkyReflectionWeight(farBias));
 
   // Whitewater lifecycle (adapted from ShoreBreak by Christopher Canavan,
@@ -755,7 +756,7 @@ void main() {
     // front catches a cool moonlit lift so it reads over dark water; at low
     // sun it picks up a faint golden cast. Older veils stay dim and neutral.
     float freshFoam = 1.0 - smoothstep(0.1, 2.4, foamBehind);
-    foamTone += vec3(0.030, 0.052, 0.080) * nightAmt * freshFoam;
+    foamTone += vec3(0.034, 0.056, 0.094) * nightAmt * freshFoam;
     foamTone = mix(foamTone, foamTone * vec3(1.08, 0.99, 0.84), lowSunAmt * freshFoam * 0.5);
   }
   // Camera-inside-foam guard: when the eye is surrounded by whitewater the
@@ -907,7 +908,8 @@ void main() {
   float thinWater = smoothstep(0.85, 3.4, vHeight) * (1.0 - foamAlpha) * (1.0 - waterlineFoam);
   float sssDay = max(sunHigh, lowSunAmt * 0.8 + nightAmt * 0.22);
   float sssAmt = towardSun * thinWater * (0.30 + 0.70 * faceField) * sssDay;
-  col += vec3(0.05, 0.34, 0.26) * sssAmt * (1.0 - nightAmt * 0.72);
+  vec3 sssTone = mix(vec3(0.05, 0.34, 0.26) * (1.0 - nightAmt * 0.72), vec3(0.025, 0.065, 0.17), nightAmt);
+  col += sssTone * sssAmt;
 
   // Twin reflection streaks removed entirely. Normal-driven sun/moon paths,
   // sunPath/tightSpec glitter and fresnel*faceBlend reflection were split by
@@ -915,10 +917,21 @@ void main() {
   // Only one uniform time-of-day wash and one non-splitting natural glitter
   // field remain; neither takes the surface normal, faceBlend or geoSlope.
   col = mix(col, vec3(0.48, 0.27, 0.09), lowSunAmt * 0.045 * (1.0 - foamAlpha));
-  col += vec3(0.030, 0.048, 0.070) * nightAmt * (1.0 - foamAlpha);
+  // Night body lift: the old flat (0.030,0.048,0.070) wash was what turned
+  // the deep sea grey-blue. A tiny blue-biased lift keeps the water body
+  // readable without washing the indigo out.
+  col += vec3(0.003, 0.008, 0.024) * nightAmt * (1.0 - foamAlpha);
   float glintAmount = iwNaturalGlitter(vWorld.xz, uTime, vViewDist, uGlitterStrength) *
+    mix(1.0, 0.55, nightAmt) *
     (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
   col = mix(col, uGlitter, glintAmount);
+  // Single coherent moon path: one column from the moon azimuth toward the
+  // camera, broken into drifting glints by anisotropic noise. Uses only the
+  // world plane + moon horizontal direction (no surface normal, faceBlend or
+  // geoSlope), so it can never split into twin rails.
+  float moonPath = iwMoonPathWeight(vWorld.x, vWorld.z, cameraPosition.x, cameraPosition.z, uSunDir.x, uSunDir.z, uTime, vViewDist, nightAmt, uGlitterStrength) *
+    (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
+  col += vec3(0.62, 0.78, 1.0) * moonPath * 0.62;
 
   // Distant horizon haze only, kept darker than the sky so no cream horizon
   // sheet. It breathes with the landmark haze by time of day: denser and a

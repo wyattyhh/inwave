@@ -30,7 +30,7 @@ export interface Params {
   peelAngleMax: number;
   peelSpeedMin: number; // m/s the breaking front advances along the wave
   peelSpeedMax: number;
-  heightMin: number; // metres, surf-report wave height (face height) â smallest waves
+  heightMin: number; // metres, surf-report wave height (face height) — smallest waves
   heightMax: number;
   steepnessMin: number; // 0..1 face steepness (abstract: 0 gentle roll .. 1 barreling)
   steepnessMax: number;
@@ -157,7 +157,7 @@ export const DEFAULT_PARAMS: Params = {
   peelSpeedMin: 1.2,
   peelSpeedMax: 3.6,
   // Normal reef day (owner, 2026-12-31): wave height 1-1.5 m. The set
-  // envelope still shapes Â±15% around these, so middle-of-set waves read
+  // envelope still shapes ±15% around these, so middle-of-set waves read
   // slightly bigger than the biggest first/last waves of a set.
   heightMin: 1.0,
   heightMax: 1.5,

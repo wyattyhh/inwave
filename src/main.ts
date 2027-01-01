@@ -13,16 +13,7 @@ import {
   isFirstPaddleGesture,
   type HintState,
 } from "./hint.ts";
-import {
-  createSeaState,
-  createSoundToggle,
-  seaStateTarget,
-  soundToggleLabel,
-  stepSeaState,
-  toggleSound,
-  type SeaState,
-  type SoundToggleState,
-} from "./sound.ts";
+import type { SeaState, SoundToggleState } from "./sound.ts";
 import type { OceanSound } from "./audio.ts";
 import type { ScriptRunner, ScriptWaveConfig } from "./script-test.ts";
 
@@ -552,27 +543,36 @@ function boot(): void {
   }
 
   // --- Procedural ocean sound (lazy, default off) ----------------------------
+  // The pure sound-state module (labels, sea-state mapping) stays out of the
+  // initial graph too: the toggle state is a single flag until the visitor
+  // enables sound, and both audio.ts and sound.ts load together on that click.
   const soundButton = document.querySelector<HTMLButtonElement>("#sound-toggle");
-  let soundState: SoundToggleState = createSoundToggle();
+  let soundState: SoundToggleState = { enabled: false };
   let oceanSound: OceanSound | null = null;
   let oceanSoundImport: Promise<OceanSound> | null = null;
-  let seaSmooth: SeaState = createSeaState();
+  let seaSmooth: SeaState | null = null;
+  let soundApi: typeof import("./sound.ts") | null = null;
+  const soundLabel = (enabled: boolean): string => (enabled ? "Ocean sound on" : "Ocean sound off");
 
   function syncSoundButton(): void {
     if (!soundButton) return;
     const on = soundState.enabled;
     soundButton.dataset.sound = on ? "on" : "off";
     soundButton.setAttribute("aria-pressed", on ? "true" : "false");
-    soundButton.setAttribute("aria-label", soundToggleLabel(on));
-    soundButton.title = soundToggleLabel(on);
+    soundButton.setAttribute("aria-label", soundLabel(on));
+    soundButton.title = soundLabel(on);
   }
 
   function loadOceanSound(): Promise<OceanSound> {
     if (!oceanSoundImport) {
-      oceanSoundImport = import("./audio.ts").then(({ createOceanSound }) => {
-        oceanSound = createOceanSound(params.soundVolume);
-        return oceanSound;
-      });
+      oceanSoundImport = Promise.all([import("./audio.ts"), import("./sound.ts")]).then(
+        ([{ createOceanSound }, soundModule]) => {
+          soundApi = soundModule;
+          seaSmooth = soundModule.createSeaState();
+          oceanSound = createOceanSound(params.soundVolume);
+          return oceanSound;
+        },
+      );
     }
     return oceanSoundImport;
   }
@@ -584,7 +584,7 @@ function boot(): void {
       if (soundState.enabled) await controller.enable();
     } catch {
       // No Web Audio: fail quietly and reflect the off state.
-      soundState = createSoundToggle(false);
+      soundState = { enabled: false };
       syncSoundButton();
     }
   }
@@ -594,7 +594,7 @@ function boot(): void {
     soundButton.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      soundState = toggleSound(soundState);
+      soundState = { enabled: !soundState.enabled };
       syncSoundButton();
       if (soundState.enabled) {
         void enableOceanSound();
@@ -759,13 +759,11 @@ function boot(): void {
       });
 
       // Sound follows the sea state calmly; only smoothed while enabled.
-      if (soundState.enabled) {
-        const target = seaStateTarget(field.activeWavesAt(simT), loco.x, loco.z, simT);
-        seaSmooth = stepSeaState(seaSmooth, target, dtReal);
-        if (oceanSound) {
-          oceanSound.setVolume(params.soundVolume);
-          oceanSound.update(seaSmooth, dtReal);
-        }
+      if (soundState.enabled && soundApi && seaSmooth && oceanSound) {
+        const target = soundApi.seaStateTarget(field.activeWavesAt(simT), loco.x, loco.z, simT);
+        seaSmooth = soundApi.stepSeaState(seaSmooth, target, dtReal);
+        oceanSound.setVolume(params.soundVolume);
+        oceanSound.update(seaSmooth, dtReal);
       }
 
       if (review) {

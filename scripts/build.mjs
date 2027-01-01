@@ -32,6 +32,10 @@ const result = await build({
   entryPoints: ["src/main.ts"],
   bundle: true,
   minify: true,
+  // Shorten underscore-prefixed internal properties (three.js private fields).
+  // Public/DOM API property names never start with "_", and every access to a
+  // mangled name lives inside this bundle, so the rename is consistent.
+  mangleProps: /^_/,
   format: "esm",
   target: "es2022",
   splitting: true,

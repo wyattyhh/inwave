@@ -166,10 +166,11 @@ export function stepChaseGesture(
   const seated = sitUp || input.mode === "SITTING";
   if (seated || (holdingPull && prone)) {
     if (holdingPull) {
-      const heldBefore = holdTime;
       holdTime += dt;
-      // The threshold: 0.8 s of held pull commits the automatic turn.
-      if (seated && heldBefore + 1e-9 >= threshold) {
+      // The threshold: 0.8 s of held pull commits the automatic turn. Compare
+      // THIS frame's accumulated hold (not the previous frame's) so the turn
+      // fires on the exact frame the threshold is reached, with no one-frame lag.
+      if (seated && holdTime + 1e-9 >= threshold) {
         turn = "shoreward";
         spent = true;
         holdTime = 0;

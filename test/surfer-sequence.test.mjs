@@ -161,7 +161,7 @@ test("prone start: idle LINEUP holds the prone zen pose facing the sea with no d
 });
 
 test("full sequence: PRONE -> SIT (hold beat) -> PIVOT -> READY -> manual chase -> RIDING -> prone where the ride ended", () => {
-  const r = run({ trigT: 9, until: 150 });
+  const r = run({ trigT: 9 + DT - 1e-6, until: 150 });
   const order = ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE", "TAKEOFF", "RIDING", "LINEUP"];
   let last = -1;
   for (const k of order) {
@@ -205,7 +205,7 @@ test("pivot: board rotates beneath while the gaze stays on the incoming wave", (
 test("auto chase continues hands-free after release and catch window fires on the angled heading", () => {
   // Trigger early enough that the chase has time to build speed before the
   // wave face arrives: release at lie-down, idle.
-  const r = run({ trigT: 9, until: 24 });
+  const r = run({ trigT: 9 + DT - 1e-6, until: 24 });
   assert.ok(r.at("CHASE") > 0, "chase started");
   const ch = r.trace.filter((s) => s.mode === "CHASE");
   assert.ok(ch.length > 30, "chase lasts");

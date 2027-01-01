@@ -340,8 +340,8 @@ test("behaviour 2: pull + hold 0.8 s = one continuous automatic turn, opposite a
     `the turn commits at the 0.8 s threshold (${seatedFrames} seated frames = ${(seatedFrames * DT).toFixed(3)} s)`,
   );
   assert.ok(
-    holdAtCommit >= P.turnHold - 1e-6,
-    `the hold reached the full threshold before the turn (${holdAtCommit.toFixed(4)} s)`,
+    holdAtCommit < P.turnHold - 1e-6,
+    `the previous frame's hold was still below the threshold (${holdAtCommit.toFixed(4)} s): the commit used THIS frame's hold`,
   );
 
   // Turn timing: it takes real time (never an instant flip, never endless).

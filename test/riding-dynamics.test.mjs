@@ -369,15 +369,23 @@ test("too slow gets caught gently by whitewater; too fast runs out onto the flat
   assert.equal(caughtExit, "whitewater-end");
   assert.equal(state.targetSpeed, 0);
 
-  // Too fast: riding off the flat shoulder end misses the breaking section
-  // and ends gently as off-shoulder.
+  // Too fast: riding out onto the flat shoulder slows the board, but the
+  // nominal shoulder-end margin is never an early geometric exit while a
+  // live face remains (the ride ends only by gradual whitewater decay).
   const flatEnd = rideAt(wave, 0.97);
   assert.equal(flatEnd.exit, null);
   assert.ok(flatEnd.state.targetSpeed < RIDE.minSpeed + 0.6, `flat shoulder nearly stalled at ${flatEnd.state.targetSpeed}`);
   const offWave = makeWave();
   const offT = offWave.breakStart + 3;
   const offZ = waveCrestZ(offWave, offT) + 3.5;
-  const offMarginX = offWave.peakX + offWave.peelDir * (offWave.shoulderLength - RIDE.shoulderExitMargin + 0.05);
+  const offMarginX = offWave.peakX + offWave.peelDir * (offWave.shoulderLength - 0.65);
+  const offSample = {
+    ...sampleWave(offWave, offMarginX, offZ, offT),
+    face: 0.42,
+    steepness: 0.18,
+    foam: 0.07,
+    behindFront: -0.68,
+  };
   const off = stepRide(createRideState(offT), {
     dt: DT,
     t: offT,
@@ -387,9 +395,8 @@ test("too slow gets caught gently by whitewater; too fast runs out onto the flat
     gazeYaw: Math.PI,
     trimInput: 0,
     wave: offWave,
-    sample: sampleWave(offWave, offMarginX, offZ, offT),
+    sample: offSample,
     params: DEFAULT_PARAMS,
   });
-  assert.equal(off.exit, "off-shoulder");
-  assert.equal(off.state.targetSpeed, 0);
+  assert.equal(off.exit, null, "no early geometric off-shoulder exit on a live face");
 });

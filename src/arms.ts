@@ -473,15 +473,16 @@ const ARM_KEYS: readonly (readonly number[])[] = [
 // all four digits separate on screen instead of merging into one mitten.
 const REST_VALUES = [0.400, -0.740, 0.012, 42.0, -2.0, -0.05, 0.25, 0.02, 0.02, 0.05];
 
-// Seated hands resting on the rails just ahead of the knees: wrists lifted
-// to sit ON TOP of the rail (rail top ~0.10 above deck) so the palm drapes
-// over it instead of sinking through the deck surface; elbows drop below
-// the frame so the forearms enter from the bottom corners, wrists never
-// cropped. The palm flare is softened (roll -0.55 -> -0.38) and the fingers
-// carry a gentle drape curl (mcp 0.10 / pip 0.16) so the rail grip reads as
-// relaxed fingers lying over the rail, never the splayed straight-fingered
-// claw the old near-zero curl produced.
-const SIT_ARM_VALUES = [0.27, -0.50, 0.125, -55.0, -75.0, -0.10, 0.04, -0.38, 0.12, 0.22];
+// Seated hands gripping the rails beside the deck feet: wrists sit ~0.03 m
+// above the deck top (0.099) with fingers draping DOWN over the rail
+// (wristFlex +0.32 tips the palm forward-down instead of splaying it up at
+// the camera), and a relaxed grip curl (mcp 0.18 / pip 0.30) closes the
+// fingers around the rail. The shoulder drops forward to meet the low seated
+// torso so the elbow bends naturally and the forearm enters from the lower
+// outer corner instead of over-extending or hiding behind the deck.
+// Waist/height reference is the board deck, not the water surface, so a
+// steep wave can never drag the seated hands through the board.
+const SIT_ARM_VALUES = [0.275, -0.18, 0.130, -50.0, -65.0, 0.32, 0.10, -0.25, 0.18, 0.30];
 
 // The wave arm: while the surfer pivots around, the arm OPPOSITE the turn
 // lifts off the rail and waves - the outside arm balances the rotation, so
@@ -637,9 +638,9 @@ function computeCanonicalBoneMatrices(
   // (SIT_ARM_VALUES), so the idle relaxation must not soften them a second time.
   const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitS);
   vS.set(
-    (0.19 * (1 - sitS) + 0.19 * sitS) * widthScale + turnSpread * 0.3,
-    0.105 * (1 - sitS) + 0.40 * sitS,
-    -0.30 * (1 - sitS) - 0.02 * sitS,
+    (0.19 * (1 - sitS) + 0.18 * sitS) * widthScale + turnSpread * 0.3,
+    0.105 * (1 - sitS) + 0.35 * sitS,
+    -0.30 * (1 - sitS) - 0.10 * sitS,
   );
 
   vW.set(
@@ -836,14 +837,18 @@ export function poseArmAndHand(
   // grazes the water it is paddling. The sample uses the previous frame's
   // wrist position - the wrist moves only millimetres per frame, and this
   // avoids the chicken-and-egg of solving for a wrist whose height is what
-  // we are solving for. Seated hands rest ON the rails, so they keep the
-  // board-relative reference.
+  // we are solving for. As the surfer sits up the hands leave the sea and
+  // grip the rails: blend CONTINUOUSLY (no sit<=0.5 switch) toward the
+  // board-fixed origin so the wrist height rides the deck, never sinking
+  // through it when a steep wave moves the water surface below the board.
   let handRefY = waterRefLocalY;
-  if (sitS <= 0.5 && rig.wristWorld.lengthSq() > 1e-8) {
+  if (rig.wristWorld.lengthSq() > 1e-8) {
     vWaterRef.copy(rig.wristWorld);
     vWaterRef.y = waterY(vWaterRef.x, vWaterRef.z);
     handRefY = boardGroup.worldToLocal(vWaterRef).y;
   }
+  const sitBlend = sitS * sitS * (3 - 2 * sitS);
+  handRefY = THREE.MathUtils.lerp(handRefY, 0, sitBlend);
   computeCanonicalBoneMatrices(armParams, turnRate * rig.side, widthScale, popUp, handRefY, sitS, relax);
 
   if (rig.side > 0) {

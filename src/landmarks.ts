@@ -71,7 +71,13 @@ export const LANDMARK_BASE = {
   palm: [0.10, 0.18, 0.14] as Rgb,
   headland: [0.12, 0.16, 0.17] as Rgb,
   island: [0.11, 0.17, 0.16] as Rgb,
-  lighthouse: [0.80, 0.78, 0.72] as Rgb,
+  // Exposed rock of the lighthouse headland: a dark warm stone that stays
+  // clearly darker than the island's green mass, so the point reads as rock
+  // and the white tower on it keeps its contrast.
+  rock: [0.115, 0.105, 0.09] as Rgb,
+  // Warm off-white tower paint: brighter and warmer than the noon sky, so the
+  // silhouette never dissolves into a pale horizon.
+  lighthouse: [0.84, 0.80, 0.71] as Rgb,
   // Dark slate gallery deck / lantern room / roof: a lighthouse is a lantern
   // in a dark cap on a white tower, not one white stick.
   lighthouseCap: [0.27, 0.31, 0.33] as Rgb,
@@ -79,6 +85,12 @@ export const LANDMARK_BASE = {
   // headland rock, so it reads as a built structure on the water at dusk.
   pier: [0.30, 0.25, 0.20] as Rgb,
   night: [0.006, 0.012, 0.020] as Rgb,
+  // Night tones of the lighthouse headland and tower. The rock keeps a
+  // slightly lighter mass than the island so the point still separates from
+  // the ridge behind it, and the white tower keeps a moonlit tone so it
+  // reads as a structure against the night sky instead of a floating dot.
+  nightRock: [0.020, 0.026, 0.032] as Rgb,
+  nightLighthouse: [0.026, 0.032, 0.040] as Rgb,
   // Night silhouette tones: the land band further back is hazier/lighter,
   // while nearer hotel and palm shapes stay darker so they read against it.
   nightLand: [0.012, 0.024, 0.038] as Rgb,
@@ -326,103 +338,274 @@ export interface LighthouseBox {
   d: number;
 }
 
+/** A headland rim vertex in world metres relative to the platform centre. */
+export interface HeadlandVertex {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface HeadlandSpec {
+  /** Island-local centre of the headland platform. */
+  cx: number;
+  cz: number;
+  /** Flat platform top (world metres) and the depth it grows from below the water. */
+  topY: number;
+  baseY: number;
+  /** Island-local y of the summit (the platform's high point). */
+  centerY: number;
+  /** Platform rim (top edge), the broken mid ring and the underwater base ring. */
+  rim: HeadlandVertex[];
+  mid: HeadlandVertex[];
+  base: HeadlandVertex[];
+  /** Boulders strewn on the platform and its flanks (island-local boxes). */
+  boulders: LighthouseBox[];
+  /** Flat stone terrace the tower stands on (island-local box). */
+  terrace: LighthouseBox;
+}
+
 export interface LighthouseSpec {
   /** Island-local position of the lighthouse centre. */
   lx: number;
   lz: number;
-  /** Island-local crest height of the main ridge at lx. */
-  crestY: number;
-  /** Rock plinth steps, bottom-up: island material, fused into the ridge. */
-  plinth: LighthouseBox[];
-  /** White tower sections, bottom-up; the base sits exactly on the top plinth step. */
+  /** The rocky headland the lighthouse stands on (never a floating tower). */
+  headland: HeadlandSpec;
+  /** White tower sections, bottom-up; the base sits exactly on the terrace. */
   body: LighthouseBox[];
-  /** Dark gallery deck, lantern room and roof, bottom-up. */
+  /** Dark gallery deck and lantern room, bottom-up. */
   cap: LighthouseBox[];
-  /** Lantern pane quad on the seaward (+z) face of the lantern room. */
+  /** Dark hip roof over the lantern room (square base, apex at the centre). */
+  roof: LighthouseBox;
+  /** Keeper's cottage: whitewashed walls and a dark roof. */
+  cottage: { box: LighthouseBox; roof: LighthouseBox };
+  /** Warm lantern pane on the seaward (+z) face of the lantern room. */
   beacon: { x: number; y: number; z: number; w: number; h: number };
+  /** Warm cottage window on the seaward face. */
+  window: { x: number; y: number; z: number; w: number; h: number };
   /** Post-stretch world metres (player-visible) for tests and reports. */
   world: {
-    crestY: number;
-    footingY: number;
+    platformTopY: number;
+    platformBaseY: number;
+    platformRx: number;
+    platformRz: number;
+    baseRx: number;
+    baseRz: number;
+    buriedBelowSea: number;
+    towerBaseY: number;
     towerTopY: number;
     baseW: number;
     topW: number;
     totalH: number;
-    plinthBaseW: number;
-    plinthTopW: number;
-    buriedBelowCrest: number;
+    galleryW: number;
+    lanternW: number;
+    lanternH: number;
+    roofH: number;
+    cottageW: number;
+    cottageH: number;
   };
 }
 
-const LH_U = -0.06; // lighthouse x as a fraction of the island width (near the crest peak)
+/** Where the headland sits along the island ridge (fraction of the ridge width). */
+export const LH_HEADLAND_U = -0.62;
+/** Summit height of the headland and the depth it grows from below the sea (world m). */
+export const LH_PLATFORM_TOP_Y = 15;
+export const LH_PLATFORM_BASE_Y = -9;
+/** Summit plan radius along / across the ridge axis (world m). */
+export const LH_PLATFORM_R = { x: 24, z: 10 } as const;
+/** Underwater base ring radius (world m) — the flanks fall away to here. */
+export const LH_PLATFORM_BASE_R = { x: 54, z: 28 } as const;
+/** White tower proportions (world m): base width, top width and segment heights. */
+export const LH_TOWER = {
+  segments: [
+    { h: 5.0, w: 5.2 },
+    { h: 4.0, w: 4.3 },
+    { h: 3.5, w: 3.5 },
+  ],
+  gallery: { h: 0.7, w: 6.0 },
+  lantern: { h: 2.2, w: 3.4 },
+  roof: { h: 1.6, w: 4.4 },
+} as const;
 
 /**
- * Grounded lighthouse assembly on the island crest. All sizes are given in
- * post-stretch world metres: a 6 m base, 17.1 m tapered white tower on a
- * three-step rock plinth (10/7/5 m wide) whose bottom apron is buried well
- * below the ridge's front-slope surface, so the tower visibly grows out of
- * the island rock instead of floating off its tip.
+ * "Lighthouse Point": the island's west end carries a broad wave-cut rock
+ * platform 14 m above the water, and the lighthouse grows out of it — the
+ * island's ridge dives into the platform's east edge, so tower, rock and
+ * island are one landform. Every size is given in post-stretch world metres:
+ * a 5.2 m white tower on a 15 m rock, tall enough to read at 390 m and small
+ * enough to read as a building rather than a needle.
  */
 export function lighthouseLayout(islandSize: number): LighthouseSpec {
   const sz = Math.max(0.2, islandSize);
-  const lx = LH_U * 86 * sz;
-  const lz = 0;
-  const crestY = islandCrestHeight(LH_U, sz);
+  const W = 86 * sz;
   const wx = (m: number): number => m / LH_SCALE.x;
   const wy = (m: number): number => m / LH_SCALE.y;
-  // Heights/widths are world metres relative to the crest line; cy values are
-  // island-local (world offset divided by the y stretch, added to the crest).
-  const step = (topWorld: number, baseWorld: number, wWorld: number): LighthouseBox => ({
+  const lx = LH_HEADLAND_U * W;
+  const lz = 0;
+
+  // Headland rim: an irregular polygon around a high summit, flanks broken by
+  // a mid ring and finishing on an underwater base ring. Deterministic so the
+  // mesh builder and the tests always agree.
+  const rng = rngFromSeed("inwave-lighthouse-headland-v1");
+  const sides = 11;
+  const rim: HeadlandVertex[] = [];
+  const mid: HeadlandVertex[] = [];
+  const base: HeadlandVertex[] = [];
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2 + 0.21;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const jx = 1 + range(rng, -0.16, 0.16);
+    const jz = 1 + range(rng, -0.2, 0.2);
+    // The rim is not a ruled line: it breaks down unevenly from the summit,
+    // so the headland reads as a rocky hill and not as a cut slab.
+    const rimY = LH_PLATFORM_TOP_Y + range(rng, -7, -3);
+    rim.push({ x: wx(cos * LH_PLATFORM_R.x * jx), y: wy(rimY), z: wx(sin * LH_PLATFORM_R.z * jz) });
+    const mx = LH_PLATFORM_R.x + (LH_PLATFORM_BASE_R.x - LH_PLATFORM_R.x) * 0.45;
+    const mz = LH_PLATFORM_R.z + (LH_PLATFORM_BASE_R.z - LH_PLATFORM_R.z) * 0.45;
+    mid.push({
+      x: wx(cos * mx * (1 + range(rng, -0.1, 0.1))),
+      y: wy(4 + range(rng, -1.6, 1.6)),
+      z: wx(sin * mz * (1 + range(rng, -0.1, 0.1))),
+    });
+    base.push({
+      x: wx(cos * LH_PLATFORM_BASE_R.x * (1 + range(rng, -0.14, 0.14))),
+      y: wy(LH_PLATFORM_BASE_Y),
+      z: wx(sin * LH_PLATFORM_BASE_R.z * (1 + range(rng, -0.16, 0.16))),
+    });
+  }
+
+  // Boulders strewn over the platform and its upper flanks: they break the
+  // flat top and the clean trapezoid silhouette of the headland.
+  const boulders: LighthouseBox[] = [];
+  for (let i = 0; i < 9; i++) {
+    const a = range(rng, 0, Math.PI * 2);
+    const r = range(rng, 0.35, 0.95);
+    const bx = wx(Math.cos(a) * LH_PLATFORM_R.x * r);
+    const bz = wx(Math.sin(a) * LH_PLATFORM_R.z * r);
+    const bw = wx(range(rng, 1.6, 4.2));
+    const bh = wy(range(rng, 1.0, 2.6));
+    // Sit the boulder on the platform: its base is buried a little so it can
+    // never hover over the rock.
+    boulders.push({
+      cx: lx + bx,
+      cy: wy(LH_PLATFORM_TOP_Y + range(rng, -3.4, -1.6)) - bh * 0.35,
+      cz: lz + bz,
+      w: bw,
+      h: bh,
+      d: bw * range(rng, 0.7, 1.2),
+    });
+  }
+
+  // Flat stone terrace: its top is just above the platform's top, its body is
+  // buried in the rock, so the tower always grows out of something solid.
+  const terrace: LighthouseBox = {
     cx: lx,
-    cy: crestY + wy(baseWorld),
+    cy: wy(LH_PLATFORM_TOP_Y + 0.4) - wy(3.9),
     cz: lz,
-    w: wx(wWorld),
-    h: wy(topWorld - baseWorld),
-    d: wx(wWorld),
-  });
-  const plinth = [
-    step(0.2, -16.0, 10.0), // buried apron: bottom face sits below the front-slope surface
-    step(1.7, -1.5, 7.0), // mid rock step
-    step(2.9, 0.8, 5.0), // footing collar
-  ];
-  let y = crestY + wy(2.9);
+    w: wx(15),
+    h: wy(3.9),
+    d: wx(9.5),
+  };
+
+  // White tower: three tapered sections standing on the terrace.
+  let y = wy(LH_PLATFORM_TOP_Y + 0.4);
   const seg = (hWorld: number, wWorld: number): LighthouseBox => {
     const box: LighthouseBox = { cx: lx, cy: y, cz: lz, w: wx(wWorld), h: wy(hWorld), d: wx(wWorld) };
     y += wy(hWorld);
     return box;
   };
-  const body = [seg(5.0, 6.0), seg(4.2, 5.1), seg(3.8, 4.3)];
-  const cap = [seg(0.9, 5.4), seg(2.0, 3.2), seg(1.2, 4.0)];
-  // Lantern pane centred on the lantern room's seaward (+z) face: the lantern
-  // room spans crest+16.8 to crest+18.8 world, the pane crest+17.1 to +18.5.
+  const body = LH_TOWER.segments.map((s) => seg(s.h, s.w));
+  const cap = [seg(LH_TOWER.gallery.h, LH_TOWER.gallery.w), seg(LH_TOWER.lantern.h, LH_TOWER.lantern.w)];
+  const roof = seg(LH_TOWER.roof.h, LH_TOWER.roof.w);
+
+  // Warm lantern pane centred on the lantern room's seaward (+z) face.
+  const lantern = cap[1]!;
   const beacon = {
     x: lx,
-    y: crestY + wy(17.1),
-    z: lz + wx(3.2) / 2 + wx(0.15),
-    w: wx(2.0),
-    h: wy(1.4),
+    y: lantern.cy + wy(LH_TOWER.lantern.h * 0.28),
+    z: lz + wx(LH_TOWER.lantern.w) / 2 + wx(0.06),
+    w: wx(LH_TOWER.lantern.w * 0.78),
+    h: wy(LH_TOWER.lantern.h * 0.62),
   };
+
+  // Keeper's cottage a little lower down the platform: it gives the tower a
+  // human scale reference, so the tower reads as a building and not a stick.
+  const cotX = lx - wx(11);
+  const cotZ = lz + wx(5);
+  const cottageBox: LighthouseBox = {
+    cx: cotX,
+    cy: wy(LH_PLATFORM_TOP_Y - 2.6),
+    cz: cotZ,
+    w: wx(6.5),
+    h: wy(3.2),
+    d: wx(4.8),
+  };
+  const cottageRoof: LighthouseBox = {
+    cx: cotX,
+    cy: cottageBox.cy + cottageBox.h,
+    cz: cotZ,
+    w: wx(7.3),
+    h: wy(1.6),
+    d: wx(5.6),
+  };
+  const window = {
+    x: cotX,
+    y: cottageBox.cy + wy(1.1),
+    z: cotZ + wx(4.8) / 2 + wx(0.06),
+    w: wx(1.3),
+    h: wy(0.9),
+  };
+
   return {
     lx,
     lz,
-    crestY,
-    plinth,
+    headland: {
+      cx: lx,
+      cz: lz,
+      topY: LH_PLATFORM_TOP_Y,
+      baseY: LH_PLATFORM_BASE_Y,
+      centerY: wy(LH_PLATFORM_TOP_Y),
+      rim,
+      mid,
+      base,
+      boulders,
+      terrace,
+    },
     body,
     cap,
+    roof,
+    cottage: { box: cottageBox, roof: cottageRoof },
     beacon,
+    window,
     world: {
-      crestY: crestY * LH_SCALE.y,
-      footingY: crestY * LH_SCALE.y + 2.9,
-      towerTopY: crestY * LH_SCALE.y + 20.0,
-      baseW: 6.0,
-      topW: 4.3,
-      totalH: 17.1,
-      plinthBaseW: 10.0,
-      plinthTopW: 5.0,
-      buriedBelowCrest: 16.0,
+      platformTopY: LH_PLATFORM_TOP_Y,
+      platformBaseY: LH_PLATFORM_BASE_Y,
+      platformRx: LH_PLATFORM_R.x,
+      platformRz: LH_PLATFORM_R.z,
+      baseRx: LH_PLATFORM_BASE_R.x,
+      baseRz: LH_PLATFORM_BASE_R.z,
+      buriedBelowSea: -LH_PLATFORM_BASE_Y,
+      towerBaseY: LH_PLATFORM_TOP_Y + 0.4,
+      towerTopY:
+        LH_PLATFORM_TOP_Y +
+        0.4 +
+        LH_TOWER.segments.reduce((s, x) => s + x.h, 0) +
+        LH_TOWER.gallery.h +
+        LH_TOWER.lantern.h +
+        LH_TOWER.roof.h,
+      baseW: LH_TOWER.segments[0]!.w,
+      topW: LH_TOWER.segments[LH_TOWER.segments.length - 1]!.w,
+      totalH: LH_TOWER.segments.reduce((s, x) => s + x.h, 0),
+      galleryW: LH_TOWER.gallery.w,
+      lanternW: LH_TOWER.lantern.w,
+      lanternH: LH_TOWER.lantern.h,
+      roofH: LH_TOWER.roof.h,
+      cottageW: 6.5,
+      cottageH: 3.2,
     },
   };
 }
+
 
 function smoothstep(a: number, b: number, x: number): number {  const t = clamp01((x - a) / Math.max(1e-6, b - a));
   return t * t * (3 - 2 * t);

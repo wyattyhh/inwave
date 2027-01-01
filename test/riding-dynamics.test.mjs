@@ -310,13 +310,15 @@ test("too slow gets caught gently by whitewater; too fast runs out onto the flat
   const z = waveCrestZ(wave, t) + 3.5;
   const baseSample = sampleWave(wave, x, z, t);
 
-  // Whitewater catch: behind the breaking front with foam on a non-cutback
-  // line exits lost-face only after the grace window.
+  // Wave-frame whitewater catch (owner 2027-01-01): behind the breaking
+  // front with foam on a non-cutback line marks the broken section after the
+  // grace window, but must NOT end a live, peeling wall as lost-face.
   const caughtSample = {
     ...baseSample,
     behindFront: DEFAULT_RIDE_DYNAMICS.whitewaterCatchBehind + 0.5,
     foam: DEFAULT_RIDE_DYNAMICS.whitewaterCatchFoam + 0.1,
     face: 1,
+    broken: 1,
   };
   let state = createRideState(t);
   const preGrace = Math.floor((DEFAULT_RIDE_DYNAMICS.whitewaterCatchGrace - 0.1) / DT);
@@ -336,16 +338,35 @@ test("too slow gets caught gently by whitewater; too fast runs out onto the flat
   });
   assert.equal(reset.state.caughtTime, 0);
 
-  let caughtExit = null;
-  for (let i = 0; i < Math.ceil(0.5 / DT); i++) {
+  // Hold the catch well past the grace: a live wall keeps riding.
+  for (let i = 0; i < Math.ceil(3 / DT); i++) {
     const res = stepRide(state, {
       dt: DT, t, x, z, yaw: Math.PI, gazeYaw: Math.PI, trimInput: 0,
       wave, sample: caughtSample, params: DEFAULT_PARAMS,
     });
+    assert.equal(res.exit, null, `live wall ended at catch step ${i}`);
+    state = res.state;
+  }
+  assert.equal(state.caughtHeld, true, "catch grace marks the broken section");
+  assert.ok(state.caughtTime > DEFAULT_RIDE_DYNAMICS.whitewaterCatchGrace);
+
+  // Once that whitewater has spent its energy the ride ends gently as the
+  // spec's whitewater end (never as an early face loss).
+  const spentSample = {
+    ...caughtSample,
+    face: 0,
+    foam: RIDE.whitewaterSpentFoam - 0.01,
+  };
+  let caughtExit = null;
+  for (let i = 0; i < Math.ceil(0.5 / DT); i++) {
+    const res = stepRide(state, {
+      dt: DT, t, x, z, yaw: Math.PI, gazeYaw: Math.PI, trimInput: 0,
+      wave, sample: spentSample, params: DEFAULT_PARAMS,
+    });
     state = res.state;
     if (res.exit) { caughtExit = res.exit; break; }
   }
-  assert.equal(caughtExit, "lost-face");
+  assert.equal(caughtExit, "whitewater-end");
   assert.equal(state.targetSpeed, 0);
 
   // Too fast: riding off the flat shoulder end misses the breaking section

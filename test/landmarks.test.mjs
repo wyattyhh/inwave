@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as THREE from "three";
+import { createLandmarkField } from "../src/landmark-mesh.ts";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import {
   HEADLAND_BEARING,
@@ -27,6 +29,13 @@ import { wrapAngle } from "../src/state-machine.ts";
 import { paletteAtHour } from "../src/time-color.ts";
 
 const P = { ...DEFAULT_PARAMS };
+
+/** Distance from the lineup to the island in world metres (scene.ts pulls it closer). */
+const islandWorldDistance = () => {
+  const src = readFileSync(new URL("../src/scene.ts", import.meta.url), "utf8");
+  const m = src.match(/ISLAND_DISTANCE_FACTOR\s*=\s*([0-9.]+)/);
+  return P.islandDistance * (m ? Number(m[1]) : 1);
+};
 
 test("landmarks are world-fixed: shore behind the lineup, headland left, island right", () => {
   const p = landmarkPlacements(P);
@@ -258,59 +267,130 @@ test("island crest helper matches the ridge profile exactly", () => {
   assert.ok(Math.abs(islandCrestHeight(-0.06, P.islandSize) - 0.9748 * 11 * P.islandSize) < 1e-9);
 });
 
-test("lighthouse is grounded: interlocked plinth fused into the ridge, tower on the footing", () => {
+test("Lighthouse Point is a rock in the sea, and the tower stands on it", () => {
   const lh = lighthouseLayout(P.islandSize);
   assert.deepEqual(lighthouseLayout(P.islandSize), lh, "deterministic layout");
 
-  // Steps interlock: each base sits below the step below's top (no seams, no gaps).
-  const [s1, s2, s3] = lh.plinth;
-  assert.ok(s2.cy < s1.cy + s1.h, "mid step overlaps the buried apron");
-  assert.ok(s3.cy < s2.cy + s2.h, "footing collar overlaps the mid step");
-  assert.ok(Math.abs(lh.body[0].cy - (s3.cy + s3.h)) < 1e-9, "tower footing sits exactly on the top plinth step");
-  assert.ok(s1.cy + s1.h > lh.crestY, "apron crowns the crest line (visible summit rock)");
+  // The headland is anchored in the sea: its base ring sits well below the
+  // water line, so the point is a rock and never a slab hovering over it.
+  assert.ok(lh.world.platformBaseY < 0, `platform base ${lh.world.platformBaseY} m is below sea level`);
+  assert.ok(lh.world.buriedBelowSea >= 5, "the rock is anchored well below the water");
+  assert.ok(lh.world.platformTopY >= 8 && lh.world.platformTopY <= 22, `summit ${lh.world.platformTopY} m`);
 
-  // The apron's bottom face is buried below the ridge's front-slope surface
-  // across the whole footprint (worst case: lowest crest at the x edges).
-  const sz = P.islandSize;
-  const W = 86 * sz;
-  const frontZ = ISLAND_RIDGE.frontZFactor * sz;
-  const halfD = s1.d / 2;
-  for (const u of [(lh.lx - halfD) / W, lh.lx / W, (lh.lx + halfD) / W]) {
-    const crest = islandCrestHeight(u, sz);
-    const terrainFront = crest - ((crest - ISLAND_RIDGE.baseY) / frontZ) * halfD;
-    assert.ok(
-      s1.cy < terrainFront,
-      `apron base ${s1.cy.toFixed(2)} buried below the front-slope surface ${terrainFront.toFixed(2)} at u=${u.toFixed(3)}`,
-    );
+  // The rim breaks down unevenly from the summit: broken rock, not a ruled slab.
+  const rimY = lh.headland.rim.map((v) => v.y * LH_SCALE.y);
+  assert.ok(Math.max(...rimY) < lh.world.platformTopY, "the rim sits below the summit");
+  assert.ok(Math.max(...rimY) - Math.min(...rimY) > 1.5, "the rim height wanders");
+
+  // The tower's footing: the terrace top carries the tower base exactly, and
+  // the terrace's body is buried inside the rock (no float, no gap).
+  assert.ok(
+    Math.abs(lh.body[0].cy - (lh.headland.terrace.cy + lh.headland.terrace.h)) < 1e-9,
+    "the tower stands exactly on the terrace",
+  );
+  assert.ok(lh.headland.terrace.cy * LH_SCALE.y < lh.world.platformTopY, "the terrace is buried in the rock");
+  assert.ok(
+    lh.headland.terrace.cy * LH_SCALE.y + lh.headland.terrace.h * LH_SCALE.y > 12,
+    "the terrace top is a built plinth above the rock",
+  );
+
+  // Every boulder sits inside the rock mass (its base is under the summit).
+  for (const b of lh.headland.boulders) {
+    const top = (b.cy + b.h) * LH_SCALE.y;
+    const base = b.cy * LH_SCALE.y;
+    assert.ok(top > lh.world.platformTopY - 4, "a boulder pokes out of the platform");
+    assert.ok(base < lh.world.platformTopY + 1, "a boulder is not floating above the rock");
   }
-  // ...and below the back-slope surface too.
-  const backZ = Math.abs(ISLAND_RIDGE.backZFactor) * sz;
-  const terrainBack = lh.crestY - ((lh.crestY - ISLAND_RIDGE.baseY) / backZ) * halfD;
-  assert.ok(s1.cy < terrainBack, "apron base buried below the back slope as well");
-
-  // The lighthouse stays on the summit mass: footing only a few metres above the crest.
-  assert.ok(lh.world.footingY - lh.world.crestY >= 0 && lh.world.footingY - lh.world.crestY <= 6);
 });
 
-test("lighthouse reads as a building, not a stick: believable post-stretch proportions", () => {
+test("the headland and the island are one landform, with no gap between them", () => {
+  const lh = lighthouseLayout(P.islandSize);
+  const W = 86 * P.islandSize;
+  // The point sits at the island's west end.
+  assert.ok(lh.lx < -0.5 * W, "the headland is at the island's west end");
+  // The rock's underwater base reaches back under the island's ridge, so the
+  // two masses overlap instead of reading as a separate floating islet.
+  const baseReach = lh.headland.base.reduce((m, v) => Math.max(m, v.x), -Infinity) * LH_SCALE.x;
+  const rockEast = lh.lx * LH_SCALE.x + baseReach;
+  const islandWest = -0.5 * W * LH_SCALE.x;
+  assert.ok(rockEast > islandWest, `the rock reaches the ridge (${rockEast.toFixed(1)} > ${islandWest.toFixed(1)})`);
+  // ...and it overlaps by a real margin, not by a hair.
+  assert.ok(rockEast - islandWest > 10, "the rock and the ridge share a wide base");
+});
+
+test("the tower clears the rock rim, so it is silhouetted against the sky", () => {
+  const lh = lighthouseLayout(P.islandSize);
+  const rimMax = Math.max(...lh.headland.rim.map((v) => v.y * LH_SCALE.y));
+  assert.ok(lh.world.towerBaseY > rimMax, "the tower stands above the rock's rim");
+  // ...and the ridge behind it is lower still, so nothing stands between the
+  // tower and the sky.
+  const ridgeAtTower = islandCrestHeight(lh.lx / (86 * P.islandSize), P.islandSize) * LH_SCALE.y;
+  assert.ok(lh.world.towerBaseY > ridgeAtTower, "the island ridge does not tower over the lighthouse");
+});
+
+test("lighthouse reads as a building at 390 m: proportions, scale cue and angular size", () => {
   const lh = lighthouseLayout(P.islandSize);
   const w = lh.world;
-  assert.ok(w.baseW >= 4.5 && w.baseW <= 9, `tower base ${w.baseW} m wide (the old stretched stick was 2.27 m)`);
-  assert.ok(w.totalH >= 12 && w.totalH <= 20, `tower ${w.totalH} m tall above its footing`);
+  // A believable coastal tower: a 5 m base, ~12 m of white shaft, a gallery
+  // that overhangs it and a dark lantern room and roof on top.
+  assert.ok(w.baseW >= 4.5 && w.baseW <= 9, `tower base ${w.baseW} m wide`);
+  assert.ok(w.totalH >= 10 && w.totalH <= 18, `tower ${w.totalH} m of white shaft`);
   const aspect = w.totalH / w.baseW;
   assert.ok(aspect > 2 && aspect < 4, `height/width aspect ${aspect.toFixed(2)} reads as a building, not a needle`);
-  assert.ok(w.towerTopY > 45 && w.towerTopY < 60, `tower top ${w.towerTopY.toFixed(1)} m still clears the swell horizon (old ~54.7)`);
-  assert.ok(w.plinthBaseW > w.baseW, "rock plinth is wider than the tower base");
-  assert.ok(w.plinthTopW >= w.baseW - 1, "footing collar meets the tower base");
+  assert.ok(w.galleryW > w.topW, "the gallery deck overhangs the shaft");
+  assert.ok(w.lanternW < w.galleryW, "the lantern room sits inside the gallery");
+  assert.ok(w.roofH >= 1 && w.roofH <= 3, "the lantern room is capped by a roof");
   for (let i = 1; i < lh.body.length; i++) {
-    assert.ok(lh.body[i].w < lh.body[i - 1].w, "tower tapers upward like a real lighthouse");
+    assert.ok(lh.body[i].w < lh.body[i - 1].w, "the shaft tapers upward like a real lighthouse");
   }
-  // Caps: gallery wider than the body top, lantern room inside it.
-  assert.ok(lh.cap[0].w > lh.body[2].w, "gallery deck overhangs the tower top");
-  assert.ok(lh.cap[1].w < lh.cap[0].w, "lantern room inside the gallery");
-  // ?tune scaling keeps the assembly anchored to the ridge.
-  const big = lighthouseLayout(1.4);
-  assert.ok(big.crestY > lh.crestY && big.lx < 0, "layout follows islandSize");
+
+  // The keeper's cottage is the scale cue that stops the tower reading as a
+  // bare white stick: a low whitewashed house with a dark roof beside it.
+  assert.ok(w.cottageW >= 5 && w.cottageW <= 9, `cottage ${w.cottageW} m wide`);
+  assert.ok(w.cottageH > 2 && w.cottageH < w.totalH, "the tower is clearly taller than the cottage");
+  assert.ok(lh.cottage.box.h * LH_SCALE.y > 2, "the cottage has walls");
+  assert.ok(lh.cottage.roof.h * LH_SCALE.y > 1, "the cottage has a roof");
+
+  // Angular size from the player's position: big enough to read, small enough
+  // to stay a distant landmark.
+  const dist = islandWorldDistance();
+  const ang = (w.towerTopY - w.towerBaseY) / dist;
+  assert.ok(ang > 0.02 && ang < 0.06, `the tower subtends ${((ang * 180) / Math.PI).toFixed(2)} deg`);
+  // The headland summit clears the horizon line, so the point never sinks
+  // into the swell band ("landmarks gone").
+  const summit = Math.atan((w.platformTopY - 0.75) / dist);
+  assert.ok(summit > 0.02, `the summit sits ${((summit * 180) / Math.PI).toFixed(2)} deg above the horizon`);
+});
+
+test("the lighthouse stays visible against the sky at noon, sunset and night", () => {
+  const noon = paletteAtHour(12);
+  const sunset = paletteAtHour(18.2);
+  const night = paletteAtHour(22);
+  const haze = Math.min(P.landmarkHaze * 0.72, 0.5); // scene.ts eases the haze
+  const dist = islandWorldDistance();
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const tower = (pal) => landmarkColor(LANDMARK_BASE.lighthouse, dist, pal, haze, LANDMARK_BASE.nightLighthouse);
+  const rock = (pal) => landmarkColor(LANDMARK_BASE.rock, dist, pal, haze, LANDMARK_BASE.nightRock);
+  const island = (pal) => landmarkColor(LANDMARK_BASE.island, dist, pal, haze);
+
+  // Noon: the white tower is brighter than the sky it stands against.
+  const tNoon = tower(noon);
+  assert.ok(luma(tNoon) > luma(noon.skyHorizon) + 0.02, "the tower separates from the noon sky");
+  assert.ok(tNoon[0] > tNoon[2], "the tower keeps a warm paint tone against a blue sky");
+  // The rock is a darker mass than the island behind it, so the point reads.
+  assert.ok(luma(rock(noon)) < luma(island(noon)) - 0.01, "the rock separates from the island");
+
+  // Sunset: the coast melts into the warm haze but the tower stays a value
+  // above the horizon.
+  assert.ok(luma(tower(sunset)) > luma(sunset.skyHorizon), "the tower still reads at sunset");
+
+  // Night: the tower keeps a moonlit tone, so it is a dark silhouette against
+  // the night sky (and not the single floating dot it used to be).
+  const tNight = tower(night);
+  assert.ok(luma(tNight) < luma(night.skyHorizon) - 0.02, "the tower reads as a silhouette at night");
+  assert.ok(luma(tNight) > 0.015, "the tower does not vanish into black");
+  assert.ok(luma(tNight) > luma(island(night)) + 0.005, "the tower separates from the island at night");
+  assert.ok(luma(rock(night)) > luma(island(night)), "the headland keeps a moonlit mass at night");
 });
 
 test("beacon is a lantern-sized warm pane inside the lantern room, never blown white", () => {
@@ -329,4 +409,50 @@ test("beacon is a lantern-sized warm pane inside the lantern room, never blown w
   assert.ok(c[0] > c[1] && c[1] > c[2], "warm amber ordering");
   assert.ok(c[2] / c[0] < 0.45, "blue channel pulled down (old 0.42 read pale/white)");
   assert.ok(c.every((v) => v <= 1), "no channel clips");
+});
+
+test("the built island mesh keeps the tower on its rock (no floating geometry)", () => {
+  const field = createLandmarkField();
+  field.update(paletteAtHour(12), { ...P, landmarkHaze: Math.min(P.landmarkHaze * 0.72, 0.5) });
+  const island = field.group.children[2];
+  // The transform scene.ts applies to the island group.
+  island.scale.set(1.4, 3.4, 1.4);
+  island.position.multiplyScalar(0.82);
+  island.updateMatrixWorld(true);
+
+  const perMesh = [];
+  const v = new THREE.Vector3();
+  island.traverse((o) => {
+    if (!o.isMesh) return;
+    const pos = o.geometry.getAttribute("position");
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+      assert.ok(Number.isFinite(v.y), "no NaN in the island geometry");
+      lo = Math.min(lo, v.y);
+      hi = Math.max(hi, v.y);
+    }
+    perMesh.push({ lo, hi });
+  });
+  assert.ok(perMesh.length >= 4, "the island group carries ridge, rock and lighthouse meshes");
+
+  // The headland mesh: anchored below the water and topping out at the summit.
+  const rock = perMesh.find((m) => m.lo < -8 && m.lo > -10 && m.hi > 14 && m.hi < 16);
+  assert.ok(rock, "the headland rock is part of the island group");
+  assert.ok(rock.lo < -8, `the rock reaches ${rock.lo.toFixed(1)} m below sea level`);
+  assert.ok(rock.hi <= 16.5, "the rock mass tops out at the summit, not above the tower");
+  // The terrace and the tower body start inside the rock mass, so nothing of
+  // the built scene hovers over the water.
+  const terrace = perMesh.find((m) => m.hi > 15 && m.hi < 16);
+  assert.ok(terrace && terrace.lo < rock.hi, "the terrace is bedded into the rock");
+  const body = perMesh.find((m) => m.hi > 26 && m.hi < 30);
+  assert.ok(body && body.lo < rock.hi, "the tower and the cottage are bedded into the rock");
+  assert.ok(body.lo > 8, "the built structures start on the rock, not at sea level");
+  // The lantern room and the roof cap the island: the tower is the tallest
+  // thing on it and stands clear of the summit.
+  const cap = perMesh.find((m) => m.hi > 30 && m.hi < 34 && m.lo > 14);
+  assert.ok(cap, "the tower caps the island");
+  assert.ok(cap.hi < 35, `the tower tops out at ${cap.hi.toFixed(1)} m`);
+  assert.ok(cap.lo > 15, "the lantern room sits on the tower top");
 });

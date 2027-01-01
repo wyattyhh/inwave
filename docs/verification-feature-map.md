@@ -187,24 +187,58 @@ with the merge report.
 - Gotchas: any auto-return is a FAIL, however convenient.
 
 ## Time of day / night
-- Player: browser clock sets scene; night is moonlight + stars, brightness floor.
-- Drive: `?time=` overrides (noon / sunset / night) + player view.
-- Proof: night readable and beautiful, landmarks not vanished, hint legible,
-  transitions smooth, no drawn sun/clouds per concept.
-- Gotchas: badge ghosting / corner wordmark legibility known open FAILs.
+- Player: browser clock sets scene; night is deep indigo/navy water under
+  moonlight + stars, brightness floor kept.
+- Drive: `?time=` overrides (noon / sunset / night) + player view;
+  `test/time-color-curve.test.mjs` samples the 24h curve; `?tune` nightLift
+  live check in `test/m45-finish.test.mjs`.
+- Proof (2027-01-02 night sea/moonlight slice, branch
+  `visual/night-sea-moonlight`): night (h=1) palette is blue-dominant and
+  saturated, not cyan-grey: seaDeep linear (0.017,0.050,0.146) L=0.050,
+  seaShallow (0.037,0.123,0.339) L=0.120, faceDark (0.010,0.034,0.100)
+  L=0.034, foam (0.320,0.420,0.530) L=0.407 max channel 0.53, skyHorizon
+  (0.030,0.075,0.170); asserted B >= 1.8 G, G > R, saturation >= 0.70 for
+  seaDeep/seaShallow/faceDark/skyHorizon. Shader night tones from the
+  existing palette multipliers: deep water ~sRGB (4,24,65), shallow/lit
+  crest ~(14,52,118) before the moon path; the old flat
+  (0.030,0.048,0.070) additive wash is replaced by a subtle blue-biased
+  lift (0.003,0.008,0.024). Readability floors (seaDeep >= 0.05,
+  seaShallow >= 0.12, faceDark >= 0.03, foam >= 0.30), foam ceiling and
+  nightLift liveness all pass; 24h 6-minute sampling max component step
+  0.066 (limit 0.10), max luminance step 0.042 (limit 0.05), dusk-to-night
+  horizon decay unchanged (red <= 0.06, lum <= 0.04 per 6 min). Noon and
+  dusk anchor values are untouched; splash CSS night skyTop expectation
+  updated to #162b4a (`test/entry-flicker.test.mjs`).
+- Gotchas: badge ghosting / corner wordmark legibility known open FAILs;
+  `test/seated-body-frustum.test.mjs` 2 failures are pre-existing on base
+  `e603a63` (body lane owned by another session, not this slice).
 
 ## Sea reflection & waterline foam (no twin streaks, calm = contact line only)
 - Player: opens to calm flat water (no white foam ring around board); after
-  pop-up, no parallel reflection streaks run to the horizon; speed spray / foam
-  wake still streams behind the tail and a catch burst expands on pop-up.
+  pop-up, no parallel reflection streaks run to the horizon; at night a
+  single moon reflection column extends from the moon azimuth and breaks
+  into drifting glints; speed spray / foam wake still streams behind the tail
+  and a catch burst expands on pop-up.
 - Drive: `test/sea-reflection-foam.test.mjs` (shader-parameter evaluation of the
   actual display GLSL helpers in `src/render/wave-glsl.ts` + source assertions
   on `src/scene.ts`), plus `?time=` player view (noon / sunset / night).
 - Proof: every normal/path-splitting streak term (`sunPath`, `tightSpec`,
   `sheenN`, `sunsetPath`, `sunsetBroad`, `moonSpec`, `fresnel`, `geoSlope`) is
   absent from `seaFragment`; the single `iwNaturalGlitter` field takes no
-  normal/faceBlend/sun-path input (max 0.187, ~3.3% sparse lit samples);
+  normal/faceBlend/sun-path input (max 0.187, ~3.3% sparse lit samples;
+  dimmed to 55% at full night so it does not dilute the moon path);
   `iwSkyReflectionWeight` depends only on distance (0.018..0.066).
+  Moon path (`iwMoonPathWeight`, 2027-01-02): one column from world xz +
+  camera xz + `uSunDir.xz` (moon horizontal direction) only - signature/body
+  contain no `faceBlend`, `nGeo`, `geoSlope`, `fresnel`, `sheen`, `sunPath`
+  or `reflect(` and no `faceBlend` line mentions moon/reflection/glint.
+  Measured: out-of-column max weight 0; on-column max 0.850 (capped), mean
+  0.365, 53.8% bright (>0.25), 33.2% dark (<0.08) gaps; cross-sections show
+  one contiguous envelope (angular half-width < 0.16 rad) with zero weight
+  1.5 m outside either edge (no second rail); path centroid tracks a rotated
+  moon azimuth within 0.02; fixed-point twinkle swing > 0.15; day
+  (`nightAmt=0`), zero strength, near-camera board zone (<2.2 m) and far
+  horizon (>240 m) all return exactly 0.
   `iwWaterlineEnergy(0,0,0)=0` -> calm waterline foam <= 0.05 (mean < 0.02),
   riding waterline foam > 0.4 (mean > 0.6); `boardRideFoam` = 0 when calm and
   > 0.05 with speed/burst.

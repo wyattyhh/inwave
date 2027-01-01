@@ -48,15 +48,19 @@ interface Anchor {
 }
 
 const NIGHT: PaletteColors = {
-  skyTop: [0.010, 0.032, 0.064],
-  skyHorizon: [0.032, 0.100, 0.148],
-  // Moonlit brightness floor: deep but never black; shallow water carries
-  // the shoulder silhouette, foam is bright enough to read without glare.
-  seaDeep: [0.024, 0.086, 0.116],
-  seaShallow: [0.048, 0.182, 0.222],
-  faceDark: [0.016, 0.056, 0.078],
-  foam: [0.34, 0.44, 0.50],
-  glitter: [0.62, 0.76, 0.86],
+  // Deep indigo/navy night sea (Wyatt 2027-01-02): the old cyan-grey
+  // anchors read as flat grey-blue under the moon. Blue now dominates the
+  // green channel and the water stays saturated, while the readability
+  // floor still lifts every anchor to its minimum luminance (so the wave
+  // shoulder, face and foam stay readable without a flat grey wash).
+  skyTop: [0.008, 0.024, 0.068],
+  skyHorizon: [0.030, 0.075, 0.170],
+  seaDeep: [0.016, 0.048, 0.140],
+  seaShallow: [0.034, 0.112, 0.310],
+  faceDark: [0.010, 0.034, 0.100],
+  // Moonlit foam: cool silver-blue, capped below glare.
+  foam: [0.32, 0.42, 0.53],
+  glitter: [0.66, 0.79, 0.98],
   starAlpha: 1,
 };
 

@@ -630,5 +630,62 @@ float iwWaterlineFoam(vec2 boardLocal, float boardSdf, vec2 worldXZ, float t,
   float contactLine = smoothstep(-0.006, 0.008, boardSdf) * (1.0 - smoothstep(0.008, 0.026, boardSdf)) * 0.05;
   return clamp((contactLine + ringFoam * energy * mix(0.88, 0.94, nightAmt)) * (1.0 - foamAlpha), 0.0, 1.0);
 }
+
+// Single coherent moon reflection path (display-only, parity-exempt).
+// The path is the mirror column on the sea plane between the camera and the
+// moon azimuth: built purely from world position, camera xz position and the
+// moon's horizontal direction. It takes NO surface normal, faceBlend, wave
+// face slope or geoSlope input, so it cannot split into twin rails the way
+// the removed normal-driven specular paths did. Wavelets break it into
+// drifting, horizontally stretched glints through anisotropic world-space
+// noise (high frequency along the sightline, low across it), with a faint
+// soft column underneath so it still reads as one continuous path.
+float iwMoonPathWeight(float px, float pz, float camX, float camZ,
+                       float moonX, float moonZ, float t, float viewDist,
+                       float nightAmt, float strength) {
+  float ml = sqrt(moonX * moonX + moonZ * moonZ);
+  if (ml < 0.0001) return 0.0;
+  float mx = moonX / ml;
+  float mz = moonZ / ml;
+  float fx = px - camX;
+  float fz = pz - camZ;
+  float dist = max(sqrt(fx * fx + fz * fz), 0.001);
+  float dx = fx / dist;
+  float dz = fz / dist;
+  float facing = dx * mx + dz * mz;
+  float azSide = dx * mz - dz * mx;
+  // Angular half-width: a hair wider far out with perspective, soft edges so
+  // there is never a hard painted stripe border.
+  float halfW = 0.050 + 0.032 * smoothstep(18.0, 110.0, viewDist);
+  float lateral = abs(azSide);
+  float gate = (1.0 - smoothstep(halfW * 0.55, halfW * 1.85, lateral)) *
+               smoothstep(0.15, 0.55, facing);
+  if (gate < 0.001) return 0.0;
+  // World-space anisotropic coordinates across the path (lat, metres) and
+  // along the sightline (dist, metres). The ~3.3:1 frequency ratio stretches
+  // each fragment horizontally across the path, like moon glitter on small
+  // wavelets, while the slow drift advects them toward the camera.
+  float lat = azSide * dist;
+  float nearFade = smoothstep(2.2, 7.5, viewDist);
+  float farFade = 1.0 - smoothstep(120.0, 280.0, viewDist);
+  float lod = 1.0 - smoothstep(35.0, 150.0, viewDist);
+  float p1 = iwNoise2(vec2(lat * 0.55 + t * 0.22, dist * 1.70 - t * 1.25));
+  float p2 = mix(0.5, iwNoise2(vec2(lat * 1.15 - t * 0.35, dist * 3.80 - t * 1.90)), lod);
+  float p3 = mix(0.5, iwNoise2(vec2(lat * 2.35 + t * 0.55, dist * 7.60 - t * 2.70)), lod);
+  // Expand each octave to full contrast before combining: raw value noise
+  // skews low and narrow so the plain sum would be a smooth beam with no
+  // dark gaps or bright glints.
+  float q1 = smoothstep(0.06, 0.48, p1);
+  float q2 = smoothstep(0.06, 0.48, p2);
+  float q3 = smoothstep(0.06, 0.48, p3);
+  float frag = q1 * 0.48 + q2 * 0.34 + q3 * 0.18;
+  // Sparse broken glints with dark gaps plus a few brighter cores; the faint
+  // soft column under them keeps the path continuous without a flat wash.
+  float glint = smoothstep(0.24, 0.58, frag);
+  float core = smoothstep(0.55, 0.80, frag);
+  float soft = 0.09 * (0.35 + 0.65 * q1);
+  float w = (soft + glint * 0.62 + core * 0.28) * gate * nearFade * farFade;
+  return clamp(w * clamp(nightAmt, 0.0, 1.0) * clamp(strength, 0.0, 2.0), 0.0, 0.85);
+}
 `;
 }

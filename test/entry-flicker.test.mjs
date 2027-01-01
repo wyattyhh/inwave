@@ -166,7 +166,7 @@ test("pipeline: a fast device never reallocates and never blanks", () => {
 test("displayHex converts the scene palette to the CSS splash colours", () => {
   assert.equal(displayHex(paletteAtHour(12).skyTop), "#2976bd");
   assert.equal(displayHex(paletteAtHour(12).skyHorizon), "#bce2eb");
-  assert.equal(displayHex(paletteAtHour(2).skyTop), "#193248");
+  assert.equal(displayHex(paletteAtHour(2).skyTop), "#162b4a");
   // A colour outside the palette range must clamp per channel, never overflow.
   assert.equal(displayHex([2, -1, 0]), "#ff0000");
 });

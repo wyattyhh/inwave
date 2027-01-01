@@ -187,6 +187,7 @@ uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uGlitterStrength;
 uniform float uWaveFade;
+uniform float uHeave;
 uniform float uStarAlpha;
 uniform vec4 uHandSplash[20]; // per hand: 4 finger-entry puffs + 1 palm contact patch + 5 wake churn patches
 uniform vec4 uBodySplash[8]; // seated leg waterline contact + feet-kick splash patches
@@ -198,6 +199,7 @@ varying float vHeight;
 varying float vViewDist;
 
 ${WAVE_GLSL}
+${SEA_GLSL}
 ${DISPLAY_GLSL}
 
 float hash21(vec2 p) {
@@ -225,6 +227,10 @@ void main() {
   vec3 nGeo = normalize(vNormalW);
   if (nGeo.y < 0.0) nGeo = -nGeo;
   vec3 viewDir = normalize(cameraPosition - vWorld);
+  // World size of one pixel: the LOD driver for every fine surface detail
+  // below. Anything finer than the footprint is faded out so the sea never
+  // crawls with aliased texture in the distance.
+  float pixelWorld = max(fwidth(vWorld.x), fwidth(vWorld.z));
   float nightAmt = smoothstep(0.45, 0.92, uStarAlpha);
   float lowSunAmt = (1.0 - smoothstep(0.05, 0.45, uSunDir.y)) * (1.0 - nightAmt);
   vec3 lightVec = normalize(mix(vec3(-0.45, 0.62, 0.64), normalize(uSunDir), clamp(max(nightAmt * 0.85, lowSunAmt * 0.55), 0.0, 1.0)));
@@ -270,19 +276,62 @@ void main() {
   float faceField = clamp(surf.w * uWaveFade, 0.0, 1.0);
   crestField = clamp(crestField * uWaveFade, 0.0, 1.0);
 
-  // Wind chop: analytic wave slopes plus one noise derivative layer.
-  vec2 chopGrad = vec2(0.0);
-  chopGrad += vec2(1.7, 2.4) * cos(dot(vWorld.xz, vec2(1.7, 2.4)) - uTime * 3.1) * 0.11;
-  chopGrad += vec2(-2.3, 1.9) * cos(dot(vWorld.xz, vec2(-2.3, 1.9)) - uTime * 3.7) * 0.085;
-  chopGrad += vec2(3.6, -2.9) * cos(dot(vWorld.xz, vec2(3.6, -2.9)) - uTime * 4.6) * 0.05;
-  chopGrad += vec2(-4.8, -4.1) * cos(dot(vWorld.xz, vec2(-4.8, -4.1)) + uTime * 5.3) * 0.035;
+  // ---------------------------------------------------------------------
+  // Swell field (the exact analytic base sea the board floats on).
+  // wave.ts seaHeight(x,z,t,heave) == baseHeight(p,t) * heave, the same
+  // equation the gameplay wave and the board buoyancy read, so shading the
+  // swell from this field can never disagree with the physics.
+  // ---------------------------------------------------------------------
+  float s0 = baseHeight(vWorld.xz, uTime);
+  float sEps = 1.10;
+  float sx = baseHeight(vWorld.xz + vec2(sEps, 0.0), uTime);
+  float sz = baseHeight(vWorld.xz + vec2(0.0, sEps), uTime);
+  float swellH = s0 * uHeave;
+  vec2 swellGrad = vec2(sx - s0, sz - s0) * (uHeave / sEps);
+
+  // Wind chop. The four analytic sinusoids used to run as perfectly parallel
+  // bands across the whole sea - that regular quilt was the "texture-stain"
+  // look. They now ride a noise-warped domain and their amplitude is gated
+  // by a slow patchy wind field, so the ripples break into scattered
+  // cat's-paw patches instead of stripes; a fine octave fades out with the
+  // pixel footprint so the distance never crawls with aliased texture.
   vec2 chopUv = vWorld.xz * vec2(2.6, 3.9) + vec2(uTime * 1.3, -uTime * 1.8);
   float c0 = noise2(chopUv);
+  // Slow drifting wind field: patches of ruffled water (cat's paws) with
+  // calmer lanes between them.
+  float pawField = noise2(vWorld.xz * vec2(0.028, 0.046) + vec2(uTime * 0.035, -uTime * 0.026));
+  float pawMask = smoothstep(0.40, 0.74, pawField);
+  vec2 chopWarp = vec2(
+    noise2(vWorld.xz * vec2(0.31, 0.27) + vec2(uTime * 0.08, -uTime * 0.06)),
+    noise2(vWorld.xz * vec2(0.24, 0.33) + vec2(-uTime * 0.07, uTime * 0.05))
+  ) - 0.5;
+  vec2 cw = vWorld.xz + chopWarp * 3.6;
+  vec2 chopGrad = vec2(0.0);
+  chopGrad += vec2(1.7, 2.4) * cos(dot(cw, vec2(1.7, 2.4)) - uTime * 3.1) * 0.072;
+  chopGrad += vec2(-2.3, 1.9) * cos(dot(cw, vec2(-2.3, 1.9)) - uTime * 3.7) * 0.055;
+  chopGrad += vec2(3.6, -2.9) * cos(dot(cw, vec2(3.6, -2.9)) - uTime * 4.6) * 0.030;
+  chopGrad += vec2(-4.8, -4.1) * cos(dot(cw, vec2(-4.8, -4.1)) + uTime * 5.3) * 0.020;
+  chopGrad *= mix(0.30, 1.0, pawMask);
   float cx = noise2(chopUv + vec2(0.15, 0.0)) - c0;
   float cz = noise2(chopUv + vec2(0.0, 0.15)) - c0;
-  chopGrad += vec2(cx, cz) * 7.5;
+  chopGrad += vec2(cx, cz) * 6.5;
+  // Fine ripple octave: only where a pixel still covers less than ~12 cm, so
+  // it can never alias into a crawling stain in the distance.
+  float ripLod = 1.0 - smoothstep(0.014, 0.11, pixelWorld);
+  if (ripLod > 0.002) {
+    vec2 rUv = vWorld.xz * vec2(4.6, 13.0) + vec2(uTime * 0.7, -uTime * 2.4);
+    float r0 = noise2(rUv);
+    chopGrad += vec2(noise2(rUv + vec2(0.09, 0.0)) - r0, noise2(rUv + vec2(0.0, 0.09)) - r0) * 2.4 * ripLod;
+  }
   float chopFade = 1.0 - smoothstep(65.0, 210.0, vViewDist);
-  vec3 n = normalize(nGeo + vec3(chopGrad.x, 0.0, chopGrad.y) * 2.1 * chopFade);
+  // The swell's own slope is real but tiny (~2.6 deg over 15-50 m
+  // wavelengths), so on its own it never tilts a highlight. Amplifying it
+  // lets each swell roll and catch the light - shading only, the geometry
+  // and the physics are untouched.
+  float swellTiltGain = 5.2;
+  vec3 n = normalize(nGeo
+    + vec3(chopGrad.x, 0.0, chopGrad.y) * 2.1 * chopFade
+    + vec3(-swellGrad.x, 0.0, -swellGrad.y) * swellTiltGain);
 
   float sunHigh = smoothstep(0.06, 0.55, uSunDir.y);
   float goldWarmth = 1.0 - smoothstep(0.08, 0.45, uSunDir.y);
@@ -312,8 +361,6 @@ void main() {
   float facetLight = clamp(dot(n, lightVec), 0.0, 1.0);
   float toneMix = clamp(crestLift * (0.22 + 0.08 * proneAmt) + (facetLight - 0.68) * 0.95, 0.0, 0.46);
   vec3 col = mix(deepTone, shallowTone, toneMix);
-
-  float fineNoise = noise2(vWorld.xz * 5.2 + vec2(uTime * 0.7, -uTime * 1.4));
 
   // Sculpted wall: dark trough -> mid-face -> lit upper lip gradient driven by
   // the analytic shoreward slope, height and facet light, so the wall reads as
@@ -361,6 +408,41 @@ void main() {
   float faceStreak = sin(vWorld.x * 1.65 + c0 * 4.0 + sin(vWorld.z * 0.35) * 1.4) * 0.5 + 0.5;
   col = mix(col, faceLipTint * 1.25, smoothstep(0.65, 1.0, faceStreak) * faceBlend * 0.05);
 
+  // ---------------------------------------------------------------------
+  // Swell readability (prone view).
+  // The base swell is only ~0.26 m tall spread over 15-50 m wavelengths: a
+  // 2.6 deg tilt that a prone eye 0.45 m above the water cannot read as
+  // shape, so the open sea collapsed into one flat teal sheet with a quilt
+  // of texture bands. Here the swell is shaded from its own analytic field
+  // (baseHeight * uHeave, the same equation the board floats on): the
+  // crest shoulder catches the light, the trough behind it falls into
+  // shade, and the sun-facing flank of every swell turns toward the sun.
+  // No fake geometry - the rendered swell IS the gameplay swell.
+  // ---------------------------------------------------------------------
+  float swellOpen = 1.0 - faceBlend;
+  float swellN = swellH / 0.185;
+  float swellCrest = smoothstep(0.18, 1.00, swellN);
+  float swellTrough = smoothstep(0.18, 1.00, -swellN);
+  vec2 sunH2 = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
+  float swellFacing = clamp(dot(normalize(swellGrad + vec2(1e-6, 1e-6)), sunH2), -1.0, 1.0);
+  // Pale teal crest, never foam-white: this is water catching the light,
+  // not breaking water, so it must never compete with the whitewater.
+  vec3 swellLitTone = mix(shallowTone * 1.22, uFoam * vec3(0.46, 0.64, 0.66), 0.26);
+  col = mix(col, swellLitTone, swellCrest * (0.26 + 0.22 * proneAmt) * swellOpen);
+  col *= 1.0 - (0.20 + 0.16 * proneAmt) * swellTrough * swellOpen;
+  col *= 1.0 + 0.13 * swellFacing * swellOpen;
+  // Cat's-paw patches: wind-ruffled water goes slightly darker and matte,
+  // so the open sea breaks into readable patches of ruffled and calm water
+  // instead of one uniform teal fill.
+  float pawTone = pawMask * swellOpen;
+  col *= 1.0 - 0.12 * pawTone;
+  // Near-field surface grain: a fine, footprint-limited brightness ripple
+  // so the close water carries texture instead of painted flat colour.
+  if (ripLod > 0.002) {
+    float grain = noise2(vWorld.xz * vec2(3.4, 9.5) + vec2(uTime * 0.45, -uTime * 1.7)) - 0.5;
+    col *= 1.0 + 0.09 * grain * ripLod;
+  }
+
   // Grazing sky reflection: a view-dependent gradient (deeper zenith tone
   // close in, the horizon band far out) so open water reads as reflective
   // water instead of painted teal. Still restrained near the board so the
@@ -383,7 +465,6 @@ void main() {
   // structure and flecks stay visible at 20-30 m as well as close range.
   float foamAlpha = 0.0;
   vec3 foamTone = uFoam;
-  float pixelWorld = max(fwidth(vWorld.x), fwidth(vWorld.z));
   float lodHi = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 3.4);
   float lodFle = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 7.6);
   if (foamField > 0.004) {
@@ -580,11 +661,27 @@ void main() {
   float straightHalf = 1.17 - 0.28;
   vec2 boardQ = vec2(boardLocal.x, max(abs(boardLocal.y) - straightHalf, 0.0));
   float boardSdf = length(boardQ) - 0.28;
-  float ringBand = smoothstep(-0.012, 0.016, boardSdf) * (1.0 - smoothstep(0.028, 0.095, boardSdf));
-  float ringNoise = noise2(vWorld.xz * 30.0 + vec2(uTime * 0.6, -uTime * 0.8)) * 0.65 +
-    noise2(vWorld.xz * 58.0 - vec2(uTime * 0.9, uTime * 0.5)) * 0.35;
-  float ringPatches = smoothstep(0.50, 0.58, ringNoise);
-  float waterlineFoam = ringBand * ringPatches * mix(0.72, 0.88, nightAmt) * (1.0 - foamAlpha);
+  // Hull contact shadow: the dark band of water hugging the rail (the
+  // board's own shadow plus the refracted dark under the hull). It is what
+  // makes the board read as floating ON the water instead of pasted over
+  // it, so it sits under the foam collar, not on top of it.
+  float hullShadow = smoothstep(0.0, 0.018, boardSdf) * (1.0 - smoothstep(0.018, 0.135, boardSdf));
+  col *= 1.0 - 0.38 * hullShadow * (1.0 - foamAlpha);
+  // Waterline foam collar: a lace-edged band riding the hull outline that
+  // feathers outward into drifting patches, instead of a hard stripe.
+  float ringBand = smoothstep(-0.020, 0.012, boardSdf) * (1.0 - smoothstep(0.045, 0.255, boardSdf));
+  float ringNoise = noise2(vWorld.xz * 22.0 + vec2(uTime * 0.6, -uTime * 0.8)) * 0.55 +
+    noise2(vWorld.xz * 46.0 - vec2(uTime * 0.9, uTime * 0.5)) * 0.30 +
+    noise2(vWorld.xz * 96.0 + vec2(uTime * 1.4, uTime * 1.1)) * 0.15;
+  float ringPatches = smoothstep(0.40, 0.54, ringNoise);
+  // Rail emphasis: the foam gathers along the two rails, where the hull
+  // actually cuts the water, and fades out toward the nose and tail.
+  float railEdge = 1.0 - smoothstep(0.0, 0.17, abs(abs(boardLocal.x) - 0.28));
+  float railAlong = 1.0 - smoothstep(0.55, 1.10, abs(boardLocal.y));
+  float railFoam = railEdge * railAlong;
+  float waterlineFoam = clamp(
+    ringBand * (0.58 + 0.42 * ringPatches) + ringBand * railFoam * 0.60,
+    0.0, 1.0) * mix(0.88, 0.94, nightAmt) * (1.0 - foamAlpha);
   col = mix(col, uFoam, waterlineFoam);
 
   // Ride feedback (pop-up success): board-frame wake trail streaming behind
@@ -597,6 +694,18 @@ void main() {
   // Hand waterline contact foam and pull wake: irregular flat-colour froth patches
   // with lacy bubble holes and a brighter churned core where palms, wrists and
   // fingers pierce the surface or pull back beneath it.
+  // Contact shadow first: the palm blocks the low sun, so the water right
+  // under the hand is darker than the open sea. The shadow is what makes the
+  // hand read as *touching* the water instead of hovering over it, and it
+  // survives wherever the froth itself is clipped by the frame edge.
+  for (int hIdx = 0; hIdx < 20; hIdx++) {
+    vec4 hs = uHandSplash[hIdx];
+    if (hs.w > 0.01 && (hIdx == 4 || hIdx == 14)) {
+      float dHand = length(vWorld.xz - hs.xy);
+      float shade = 1.0 - smoothstep(hs.z * 0.18, hs.z * 0.92, dHand);
+      col *= 1.0 - 0.30 * shade * hs.w;
+    }
+  }
   for (int hIdx = 0; hIdx < 20; hIdx++) {
     vec4 hs = uHandSplash[hIdx];
     if (hs.w > 0.01) {
@@ -606,10 +715,15 @@ void main() {
       float rad = hs.z * (0.88 + 0.3 * splashNoise);
       // Crisp lacy edge instead of a soft cotton puff: the outer fade is
       // narrow and gated by the same bubble noise.
-      float outer = 1.0 - smoothstep(rad * 0.72, rad * 0.98, dHand);
-      float lacy = smoothstep(0.42, 0.54, splashNoise);
-      float core = 1.0 - smoothstep(0.0, rad * 0.55, dHand);
-      float alpha = outer * (0.58 + 0.30 * lacy + 0.22 * core) * hs.w;
+      float outer = 1.0 - smoothstep(rad * 0.80, rad * 0.99, dHand);
+      // Broken patches rather than a solid disc: the noise decides where the
+      // froth actually bunches, so the collar reads as churned water.
+      float lacy = smoothstep(0.34, 0.52, splashNoise);
+      float core = 1.0 - smoothstep(0.0, rad * 0.60, dHand);
+      // A thin bright meniscus right at the outer edge: the crisp waterline
+      // ring that says "this hand is in the water".
+      float rim = smoothstep(rad * 0.84, rad * 0.93, dHand) * (1.0 - smoothstep(rad * 0.93, rad * 1.0, dHand));
+      float alpha = outer * (0.12 + 0.60 * lacy + 0.34 * core) * hs.w + rim * 0.46 * hs.w;
       col = mix(col, uFoam, clamp(alpha, 0.0, 0.95));
     }
   }
@@ -693,7 +807,7 @@ void main() {
   float farFade = 1.0 - smoothstep(70.0, 210.0, vViewDist);
   float glint = (sparkle * 0.72 * sunPath + tightSpec * 0.5) * farFade * nearFade * uGlitterStrength;
   float geoSlope = smoothstep(0.04, 0.15, abs(nGeo.z));
-  float glintAmount = clamp(glint, 0.0, 0.5) * (1.0 - clamp(foamAlpha + waterlineFoam, 0.0, 1.0)) * (1.0 - faceBlend * 0.88) * (1.0 - geoSlope * 0.9);
+  float glintAmount = clamp(glint, 0.0, 0.5) * (1.0 - clamp(foamAlpha + waterlineFoam, 0.0, 1.0)) * (1.0 - faceBlend * 0.88) * (1.0 - geoSlope * 0.9) * (1.0 - pawMask * 0.35);
   vec3 goldLinear = mix(vec3(1.0, 0.38, 0.03), uGlitter * vec3(0.8, 0.46, 0.12), 0.18);
   vec3 glintColor = mix(uGlitter, goldLinear, goldWarmth * 0.95);
   col = mix(col, glintColor, glintAmount);
@@ -1514,7 +1628,7 @@ export function createScene(
   // keeps hands and the sleeve cuff legible at night (no black void at the
   // wrist junction) without breaking the flat-colour look at noon.
   const armToonRamp = new THREE.DataTexture(
-    new Uint8Array([88, 132, 178, 222, 255]),
+    new Uint8Array([146, 176, 202, 228, 255]),
     5, 1, THREE.RedFormat,
   );
   armToonRamp.minFilter = THREE.NearestFilter;
@@ -1531,7 +1645,7 @@ export function createScene(
   // Flat colour-block outfit: dark teal rashguard for torso and long sleeves,
   // charcoal-teal boardshorts for thighs, skin only hands / feet / lower legs.
   const rashMaterial = new THREE.MeshToonMaterial({
-    color: 0x2f6572,
+    color: 0x3d7d89,
     gradientMap: armToonRamp,
     emissive: 0x123038,
     emissiveIntensity: 0.35,
@@ -2373,13 +2487,20 @@ export function createScene(
         camera.updateMatrixWorld(true);
       } else {
       // First-person head on the board: the camera rides at the head of the
-      const proneY = 0.42; // ~0.35 above deck
+      // Prone eye height: lifted from 0.42 to 0.45 so the board reads as a
+      // slimmer wedge at the bottom of the frame instead of a flat slab that
+      // fills the lower half and buries the waterline on both rails.
+      const proneY = 0.450; // ~0.36 above deck
       // Sitting head over the chest; pulled slightly back so the nose, the
       // shaper badge, the knees and the hands-on-rails all clear the frustum
       // together with the seated framing pitch below.
       const sitY = 0.72; // ~0.65 above deck
       const standY = rideEye.y; // lower riding stand height (was 1.65 above deck)
-      const proneZ = -0.15; // head above the chest, nose stretching ahead
+      // Head set back to the board's centre: with the eye 0.11 m further
+      // back the nose recedes (a slimmer board wedge in the lower third)
+      // and the hands' waterline - the contact foam and the rail shadow -
+      // lifts clear of the bottom frame edge instead of being cut off.
+      const proneZ = -0.04; // head above the chest, nose stretching ahead
       const sitZ = 0.1;
       const standZ = rideEye.z;
       const eyeY = lerp(lerp(proneY, sitY, bodySit), standY, popUpS);
@@ -2470,6 +2591,18 @@ export function createScene(
       }
       const forcedPitch = pitchOverride();
       if (forcedPitch !== null) camPitch = lookPitch;
+      // Prone framing lift: the gameplay gaze sits 7.7 deg below the horizon
+      // (pose.ts BASE_GAZE_PITCH, which this lane does not own), which from a
+      // prone eye only 0.37 m above the deck pushes the board nose up into
+      // the middle of the frame and hides the waterline behind the deck.
+      // Ease the prone camera toward the horizon by 0.085 rad so the board
+      // reads as a wedge in the lower third and the sea between the rails
+      // stays visible. The lift is a pure framing offset: it is applied to
+      // the camera only (the body's spine/gaze pose is untouched), it fades
+      // out as the rider sits up or stands, and it fades out completely with
+      // rideBlend so the wave-frame riding camera is never disturbed.
+      const proneFrame = (1 - bodySit) * (1 - popUpS);
+      camPitch -= proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
       const breathYaw = camYaw + Math.sin(t * 0.09) * 0.02;
       const cp = Math.cos(camPitch);
       const lookDir = new THREE.Vector3(
@@ -2578,6 +2711,9 @@ export function createScene(
       rightArm.group.visible = armsVisible;
       skinMaterial.opacity = armsOpacity;
       rashMaterial.opacity = armsOpacity;
+      // The drawn contour around the arms fades with the solid arm.
+      leftArm.outlineMaterial.opacity = 0.92 * armsOpacity;
+      rightArm.outlineMaterial.opacity = 0.92 * armsOpacity;
       const feetOpacity = THREE.MathUtils.smoothstep(popUp, 0.28, 0.72);
       feetGroup.visible = feetOpacity > 0.01 && !monkeyMode;
       footMaterial.opacity = feetOpacity;
@@ -2635,7 +2771,7 @@ export function createScene(
             const tipDepth = waterAt(tip.x, tip.z) - tip.y;
             // Foam sits exactly where each finger shaft pierces the water surface.
             if (tipDepth > 0.004 && fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
-              const radius = 0.058 + (k % 2) * 0.006 + Math.min(0.018, tipDepth * 0.16);
+              const radius = 0.086 + (k % 2) * 0.009 + Math.min(0.024, tipDepth * 0.16);
               const alpha = THREE.MathUtils.clamp(0.94 + tipDepth * 2, 0.94, 1.0);
               slot.set(crossTmp.x, crossTmp.z, radius, alpha);
             } else if (fingerCrossingWorld(rig.fingerBaseWorld[k]!, tip, waterAt, crossTmp)) {
@@ -2646,7 +2782,10 @@ export function createScene(
             }
           }
           // Palm boil at the waterline under the heel of the hand.
-          handSplashUniform[base + 4]!.set(rig.palmFoam.x, rig.palmFoam.z, 0.078, rig.palmFoam.strength * 0.76);
+          // Palm boil at the waterline under the heel of the hand. The disc is
+          // wide enough to break out from under the hand silhouette, so the
+          // contact actually reads on screen instead of hiding beneath it.
+          handSplashUniform[base + 4]!.set(rig.palmFoam.x, rig.palmFoam.z, 0.175, rig.palmFoam.strength);
           for (let j = 0; j < 5; j++) {
             const tr = rig.trail[j]!;
             const slot = handSplashUniform[base + 5 + j]!;
@@ -2737,7 +2876,7 @@ export function createScene(
       legFootMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim * 0.95);
       shinMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim * 0.95);
       footMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim);
-      rashMaterial.color.setHex(0x1c4652).multiplyScalar(1 - 0.30 * bodyNight);
+      rashMaterial.color.setHex(0x4a8e9a).multiplyScalar(1 - 0.30 * bodyNight);
       torsoMaterial.color.setHex(0x1c4652).multiplyScalar(1 - 0.30 * bodyNight);
       shortsMaterial.color.setHex(0x12303b).multiplyScalar(1 - 0.22 * bodyNight);
       const boardNight = 1 - BOARD_TONE.nightDim * bodyNight;

@@ -15,6 +15,7 @@ import type { SurferState } from "./state-machine.ts";
 import type { CatchPhase } from "./catch-window.ts";
 import { GLANCE } from "./glance.ts";
 import { wrapAngle } from "./state-machine.ts";
+import { STEERING } from "./steering.ts";
 
 /** Internal 3-stage cascade memory for one smoothed pose channel. */
 interface CascadeStage {
@@ -34,6 +35,10 @@ interface PoseFilters {
   baseGaze: CascadeStage;
   glance: GlanceTracker;
   body: CascadeStage;
+  /** Body angular velocity (rad/s) actually applied on the last step. */
+  bodyVel: number;
+  /** Body angular acceleration (rad/s^2) actually applied on the last step. */
+  bodyAcc: number;
   gazePitch: CascadeStage;
   popUp: CascadeStage;
   kick: CascadeStage;
@@ -103,6 +108,15 @@ export interface PoseStepInput {
   glanceTarget?: number;
   /** Body/shoulder heading target without glance (defaults to desiredYaw). */
   bodyTargetYaw?: number;
+  /**
+   * Hard cap on the body's alignment rate (rad/s). The owner steering model
+   * aligns the body to the look at the board+wave derived rate, so the body
+   * may never turn faster than that - not in the transient of its own
+   * smoothing, not after a huge swipe and not after a frame-time spike. The
+   * follower that enforces it is rate-, acceleration- and jerk-limited, so the
+   * bound never costs the body its continuity.
+   */
+  maxBodyRate?: number | undefined;
   /** 0 prone .. 1 sitting target. */
   sitTarget?: number;
   /** 0..1 kick-start activity target. */
@@ -138,6 +152,23 @@ export const GLANCE_MAX_ACCEL = 80.0;
 export const GLANCE_MAX_JERK = 2000.0;
 export const GLANCE_VEL_TAU = 0.05;
 export const BODY_CASCADE_TAU = 0.08;
+/**
+ * Time the body's alignment velocity takes to reach the alignment rate (s).
+ * The body eases into the limit instead of hitting it, so the torso never
+ * changes speed in a single frame.
+ */
+export const BODY_RATE_TAU = 0.35;
+/**
+ * Time constant of the body's alignment velocity tracker (s). The velocity
+ * approaches its target exponentially, so the follower never overshoots.
+ */
+export const BODY_VEL_TAU = 0.12;
+/**
+ * Hard bound on the body's angular jerk (rad/s^3). The acceleration of the
+ * alignment follower may only change this fast, which keeps the torso's
+ * motion C2-smooth at every frame rate (docs/movement-inertia.md).
+ */
+export const BODY_MAX_JERK = 300;
 export const GAZE_PITCH_CASCADE_TAU = 0.09;
 export const POPUP_RISE_CASCADE_TAU = 0.36;
 export const POPUP_FALL_CASCADE_TAU = 0.55;
@@ -167,6 +198,8 @@ export function createPose(): PoseState {
       baseGaze: { s1: 0, s2: 0, last: 0 },
       glance: { v: 0, a: 0, last: 0 },
       body: { s1: 0, s2: 0, last: 0 },
+      bodyVel: 0,
+      bodyAcc: 0,
       gazePitch: { s1: BASE_GAZE_PITCH, s2: BASE_GAZE_PITCH, last: BASE_GAZE_PITCH },
       popUp: { s1: 0, s2: 0, last: 0 },
       kick: { s1: 0, s2: 0, last: 0 },
@@ -257,8 +290,48 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const baseRes = cascade(prev.filters?.baseGaze, prevBaseGaze, input.desiredYaw, GAZE_CASCADE_TAU, dt, true);
   const baseGaze = baseRes.value;
   const bodyTarget = input.bodyTargetYaw ?? baseGaze;
-  const bodyRes = cascade(prev.filters?.body, prev.bodyYaw, bodyTarget, BODY_CASCADE_TAU, dt, true);
-  const bodyYaw = bodyRes.value;
+  // The body's own velocity and acceleration, measured on every step. They
+  // are the hand-over state: the alignment follower continues from them, so
+  // the body never changes speed in a single frame.
+  const prevBodyVel = prev.filters?.bodyVel ?? 0;
+  const prevBodyAcc = prev.filters?.bodyAcc ?? 0;
+  const bodyRate =
+    input.maxBodyRate !== undefined && Number.isFinite(input.maxBodyRate)
+      ? Math.max(0, input.maxBodyRate)
+      : undefined;
+  let bodyYaw: number;
+  let bodyVel: number;
+  let bodyAcc: number;
+  let bodyStage: CascadeStage;
+  if (bodyRate !== undefined && bodyRate > 0) {
+    // Owner steering model: the body aligns to the route at the board+wave
+    // derived alignment rate. The follower is rate-limited (the alignment
+    // rate), acceleration-limited (it eases into the rate instead of hitting
+    // it) and jerk-limited (the acceleration itself never steps), and it
+    // brakes towards the target so it never overshoots. A huge swipe or a
+    // frame-time spike can therefore never snap the torso round.
+    const stepDt = Math.min(dt, STEERING.maxStepDt);
+    const maxAccel = bodyRate / BODY_RATE_TAU;
+    const err = wrapAngle(bodyTarget - prev.bodyYaw);
+    // The fastest speed that can still be braked to a stop at the target.
+    const brake = Math.sqrt(2 * maxAccel * Math.abs(err));
+    const vDes = Math.sign(err) * Math.min(bodyRate, brake);
+    const aDes = clamp((vDes - prevBodyVel) / BODY_VEL_TAU, -maxAccel, maxAccel);
+    const acc = prevBodyAcc + clamp(aDes - prevBodyAcc, -BODY_MAX_JERK * stepDt, BODY_MAX_JERK * stepDt);
+    const vel = prevBodyVel + acc * stepDt;
+    bodyVel = vel;
+    bodyAcc = acc;
+    bodyYaw = wrapAngle(prev.bodyYaw + vel * stepDt);
+    // Keep the smoothing state in step with the value the body actually took,
+    // so handing the body back to the cascade (ride end) is continuous.
+    bodyStage = { s1: bodyYaw, s2: bodyYaw, last: bodyYaw };
+  } else {
+    const bodyRes = cascade(prev.filters?.body, prev.bodyYaw, bodyTarget, BODY_CASCADE_TAU, dt, true);
+    bodyYaw = bodyRes.value;
+    bodyVel = wrapAngle(bodyYaw - prev.bodyYaw) / Math.max(1e-6, dt);
+    bodyAcc = (bodyVel - prevBodyVel) / Math.max(1e-6, dt);
+    bodyStage = bodyRes.stage;
+  }
   const gazeYaw = baseGaze + glanceYaw;
 
   const gazePitchTarget = input.gazePitchTarget ?? BASE_GAZE_PITCH;
@@ -337,7 +410,9 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     filters: {
       baseGaze: baseRes.stage,
       glance: { v: gV, a: gA, last: glanceYaw },
-      body: bodyRes.stage,
+      body: bodyStage,
+      bodyVel,
+      bodyAcc,
       gazePitch: pitchRes.stage,
       popUp: popStage,
       kick: kickRes.stage,

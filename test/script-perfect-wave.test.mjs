@@ -65,13 +65,16 @@ test("harness covers every surfing movement", () => {
     catchStep.checks.some((c) => /angled takeoff/i.test(c.name) && c.pass),
     "angled takeoff check present and passing",
   );
-  // After pop-up every drag direction is camera-only: up/down tilt the gaze
-  // without trim and a down swipe never lies the rider prone; wipeout rolls
-  // and recovers prone.
+  // After pop-up the up/down drags are camera-only (they tilt the gaze
+  // without trim and never lie the rider prone), while a lateral swipe moves
+  // the look: the camera follows it and the body/route follow it only at the
+  // board+wave derived alignment rate. The look is steered back explicitly -
+  // the model adds no auto re-centre. Wipeout rolls and recovers prone.
   assert.ok(report.checks.some((c) => /camera look-up only/.test(c.name) && c.pass));
   assert.ok(report.checks.some((c) => /down swipe keeps standing/.test(c.name) && c.pass));
   assert.ok(report.checks.some((c) => /head-only look right/.test(c.name) && c.pass));
-  assert.ok(report.checks.some((c) => /no cutback from look/.test(c.name) && c.pass));
+  assert.ok(report.checks.some((c) => /look only steers at the alignment rate/.test(c.name) && c.pass));
+  assert.ok(report.checks.some((c) => /look steered back explicitly/.test(c.name) && c.pass));
   assert.ok(report.checks.some((c) => /full roll under wave/.test(c.name) && c.pass));
   assert.ok(report.checks.some((c) => /no auto paddle-back/.test(c.name) && c.pass));
 });

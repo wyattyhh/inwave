@@ -123,6 +123,7 @@ wave readable after P01 visual follow-up) deploys to inwave.cc root.
 - Depends: 3.1
 - Deliverable: velocity from face slope and shoulder position, gaze-heading steering with lag and turn-rate cap, trim high/low for speed, cutback against the peel, ride exit conditions → prone paddle-back state. No wipeout punishment.
 - Verify: unit tests for speed/steering/exit cases; manual rides on a good right-hander end to end; cutback exits cleanly behind the wave.
+- Status 2027-01-01: the owner steering model (AGENTS.md 16:12) replaced the sustained-gaze turn - a standing swipe moves the look only, the body and route align to it slowly at the board+wave derived rate, and the kick-out needs an aligned heading held past the exit angle. Landed on branch `steering-align` (base `d59e3fd`); full suite 450/450. The M3 gate still needs Wyatt to play it.
 
 **M3 gate**: Wyatt rides waves by looking where he wants to go, and nods.
 

@@ -39,7 +39,7 @@
 //
 // Pure TS: no DOM, no Three.js.
 
-import type { DragFrame } from "./input.ts";
+import { DEAD_ZONE_PX, type DragFrame } from "./input.ts";
 import { createIntent, stepIntent, type IntentState } from "./intent.ts";
 import {
   PRONE_STATES,
@@ -76,6 +76,7 @@ import {
   type RideExit,
   type RideState,
 } from "./riding.ts";
+import { STEERING } from "./steering.ts";
 import {
   amplifiedLook,
   angleOffset,
@@ -506,15 +507,14 @@ function stepRidingSurfer(
   )?.wave ?? null;
   const sample = wave ? sampleWave(wave, prev.locomotion.x, prev.locomotion.z, t) : null;
 
-  // After pop-up every drag direction only sways the camera/gaze: horizontal
-  // drag turns the head look, vertical drag tilts it up/down (owner control
-  // scheme). The board keeps its automatic ride line and trim; a swipe down
+  // After pop-up every drag direction only moves the LOOK: a horizontal drag
+  // turns the look proportionally to the swipe distance, a vertical drag tilts
+  // it up/down (owner control scheme). The board keeps its automatic ride
+  // line until the body and route slowly align to the look; a swipe down
   // (the prone sit-up / pivot sector) must never lie the rider down or sit
   // them up while standing on the wave.
   const active = input.active;
-  const lookX = active ? input.dirX * input.distance : 0;
   const lookY = active ? input.dirY * input.distance : 0;
-  const gazeLookYaw = active ? wrapAngle(lookX * params.gazeYawRange) : 0;
   // Standing eye line sits a little below the horizon so the board nose
   // leads the frame; pulling down looks all the way onto the deck and feet.
   const gazeTargetPitch = clamp(
@@ -522,6 +522,12 @@ function stepRidingSurfer(
     -0.12,
     1.2,
   );
+  // Lateral swipe distance in reference widths (owner steering model). The
+  // dead zone is a threshold, not a subtraction, so the look stays exactly
+  // proportional to the swipe distance above it.
+  const swipePx = active ? input.dx : 0;
+  const swipeWidths =
+    active && input.refPx > 0 && Math.abs(swipePx) >= DEAD_ZONE_PX ? swipePx / input.refPx : 0;
 
   const ridePrev = prev.riding ?? createRideState(t);
   const rideResult = stepRide(ridePrev, {
@@ -530,11 +536,13 @@ function stepRidingSurfer(
     x: prev.locomotion.x,
     z: prev.locomotion.z,
     yaw: prev.locomotion.yaw,
-    // Live steering (owner supplement): a brief look only sways the head;
-    // holding left/right carves the board and, past the exit angle for the
-    // grace window, confirms a deliberate kick-out. Vertical drags never trim.
+    // Live steering (owner steering model): the swipe turns the LOOK only;
+    // the body and the route follow it slowly at the config-derived
+    // alignment rate. Vertical drags never trim.
     gazeYaw: Math.PI,
-    steerInput: active ? clamp(lookX, -1, 1) : 0,
+    steerInput: active ? clamp(swipeWidths, -1, 1) : 0,
+    steerWidth: swipeWidths,
+    steerActive: active,
     trimInput: 0,
     wave,
     sample,
@@ -589,6 +597,10 @@ function stepRidingSurfer(
     // kick-out confirms), otherwise the normal glide decel applies.
     speedTauDown: Math.max(0.45, RIDE.decelTau * (1 - 0.65 * ride.overturnCue)),
     yawTau: RIDE.yawTau,
+    // Hard bound on the heading change in ONE step (owner steering model):
+    // the body/route may only ever turn at the config-derived alignment
+    // rate, so a huge swipe or a frame-time spike can never snap the board.
+    maxYawStep: ride.steering.alignRate * STEERING.maxStepDt,
   };
   const rawLocomotion = stepLocomotion(prev.locomotion, {
     intent,
@@ -613,13 +625,14 @@ function stepRidingSurfer(
     mode: "RIDING",
     catchPhase: "none",
     boardYaw: locomotion.yaw,
-    // The body follows the deliberate carve only (never the takeoff line or
-    // a casual camera sway); the drag stays a head-only glance on top. It
-    // also anticipates the board's trailing carve so gaze leads body and the
-    // body leads the board into the turn.
-    desiredYaw: wrapAngle(
-      Math.PI + ride.turnOffset + (ride.turnOffset - ride.boardTurn) * RIDE.carveLead,
-    ),
+    // Owner steering model: the LOOK leads (it is what the player aimed),
+    // the BODY follows the route that tracks the look slowly, and the board
+    // follows the body by inertia. Gaze leads, body leads board.
+    desiredYaw: ride.lookYaw,
+    bodyTargetYaw: ride.bodyTargetYaw,
+    // The body may only ever turn at the board+wave derived alignment rate:
+    // no swipe and no frame spike can snap the torso round.
+    maxBodyRate: ride.steering.alignRate,
     yawRate: locomotion.yawRate,
     speed: locomotion.speed,
     acceleration: locomotion.acceleration,
@@ -627,7 +640,10 @@ function stepRidingSurfer(
     maxTurnRate: params.turnRate,
     gazePitchTarget: gazeTargetPitch,
     trimTarget: 0,
-    glanceTarget: gazeLookYaw,
+    // The standing look is a HEAD/CAMERA offset on top of the base gaze: the
+    // camera pans where the player looks, while the body and the route only
+    // follow it slowly (the alignment rate). It never reaches the body chain.
+    glanceTarget: ride.lookOffset,
     sitTarget: 0,
     kickTarget: 0,
   });

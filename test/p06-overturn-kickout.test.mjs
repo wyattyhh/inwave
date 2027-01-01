@@ -1,23 +1,26 @@
 // p06 — over-turn kick-out ONLY (riding.ts live-steering path through the
 // full stepSurfer pipeline).
 //
-// The ONLY turn-driven way a ride ends is the deliberate over-turn kick-out:
-// the held look carries the board nose past the exit angle (2.0 rad = 114.6
-// deg off the ride line, owner band 110-130 deg), the nose must STAY past it
-// while the same-side look is still held for the grace window (0.5 s), and
-// only then does the kick-out confirm and carry the nose over the
+// The ONLY turn-driven way a ride ends is the deliberate over-turn kick-out.
+// Owner steering model (AGENTS.md 2027-01-01 16:12): a swipe moves the LOOK,
+// the route follows it slowly, and the kick-out needs the ALIGNED heading
+// (the route) past the exit angle (2.0 rad = 114.6 deg off the ride line,
+// owner band 110-130 deg) AND the over-turn held for the grace window
+// (0.5 s) while the player's over-turn input stays beyond the exit angle.
+// Only then does the kick-out confirm and carry the nose over the
 // shoulder/back onto calm water, where the rider lies down prone to paddle
 // back out MANUALLY. Anything below the exit angle — a carve or a cutback,
-// however deep or long — never lies the rider down, and re-centring inside
-// the grace window cancels the exit entirely.
+// however deep or long — never lies the rider down, and steering the look
+// back inside the exit angle inside the grace window cancels the exit.
+//
+// There is no auto re-centre, so the cancel is an explicit steering input:
+// the player must turn the look back, not just let go.
 //
 // Measured numbers (probe, reported to the owner):
 //   exit angle            2.0 rad = 114.6 deg (band 110-130 deg)
-//   nose at confirmation  ~2.26 rad = 129.5 deg (deep inside the band)
 //   grace                 kickoutGrace 0.5 s past the exit angle
-//   onset (threshold)     steerAngleMin 36 deg / steerLookOnly 0.35 s
-//   crossing time         ~2.75 s of a fully-saturated hold (dx 160 px)
-//   confirmation          ~3.25 s (grace honoured, >= 0.5 s past crossing)
+//   crossing time         the route needs ~3.5 s to walk a saturated look
+//                          (dx 160 px) out to the exit angle
 //   kick-out completes    ~1 frame+ after confirmation (kickoutBehind 1.4 m)
 
 import { test } from "node:test";
@@ -97,31 +100,39 @@ test("p06: a deep sustained carve that stays below the exit angle NEVER lies the
   assert.ok(maxNoseAngleDeg >= 60, `carve never developed (${maxNoseAngleDeg.toFixed(0)} deg) — test lost its teeth`);
 });
 
-test("p06: re-centring inside the grace window cancels the kick-out and the ride continues", () => {
+test("p06: steering the look back inside the exit angle cancels the kick-out and the ride continues", () => {
   const wave = makeWave();
   let { state, t, field } = startRiding(wave);
-  // Saturated hold until the nose is past the exit angle, then 0.25 s of
-  // grace (half the window), then re-centre.
+  // Saturated hold until the ALIGNED HEADING (the route) is past the exit
+  // angle and the over-turn is holding, then 0.25 s into the grace window
+  // (half of it).
   let crossedAt = null;
-  for (let i = 0; i < Math.round(6 / DT); i++) {
+  let heldAt = null;
+  for (let i = 0; i < Math.round(10 / DT); i++) {
     state = stepSurfer(state, deepLook(), DT, t, field, P).state;
     t += DT;
     if (state.mode !== "RIDING" && state.mode !== "TAKEOFF") {
-      assert.fail("nose crossed the exit angle but never re-centred — must not kick out");
+      assert.fail("the route reached the exit angle but the over-turn never held — test lost its teeth");
     }
-    if (crossedAt === null && state.riding.overAngle >= RIDE.kickoutExitAngle) crossedAt = i * DT;
-    if (crossedAt !== null && i * DT >= crossedAt + 0.25) break;
+    const r = state.riding;
+    if (crossedAt === null && Math.abs(r.steering.route) >= RIDE.kickoutExitAngle) crossedAt = i * DT;
+    if (crossedAt !== null && heldAt === null && r.steering.overHold > 0) heldAt = i * DT;
+    if (heldAt !== null && i * DT >= heldAt + 0.25) break;
   }
-  assert.ok(crossedAt !== null, "nose never crossed the exit angle — test lost its teeth");
+  assert.ok(crossedAt !== null, "the route never crossed the exit angle — test lost its teeth");
+  assert.ok(heldAt !== null, "the over-turn never started to hold — test lost its teeth");
   const graceCue = state.riding.overturnCue;
   assert.ok(graceCue > 0.05, `no readable grace cue built (${graceCue.toFixed(3)})`);
-  // Re-centre: the exit must cancel and the rider keeps riding.
+  // Steer the look back inside the exit angle: the hold must cancel at once
+  // and the rider keeps riding. (There is no auto re-centre, so the cancel is
+  // an explicit steering input - a counter-swipe that brings the look back
+  // inside the exit angle.)
   for (let i = 0; i < Math.round(1.5 / DT); i++) {
-    state = stepSurfer(state, idle(), DT, t, field, P).state;
+    state = stepSurfer(state, buildDragFrame(true, -70, 0, 180, VIEW), DT, t, field, P).state;
     t += DT;
     assert.equal(state.mode, "RIDING", "grace cancel must keep the ride alive");
-    assert.equal(state.riding.kickOut, null, "kick-out must not confirm after re-centring");
-    assert.equal(state.riding.overTime, 0, "overTime must reset once the nose re-centres");
+    assert.equal(state.riding.kickOut, null, "kick-out must not confirm after the cancel");
+    assert.equal(state.riding.overTime, 0, "the over-turn hold must reset once the look comes back");
     assert.equal(state.riding.exit, null, "no exit after a cancelled over-turn");
   }
 });

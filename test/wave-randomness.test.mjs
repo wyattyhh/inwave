@@ -24,6 +24,15 @@ function mean(values) {
   return values.reduce((s, v) => s + v, 0) / values.length;
 }
 
+function variance(values) {
+  const m = mean(values);
+  return values.reduce((s, v) => s + (v - m) ** 2, 0) / Math.max(1, values.length);
+}
+
+function std(values) {
+  return Math.sqrt(variance(values));
+}
+
 test("Rayleigh sampler matches theoretical moments, tail and scaling", () => {
   const scale = 1.5;
   const rng = rngFromSeed("rayleigh-stats");
@@ -196,8 +205,17 @@ test("two-level sets: level-1 bounds hold, lulls separate sets, per-wave draws s
   }
   assert.ok(Math.min(...lulls) > Math.max(...gaps), "lulls never overlap in-set gaps");
 
-  // Middle-of-set waves sit at the set peak: taller and better than the
-  // first/last set-edge waves.
+  // Within a set every wave shares one set baseline: one quality class,
+  // one direction, and geometry that moves only a little around the set
+  // baseline. Middle-of-set waves still read a touch taller than the edges
+  // (zero-mean within-set hump), without changing the long-run height mean.
+  // The fixed opening set (index 0) is the hand-built testing set; every
+  // randomized set after it is drawn from one level-1 baseline.
+  for (const setIndex of indices.slice(1, -1)) {
+    const group = groups.get(setIndex);
+    assert.equal(new Set(group.map((w) => w.quality)).size, 1, `set ${setIndex} shares one quality class`);
+    assert.equal(new Set(group.map((w) => w.peelDir)).size, 1, `set ${setIndex} shares one direction`);
+  }
   const byPos = { first: [], middle: [], last: [] };
   for (const w of waves) {
     const bucket =
@@ -207,9 +225,6 @@ test("two-level sets: level-1 bounds hold, lulls separate sets, per-wave draws s
   assert.ok(byPos.middle.length > 300, "middle waves sampled");
   assert.ok(mean(byPos.middle.map((w) => w.height)) > mean(byPos.first.map((w) => w.height)) * 1.05);
   assert.ok(mean(byPos.middle.map((w) => w.height)) > mean(byPos.last.map((w) => w.height)), "middle waves taller than last");
-  const goodShare = (arr) => arr.filter(isGoodWave).length / arr.length;
-  assert.ok(goodShare(byPos.middle) > goodShare(byPos.first), "middle waves better than first");
-  assert.ok(goodShare(byPos.middle) > goodShare(byPos.last), "middle waves better than last");
 });
 
 test("set energy bands heights and quality, seeded and deterministic", () => {
@@ -353,5 +368,91 @@ test("set randomness constants stay in the tunable research regime", () => {
       assert.equal(localGoodShare(g, 0), g);
       assert.equal(localGoodShare(g, 1), g);
     }
+  }
+});
+
+test("two-level baseline: waves vary small within a set, baselines change between sets", () => {
+  const params = cloneParams(DEFAULT_PARAMS);
+  const seeds = ["base-1", "base-2", "base-3", "base-4", "base-5", "base-6"];
+  const withinVar = {};
+  const totalVar = {};
+  const setMeans = {};
+  const fields = ["height", "period", "peelAngle", "peelSpeed", "shoulderLength", "coreWidth", "steepness", "consistency"];
+  for (const f of fields) {
+    withinVar[f] = [];
+    totalVar[f] = [];
+    setMeans[f] = [];
+  }
+  const dirWithin = [];
+  const dirAcross = new Set();
+  const qualityWithin = [];
+  const sizes = new Set();
+  const gapList = [];
+  const lullList = [];
+  for (const seed of seeds) {
+    const waves = generateWaves(params, rngFromSeed(seed), 2500, 20);
+    const groups = new Map();
+    for (const w of waves) {
+      if (!groups.has(w.setIndex)) groups.set(w.setIndex, []);
+      groups.get(w.setIndex).push(w);
+    }
+    const setIdx = [...groups.keys()].sort((a, b) => a - b).slice(1, -1);
+    for (const si of setIdx) {
+      const group = groups.get(si);
+      sizes.add(group.length);
+      dirWithin.push(new Set(group.map((w) => w.peelDir)).size);
+      qualityWithin.push(new Set(group.map((w) => w.quality)).size);
+      for (const w of group) dirAcross.add(w.peelDir);
+      for (const f of fields) {
+        const values = group.map((w) => w[f]);
+        const m = mean(values);
+        withinVar[f].push(mean(values.map((v) => (v - m) ** 2)));
+        setMeans[f].push(m);
+        totalVar[f].push(...values);
+      }
+    }
+    for (let i = 1; i < waves.length; i++) {
+      const gap = waves[i].arrival - waves[i - 1].arrival;
+      if (waves[i].setIndex === waves[i - 1].setIndex) gapList.push(gap);
+      else lullList.push(gap);
+    }
+  }
+  assert.ok(dirWithin.every((n) => n === 1), "direction is set-constant");
+  assert.equal(dirAcross.size, 2, "direction baseline varies between sets (left and right handers occur)");
+  assert.ok(qualityWithin.every((n) => n === 1), "quality class is set-constant");
+  assert.ok(sizes.size >= 3, "set sizes still vary");
+
+  for (const f of fields) {
+    const w = mean(withinVar[f]);
+    const t = variance(totalVar[f]);
+    const bw = variance(setMeans[f]);
+    assert.ok(
+      w / t < 0.05,
+      `${f}: within-set variance share ${(w / t).toFixed(3)} should be small (< 0.05)`,
+    );
+    assert.ok(
+      bw > w * 4,
+      `${f}: between-set baseline variance ${bw.toFixed(4)} should dominate within-set ${w.toFixed(4)}`,
+    );
+  }
+  // Small in absolute terms too: within-set height spread ~5% of the mean,
+  // period <0.5%, peel ~1 degree, width ~0.5 m.
+  const meanHeight = mean(totalVar.height);
+  assert.ok(Math.sqrt(mean(withinVar.height)) / meanHeight < 0.12, "within-set height std small vs mean");
+  assert.ok(Math.sqrt(mean(withinVar.period)) < 0.3, "within-set period std < 0.3 s");
+  assert.ok(Math.sqrt(mean(withinVar.peelAngle)) < 2, "within-set peel std < 2 deg");
+  assert.ok(Math.sqrt(mean(withinVar.shoulderLength)) < 2, "within-set shoulder std < 2 m");
+
+  // Intervals are not a metronome: in-set gaps and lulls are spread out, and
+  // lulls remain clearly longer than every in-set gap.
+  const cv = (arr) => std(arr) / mean(arr);
+  assert.ok(gapList.length > 5000 && lullList.length > 500);
+  assert.ok(cv(gapList) > 0.08, `in-set gap CV ${cv(gapList).toFixed(3)} (not a metronome)`);
+  assert.ok(cv(lullList) > 0.1, `lull CV ${cv(lullList).toFixed(3)} (not a metronome)`);
+  assert.ok(new Set(gapList.map((g) => g.toFixed(2))).size > 100, "in-set gaps vary continuously");
+  assert.ok(new Set(lullList.map((g) => g.toFixed(2))).size > 100, "lulls vary continuously");
+  assert.ok(Math.min(...lullList) > Math.max(...gapList), "every lull outlasts every in-set gap");
+  for (const l of lullList) {
+    assert.ok(l >= params.lullMin - 1e-9 && l <= params.lullMax + 1e-9, `lull ${l} in bounds`);
   }
 });

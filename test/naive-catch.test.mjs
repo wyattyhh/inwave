@@ -107,7 +107,13 @@ function runNaiveAttempt({ wave, trigger, angle, params = P }) {
   return caught;
 }
 
-const WAVES = generateWaves(P, rngFromSeed("naive-player"), 160, 20);
+// Two-level sets cluster each set around one level-1 baseline, so a single
+// 160-wave slice is only ~40 correlated sets and per-quality rates wobble by
+// a few points. Pool four independent seeds (1200 waves, 3600 attempts) so
+// the measured anchors are stable: exceptional ~96%, good ~75-78%, average
+// ~30-31%, closeout 0%.
+const SEEDS = ["naive-player", "alpha", "bravo", "charlie"];
+const WAVES = SEEDS.flatMap((seed) => generateWaves(P, rngFromSeed(seed), 300, 20));
 
 test("naive first-time player: per-quality catch rates hit the tuned targets", () => {
   const rng = rngFromSeed("naive-player:errors");
@@ -115,7 +121,7 @@ test("naive first-time player: per-quality catch rates hit the tuned targets", (
   for (const wave of WAVES) {
     const q = wave.quality;
     stats[q] ??= { caught: 0, total: 0 };
-    for (let k = 0; k < 8; k++) {
+    for (let k = 0; k < 3; k++) {
       const timingErr = range(rng, -1.2, 1.2);
       const angleErr = range(rng, -0.35, 0.35);
       const ok = runNaiveAttempt({

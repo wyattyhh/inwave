@@ -627,8 +627,20 @@ test("set-envelope groupiness: strong sets read as taller, better waves with lul
   assert.ok(byPosition.middle.length > 50, "middle waves sampled");
   assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.first.map((w) => w.height)), "middle waves bigger than first");
   assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.last.map((w) => w.height)), "middle waves bigger than last");
+  // Within a set all waves share the set baseline's quality class (the set
+  // is the level-1 draw; only small per-wave variation happens inside it).
+  const qualitiesBySet = new Map();
+  for (const w of pooled) {
+    if (w.setIndex === 0) continue; // fixed opening test set mixes good/exceptional by design
+    const key = `${w.seed}:${w.setIndex}`;
+    if (!qualitiesBySet.has(key)) qualitiesBySet.set(key, new Set());
+    qualitiesBySet.get(key).add(w.quality);
+  }
+  assert.ok(
+    [...qualitiesBySet.values()].every((classes) => classes.size === 1),
+    "each set shares one baseline quality class",
+  );
   const goodShare = (arr) => arr.filter(isGoodWave).length / arr.length;
-  assert.ok(goodShare(byPosition.middle) > goodShare(byPosition.first), "middle waves better than first");
 
   // Set envelope is continuous: heights and good share rise with envelope.
   const highEnv = pooled.filter((w) => w.envelope >= 0.7);

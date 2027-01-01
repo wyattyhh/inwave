@@ -139,7 +139,11 @@ test("waveCrestTimeAt and nextRideableWave pick the earliest wave with a rideabl
   assert.ok(later.arrival >= 40 - 2);
   assert.equal(nextRideableWave(waves, 500), null, "no wave once the field is empty");
 
-  const closeouts = waves.filter((w) => w.breakEnd - w.arrival < SCRIPT_CATCH.wallMin);
+  // Short waves still exist in the schedule, but two-level sets cluster each
+  // set around one baseline, so sample windows across a longer horizon than
+  // the opening few sets to see a short (weak/closeout/average) set.
+  const schedule = [0, 100, 200, 300, 400, 500].flatMap((t) => field.wavesAt(t));
+  const closeouts = schedule.filter((w) => w.breakEnd - w.arrival < SCRIPT_CATCH.wallMin);
   assert.ok(closeouts.length > 0, "the default schedule contains short waves to skip");
   assert.equal(nextRideableWave(closeouts, 0), null);
 });

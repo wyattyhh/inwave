@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import { DEFAULT_PARAMS, RIDE_CAMERA } from "../src/params.ts";
 import {
   aspectToOrientation,
+  adaptedRideFov,
   computeRideCameraFrame,
   createRideCameraState,
   projectPoint,
   rideCameraConfig,
   stepRideCamera,
 } from "../src/ride-camera.ts";
+import { RIDE_CAMERA_FRAME } from "../src/ride-camera.ts";
 import { createWave, waveCrestZ } from "../src/wave.ts";
 
 const P = { ...DEFAULT_PARAMS };
@@ -93,8 +95,15 @@ test("route2 camera: portrait and landscape configs use distinct look-ahead, fov
   assert.ok(Math.abs(landscape.config.lookAhead - P.camLookAheadLandscape) < 1e-9);
   assert.ok(Math.abs(portrait.config.lookAhead - P.camLookAheadPortrait) < 1e-9);
   assert.ok(landscape.config.lookAhead > portrait.config.lookAhead, "landscape looks further ahead");
+  // The designed per-orientation vertical FOV is unchanged; the used FOV is
+  // the designed one adapted to the viewport aspect (the phone framing fix),
+  // so portrait widens vertically to keep a sensible horizontal FOV.
+  assert.ok(Math.abs(landscape.config.baseFov - RIDE_CAMERA.fovLandscape) < 1e-9);
+  assert.ok(Math.abs(portrait.config.baseFov - RIDE_CAMERA.fovPortrait) < 1e-9);
   assert.ok(Math.abs(landscape.config.fov - RIDE_CAMERA.fovLandscape) < 1e-9);
-  assert.ok(Math.abs(portrait.config.fov - RIDE_CAMERA.fovPortrait) < 1e-9);
+  assert.ok(Math.abs(portrait.config.fov - adaptedRideFov(RIDE_CAMERA.fovPortrait, PORTRAIT)) < 1e-9);
+  assert.ok(portrait.config.fov >= RIDE_CAMERA.fovPortrait, "portrait never narrows the vertical framing");
+  assert.ok(portrait.config.hfov >= RIDE_CAMERA_FRAME.minHFOV, "portrait keeps the horizontal fov floor");
   assert.ok(portrait.config.fov > landscape.config.fov, "portrait has a wider vertical framing");
   assert.ok(landscape.config.damping < portrait.config.damping, "landscape follows tighter");
   assert.ok(landscape.config.safeMargin > 0.5 && portrait.config.safeMargin > 0.5);
@@ -114,9 +123,10 @@ test("route2 camera: portrait and landscape configs use distinct look-ahead, fov
     assert.ok(o >= last - 1e-9, "orientation mapping must be monotonic");
     last = o;
   }
-  // fov interpolates smoothly around square.
-  const mid = rideCameraConfig(P, aspectToOrientation(1));
-  assert.ok(mid.fov > landscape.config.fov && mid.fov < portrait.config.fov);
+  // fov interpolates smoothly around square (at a square viewport the aspect
+  // adaptation is inert, so the orientation blend alone drives the fov).
+  const mid = rideCameraConfig(P, aspectToOrientation(1), 1);
+  assert.ok(mid.fov > landscape.config.fov && mid.fov < portrait.config.baseFov);
 });
 
 test("route2 camera: landscape framing keeps rider, pocket and upcoming face inside the safe area", () => {

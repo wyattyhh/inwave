@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cut the blue liquid letters out of assets/logo-source-wyatt.jpg and
+"""Cut the blue liquid letters out of assets/logo-source-wyatt.png and
 regenerate every logo surface from that one cutout:
 
   assets/logo-cutout.png   full-res transparent cutout (source of truth)
@@ -9,12 +9,9 @@ regenerate every logo surface from that one cutout:
   public/apple-touch-icon.png  180px, solid Night ground
   public/og-image.png      1200x630 share image
 
-Wyatt's own finished logo on a white ground (2027-01-02). The matte is
-blueness (B - R) thresholded, holes filled except large low-blue
-counters (the A hole stays transparent). The alpha edge is a smooth
-signed-distance feather biased slightly inward so no pale fringe or
-shadow halo survives, and fringe colours are pulled to the nearest
-solid interior colour.
+Wyatt's own finished logo, supplied as a transparent PNG (2027-01-02,
+sent zipped so the alpha survived). His alpha is used exactly as-is;
+the cutout step only trims to the alpha bounding box.
 
 Requires: pip install pillow numpy scipy
 Run:  python3 scripts/generate-logo-assets.py
@@ -34,43 +31,7 @@ TEAL_SEA = (14, 122, 138)  # #0e7a8a
 
 
 def cutout() -> Image.Image:
-    arr = np.asarray(
-        Image.open(ROOT / "assets/logo-source-wyatt.jpg").convert("RGB")
-    ).astype(np.float32)
-    blue = arr[..., 2] - arr[..., 0]
-
-    core = ndimage.binary_closing(blue > 22, structure=np.ones((5, 5)))
-    filled = ndimage.binary_fill_holes(core)
-    holes = filled & ~core
-    lab, n = ndimage.label(holes)
-    for i in range(1, n + 1):
-        m = lab == i
-        if m.sum() > 100 and blue[m].mean() < 6:
-            filled[m] = False
-    lab, n = ndimage.label(filled)
-    sizes = ndimage.sum(filled, lab, range(1, n + 1))
-    keep = np.isin(lab, [i + 1 for i, s in enumerate(sizes) if s > 400])
-    keep = ndimage.binary_opening(keep, structure=np.ones((3, 3)))
-    keep = ndimage.binary_closing(keep, structure=np.ones((3, 3)))
-    lab, n = ndimage.label(keep)
-    sizes = ndimage.sum(keep, lab, range(1, n + 1))
-    keep = np.isin(lab, [i + 1 for i, s in enumerate(sizes) if s > 400])
-
-    din = ndimage.distance_transform_edt(keep)
-    dout = ndimage.distance_transform_edt(~keep)
-    signed = din - dout
-    alpha = np.clip((signed - 1.1) / 2.0, 0, 1)
-    alpha = alpha * alpha * (3 - 2 * alpha)
-    alpha = ndimage.gaussian_filter(alpha, 0.6)
-
-    solid = din > 5
-    _, inds = ndimage.distance_transform_edt(~solid, return_indices=True)
-    nearest = arr[inds[0], inds[1]]
-    band = np.clip(1 - (din - 1.1) / 5, 0, 1)[..., None]
-    fg = arr * (1 - band * 0.9) + nearest * (band * 0.9)
-    fg = np.where(solid[..., None], arr, fg)
-
-    img = Image.fromarray(np.dstack([fg, alpha * 255]).astype(np.uint8), "RGBA")
+    img = Image.open(ROOT / "assets/logo-source-wyatt.png").convert("RGBA")
     bbox = img.getchannel("A").getbbox()
     pad = 12
     return img.crop((

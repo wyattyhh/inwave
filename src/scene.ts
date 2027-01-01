@@ -18,6 +18,21 @@ import {
   type BodyFollowState,
 } from "./body-follow.ts";
 import {
+  BODY_LIMBS,
+  DECK_TOP_Y,
+  TORSO_CAPSULE,
+  blendedLegAnchors,
+  deckSurfaceY,
+  seatedBodyPose,
+  standingBodyPose,
+  type LegAnchors,
+  type SeatedBodyPose,
+  type StandingBodyPose,
+  type Vec3Like,
+} from "./body-pose.ts";
+export { DECK_TOP_Y, deckSurfaceY, seatedBodyPose } from "./body-pose.ts";
+export type { SeatedBodyPose } from "./body-pose.ts";
+import {
   type Params,
   type Palette,
   type WaveField,
@@ -1174,7 +1189,7 @@ function makeDeckTexture(): THREE.CanvasTexture {
       ctx.shadowBlur = 6;
       ctx.shadowOffsetY = 3;
       ctx.globalAlpha = 0.92;
-      ctx.drawImage(logoImg, 66, 250, 380, 111);
+      ctx.drawImage(logoImg, 66, 258, 380, 95);
       ctx.restore();
       if (deckTexture) deckTexture.needsUpdate = true;
     };
@@ -1290,83 +1305,7 @@ export function ridingEye(
   };
 }
 
-/**
- * Deck top height in boardGroup-local coordinates (boardMesh.position.y 0.028
- * + extrusion depth 0.055 + bevel 0.016 + the same nose/tail rocker the
- * welded board geometry uses). Every seated body anchor is expressed relative
- * to THIS surface, never to the water surface: the rider sits on the board,
- * so when the board pitches or heaves on a wave the knees, feet, shins and
- * hands ride with the deck instead of sinking through it.
- */
-export const DECK_TOP_Y = 0.099;
 
-export function deckSurfaceY(lz: number): number {
-  const halfL = BOARD_DIMS.length / 2;
-  const noseT = Math.max(0, Math.min(1, (-lz - halfL * 0.55) / (halfL * 0.45)));
-  const tailT = Math.max(0, Math.min(1, (lz - halfL * 0.62) / (halfL * 0.38)));
-  return (
-    DECK_TOP_Y +
-    0.06 * (0.5 - 0.5 * Math.cos(noseT * Math.PI)) +
-    0.02 * tailT * tailT
-  );
-}
-
-/**
- * Full sitting pose at the head camera, in board-local metres. Pure so both
- * the renderer and the frustum assertions read the exact same numbers.
- *
- * Layout (nose is -z): hips just forward of centre, knees bent up ~0.29 m
- * above the deck, shins descending to flat feet planted on the deck ahead of
- * the knees, hands gripping the rails beside the shins, and a low torso whose
- * bottom edge sits under the sight line. Everything stays above the deck at
- * every board pitch/heave; the camera is set back over the hips and eases
- * back a little more when the board tilts so the thighs never fall out of the
- * bottom of either the portrait or landscape frustum.
- */
-export interface SeatedBodyPose {
-  hipX: number; hipY: number; hipZ: number;
-  kneeX: number; kneeY: number; kneeZ: number;
-  ankleX: number; ankleY: number; ankleZ: number;
-  footX: number; footY: number; footZ: number; footYaw: number; footScale: number;
-  torsoY: number; torsoZ: number; torsoRotX: number;
-  eyeY: number; eyeZ: number; framingPitch: number; fovWiden: number;
-  /** Bottom of the extruded foot geometry at footScale (sole offset). */
-  footSoleOffset: number;
-}
-
-export function seatedBodyPose(portrait: boolean, boardPitch = 0): SeatedBodyPose {
-  const p = Math.max(-0.3, Math.min(0.6, boardPitch));
-  const hipZ = -0.02;
-  const kneeZ = -0.24;
-  const ankleZ = -0.48;
-  const footZ = -0.62;
-  const footScale = 0.86;
-  const footSoleOffset = 0.094 * footScale;
-  return {
-    hipX: 0.085, hipY: deckSurfaceY(hipZ) + 0.16, hipZ,
-    kneeX: portrait ? 0.125 : 0.21,
-    kneeY: deckSurfaceY(kneeZ) + 0.29, kneeZ,
-    // Feet tuck inward on the deck between the thighs, so the shins angle
-    // down-and-in from the raised knees and both feet read clearly on the
-    // board instead of being occluded behind the thighs.
-    ankleX: portrait ? 0.12 : 0.16,
-    ankleY: deckSurfaceY(ankleZ) + 0.08, ankleZ,
-    footX: portrait ? 0.10 : 0.135,
-    footY: deckSurfaceY(footZ) + 0.004 - footSoleOffset,
-    footZ,
-    footYaw: -0.18, footScale, footSoleOffset,
-    torsoY: 0.215, torsoZ: -0.01, torsoRotX: -0.45,
-    // Eye sits back over the hips; extra setback on tilted boards keeps the
-    // hip -> thigh -> knee chain below the horizon and inside the frustum.
-    eyeY: 0.68,
-    eyeZ: 0.20 + Math.abs(p) * 0.15,
-    // framingPitch is added on top of the gameplay gaze target (0.36 sitting);
-    // board pitch tilts the body under a level head, so look slightly further
-    // down while the nose is high to keep the knees in frame.
-    framingPitch: 0.12 + p * 0.15,
-    fovWiden: 12,
-  };
-}
 
 // The camera rides the board, which can face seaward, turn through 90 degrees
 // or end up facing shore (+z). The sea grid therefore surrounds the lineup:

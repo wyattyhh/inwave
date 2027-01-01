@@ -769,10 +769,6 @@ function boot(): void {
         turnRate: loco.yawRate,
         effort: loco.effort,
         popUp: pose.popUp,
-        // Arm stroke cadence command per side (the input cadence; never
-        // board-derived). The scene's per-arm state alternates them; a
-        // one-sided value would stroke only that arm (src/arm-stroke.ts).
-        armRates: { left: loco.armRate, right: loco.armRate },
       });
       scene.setSurferState({
         x: loco.x,

@@ -140,28 +140,6 @@ with the merge report.
   are the only way to move (>= 1.0 m per 3 s of strokes).
 - Gotchas: any auto-return is a FAIL, however convenient.
 
-## Camera/arm decoupling + gimbal (AGENTS.md 2027-01-01 18:24)
-- Player: standing swipe sets the look angle (no spring-back) and the body
-  aligns to it; the turn-around rotates the camera with the body; paddling
-  arms stroke at the input cadence (alternating, one-sided input strokes one
-  arm); standing/riding view is a chicken-head gimbal (horizon level under
-  board roll/pitch/bob).
-- Drive: `test/gimbal-decouple.test.mjs` (9 cases: angular velocity,
-  horizon stability, arm-input rate).
-- Proof (stated tolerances): velocity toward the old angle after release
-  <= 0.01 rad/s and look holds the set angle within 0.02 rad; route/body
-  converges to the set angle within 0.02 rad with |routeVel| <= 0.01 rad/s;
-  camera yaw velocity within 0.05 rad/s of the body's in a turn (monotone,
-  overshoot <= 0.01 rad at turn end); standing horizon roll error <= 0.02 rad
-  and pitch error <= 0.02 rad under board roll/pitch perturbation; arm stroke
-  rate within 0.02 strokes/s of the input cadence regardless of board
-  velocity/inertia (bit-identical phase trajectories across board-speed
-  scenarios), one side's input leaves the other side's trajectory
-  bit-identical.
-- Gotchas: the discrete sqrt-brake law chattered around the alignment target
-  (±0.02 rad/s limit cycle) until the trapezoidal settle fix — assert
-  |routeVel| at rest, not just position.
-
 ## Time of day / night
 - Player: browser clock sets scene; night is moonlight + stars, brightness floor.
 - Drive: `?time=` overrides (noon / sunset / night) + player view.

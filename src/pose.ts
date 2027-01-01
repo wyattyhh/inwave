@@ -63,7 +63,7 @@ export interface PoseState {
   paddleBlend: number;
   /** Smoothed actual movement effort 0..1.5. */
   effort: number;
-  /** Continuous stroke phase driven by the input cadence (never a fixed loop). */
+  /** Continuous, speed/effort-dependent stroke phase (never a fixed loop). */
   strokePhase: number;
   /** Smoothed actual yaw rate for arms/camera (rad/s). */
   turnRate: number;
@@ -136,14 +136,6 @@ export interface PoseStepInput {
   waveArmTarget?: number;
   /** Which arm waves: -1 = left, +1 = right, 0 = none. */
   waveArmSide?: -1 | 0 | 1;
-  /**
-   * Arm stroke cadence command (strokes/s) from the input layer
-   * (`LocomotionState.armRate`). The stroke phase advances at this rate
-   * exactly — decoupled from board speed/acceleration/inertia (AGENTS.md
-   * "Camera/arm decoupling + gimbal"). Omitted: effort-only fallback (still
-   * no board-speed term).
-   */
-  strokeRate?: number | undefined;
 }
 
 export const GAZE_TAU = 0.1;
@@ -195,15 +187,6 @@ export const BODY_VEL_TAU = 0.12;
  * motion C2-smooth at every frame rate (docs/movement-inertia.md).
  */
 export const BODY_MAX_JERK = 300;
-/**
- * Arrival settle dust band for the rate-limited body follower (rad, rad/s):
- * the trapezoidal step below makes the discrete brake law exact; this only
- * mops up sub-quantum dust so the body rests at the set angle with exactly
- * zero alignment velocity (AGENTS.md "Camera/arm decoupling + gimbal": body
- * aligns slowly to the set angle, then stays there).
- */
-export const BODY_SETTLE_ANGLE = 0.0002;
-export const BODY_SETTLE_RATE = 0.002;
 export const GAZE_PITCH_CASCADE_TAU = 0.09;
 export const POPUP_RISE_CASCADE_TAU = 0.36;
 export const POPUP_FALL_CASCADE_TAU = 0.55;
@@ -356,17 +339,10 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     const vDes = Math.sign(err) * Math.min(bodyRate, brake);
     const aDes = clamp((vDes - prevBodyVel) / BODY_VEL_TAU, -maxAccel, maxAccel);
     const acc = prevBodyAcc + clamp(aDes - prevBodyAcc, -BODY_MAX_JERK * stepDt, BODY_MAX_JERK * stepDt);
-    let vel = prevBodyVel + acc * stepDt;
-    // Arrival settle: mop up sub-quantum dust so the body rests at the set
-    // angle with exactly zero alignment velocity (no limit cycle).
-    if (Math.abs(err) <= BODY_SETTLE_ANGLE && Math.abs(vel) <= BODY_SETTLE_RATE) {
-      vel = 0;
-    }
+    const vel = prevBodyVel + acc * stepDt;
     bodyVel = vel;
-    bodyAcc = vel === 0 ? 0 : acc;
-    // Trapezoidal step (exact constant-acceleration integration): the brake
-    // law arrives at the target exactly instead of chattering around it.
-    bodyYaw = wrapAngle(prev.bodyYaw + ((prevBodyVel + vel) / 2) * stepDt);
+    bodyAcc = acc;
+    bodyYaw = wrapAngle(prev.bodyYaw + vel * stepDt);
     // Keep the smoothing state in step with the value the body actually took,
     // so handing the body back to the cascade (ride end) is continuous.
     bodyStage = { s1: bodyYaw, s2: bodyYaw, last: bodyYaw };
@@ -443,15 +419,8 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const blendTarget = input.mode === "TAKEOFF" ? 0 : clamp((eNorm - 0.05) / 0.27, 0, 1);
   const paddleBlend = prev.paddleBlend + (blendTarget - prev.paddleBlend) * (1 - Math.exp(-dt / 0.8));
 
-  // Phase velocity is the INPUT cadence (the arm rate command), never a
-  // board-speed/effort mix (AGENTS.md "Camera/arm decoupling + gimbal": arms
-  // match player input rate directly, decoupled from board inertia). With no
-  // cadence command supplied an effort-only fallback keeps the motion alive —
-  // still decoupled from board speed.
-  const freq =
-    input.strokeRate !== undefined && Number.isFinite(input.strokeRate)
-      ? Math.max(0, input.strokeRate)
-      : (0.24 + 0.2 * eNorm) * (0.22 + 0.78 * paddleBlend);
+  // Phase velocity varies continuously with actual speed/effort; no fixed clip.
+  const freq = (0.24 + 0.2 * eNorm + 0.05 * input.speed) * (0.22 + 0.78 * paddleBlend);
   const strokePhase = (prev.strokePhase + dt * freq) % 1;
 
   return {

@@ -321,10 +321,7 @@ for (const [label, dts] of FIXED) {
     assert.ok(m.speed.maxStep <= 6.8 * dtMax + 1e-6,
       `${label}: speed step ${m.speed.maxStep.toFixed(4)} <= ${(6.8 * dtMax).toFixed(4)}`);
     // Pose stroke phase advances smoothly too (radians of the 0..1 cycle).
-    // Pose stroke phase advances at the INPUT cadence (never board speed),
-    // bounded by the max cadence — the same cap the locomotion phase asserts.
-    assert.ok(m.poseStrokePhase.maxV <= STROKE_RATE_MAX * 1.001 + 1e-9,
-      `${label}: pose stroke phase rate ${m.poseStrokePhase.maxV.toFixed(3)} <= ${STROKE_RATE_MAX}`);
+    assert.ok(m.poseStrokePhase.maxV < 1.0, `${label}: pose stroke phase rate ${m.poseStrokePhase.maxV.toFixed(3)}`);
   });
 }
 

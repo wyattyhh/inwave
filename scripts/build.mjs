@@ -1,7 +1,8 @@
 import { build } from "esbuild";
-import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
+import { copyPublicAssets } from "./public-assets.mjs";
 import { entryOutput, initialOutputs, injectModulePreload } from "./bundle-report.mjs";
 
 // Owner-approved budget (decisions/2026-12-30-threejs.md):
@@ -13,21 +14,14 @@ export const BUDGET_GZIP_BYTES = 300 * 1024;
 const LAZY_ENTRIES = ["src/tune.ts", "src/audio.ts", "src/script-test.ts", "src/monkey.ts"];
 
 // Static public assets (favicon SVG/PNGs, apple-touch-icon, og-image) are
-// copied verbatim into dist/ — they are browser/crawler-fetched files, not
-// part of the JS gzip budget.
-async function copyPublic() {
-  try {
-    for (const entry of await readdir("public")) {
-      await copyFile(`public/${entry}`, `dist/${entry}`);
-    }
-  } catch {
-    // no public/ directory — nothing to copy
-  }
-}
+// copied into dist/ — they are browser/crawler-fetched files, not part of
+// the JS gzip budget. Binary assets travel in the repo as base64 sidecars
+// (public/<name>.b64) because the repository is pushed through a text-only
+// GitHub transport; they are decoded back to their exact bytes here.
 
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist", { recursive: true });
-await copyPublic();
+await copyPublicAssets();
 const result = await build({
   entryPoints: ["src/main.ts"],
   bundle: true,

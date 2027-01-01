@@ -3,6 +3,7 @@ import { paramsFromSearch } from "./params.ts";
 import type { Params } from "./wave.ts";
 import { paletteAt, type Palette, type Rgb } from "./time-color.ts";
 import { createScene } from "./scene.ts";
+import { loadLogoImage, loadLogoImageWithin } from "./logo-asset.ts";
 import { PointerDrag } from "./input.ts";
 import { createSurfer, setOutcomeOverride, stepSurfer } from "./surfer.ts";
 import {
@@ -342,7 +343,7 @@ function isControlTarget(target: EventTarget | null): boolean {
   return typeof Element !== "undefined" && target instanceof Element && target.closest("a,button,input,textarea,select,label") !== null;
 }
 
-function boot(): void {
+async function boot(): Promise<void> {
   mark("inwave:boot");
   const search = new URLSearchParams(location.search);
   const params: Params = paramsFromSearch(location.search);
@@ -468,7 +469,18 @@ function boot(): void {
   // ?monkey=1: third-person monkey surfer prototype riding the same wave,
   // physics, input and state machine; the default first-person view is unchanged.
   const monkeyMode = search.has("monkey");
-  const scene = createScene(canvas, params, { monkey: monkeyMode });
+  // The deck carries the logo. The raster is preloaded in index.html, so it
+  // is normally already in the HTTP cache by the time the bundle parsed;
+  // we wait a bounded moment for it so the mark is on the board in the
+  // first frame, and if it is still late we paint it in when it lands
+  // rather than holding the whole boot hostage to one static file.
+  const logoImage = await loadLogoImageWithin(1500);
+  const scene = createScene(canvas, params, { monkey: monkeyMode, logoImage });
+  if (!logoImage) {
+    void loadLogoImage().then((late) => {
+      if (late) scene.applyDeckLogo(late);
+    });
+  }
   const drag = new PointerDrag(canvas);
   let surfer = createSurfer();
 
@@ -896,5 +908,5 @@ function boot(): void {
 
 // Tests import the pure classes above; only a real browser boots the game.
 if (typeof document !== "undefined" && typeof location !== "undefined") {
-  boot();
+  void boot();
 }

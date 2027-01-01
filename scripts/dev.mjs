@@ -1,16 +1,13 @@
 import { context } from "esbuild";
-import { copyFile, mkdir, readdir } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
+import { copyPublicAssets } from "./public-assets.mjs";
 
 await mkdir("dist", { recursive: true });
 await copyFile("index.html", "dist/index.html");
-// Static public assets (favicons, og-image) for the dev preview.
-try {
-  for (const entry of await readdir("public")) {
-    await copyFile(`public/${entry}`, `dist/${entry}`);
-  }
-} catch {
-  // no public/ directory yet
-}
+// Static public assets (favicons, og-image) for the dev preview. Binary
+// assets travel as base64 sidecars and are decoded by the same helper the
+// production build uses, so the dev preview serves identical bytes.
+await copyPublicAssets();
 
 const ctx = await context({
   entryPoints: ["src/main.ts"],

@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no">
+<title>inwave</title>
+<meta name="description" content="Somewhere in the wave. A first-person surf-selection game: judge waves by glitter, turn, paddle, ride the shoulder. No score, no failure.">
+<meta name="theme-color" content="#062a3a">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" sizes="16x16" href="./favicon-16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<meta property="og:title" content="inwave">
+<meta property="og:description" content="Somewhere in the wave. A first-person surf-selection game: judge waves by glitter, turn, paddle, ride the shoulder. No score, no failure.">
+<meta property="og:image" content="https://inwave.cc/og-image.png">
+<meta property="og:image:alt" content="inwave — the Zilla Slab wordmark with a wave-curl i-dot, blue to pink on deep teal">
+<meta property="og:url" content="https://inwave.cc/">
+<meta property="og:type" content="website">
+<style>
+  /* Brand design tokens — docs/brand.md §2 and §10. One place to re-theme chrome. */
+  :root {
+    --iw-night: #062a3a;
+    --iw-teal-deep: #0a4a63;
+    --iw-teal-sea: #0e7a8a;
+    --iw-blue: #59b8c4;
+    --iw-pink: #f2a5b8;
+    --iw-gold: #efc57e;
+    --iw-foam: #f2f8f5;
+    --iw-foam-soft: rgba(242, 248, 245, 0.92);
+    --iw-foam-bright: rgba(242, 248, 245, 0.95);
+    --iw-foam-dim: rgba(242, 248, 245, 0.66);
+    --iw-hairline: rgba(242, 248, 245, 0.28);
+    --iw-hairline-strong: rgba(242, 248, 245, 0.5);
+    --iw-hairline-dim: rgba(242, 248, 245, 0.18);
+    --iw-shadow: rgba(2, 18, 28, 0.55);
+    --iw-shadow-soft: rgba(2, 18, 28, 0.32);
+    --iw-shadow-deep: rgba(2, 18, 28, 0.7);
+    --iw-hint-bg: rgba(4, 26, 36, 0.44);
+    --iw-toggle-bg: rgba(6, 42, 58, 0.24);
+    --iw-toggle-bg-hover: rgba(6, 42, 58, 0.38);
+    --iw-panel-bg: rgba(6, 42, 58, 0.86);
+    --iw-panel-bg-strong: rgba(6, 42, 58, 0.94);
+    --iw-select-bg: rgba(14, 122, 138, 0.45);
+    --iw-select-bg-hover: rgba(14, 122, 138, 0.72);
+    --iw-btn-bg: rgba(14, 122, 138, 0.55);
+    --iw-gradient: linear-gradient(100deg, var(--iw-blue), var(--iw-pink));
+    /* Corner identity: one quiet Night-mist pill under a single foam layer.
+       At 0.68 alpha over pure white foam the composite still clears AA
+       (foam 0.92 text = 5.2:1; wordmark foam = 5.8:1), so noon glitter,
+       sunset ember and night water all read the same. */
+    --iw-corner-bg: rgba(4, 26, 36, 0.68);
+    --iw-corner-edge: rgba(242, 248, 245, 0.16);
+    --iw-corner-text: rgba(242, 248, 245, 0.92);
+    /* Pre-paint splash tokens (loading gradient before the WebGL first
+       frame): the head script re-themes them by local time of day to match
+       the scene's palette anchors (src/time-color.ts), and main.ts replaces
+       them with the exact palette before the first frame is drawn. One
+       source of truth, so the entry is a dissolve and not a colour cut. */
+    --iw-splash-top: #193248;
+    --iw-splash-mid: #32596b;
+    --iw-splash-bot: #3e7682;
+  }
+  /* Lock the document to the viewport: no page scroll, rubber-band or pull-to-refresh
+     on iOS Safari in either orientation. The canvas fills the fixed body edge to edge. */
+  html { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none;
+    background: linear-gradient(180deg, var(--iw-splash-top), var(--iw-splash-mid) 55%, var(--iw-splash-bot)); }
+  body { position: fixed; inset: 0; margin: 0; width: 100%; height: 100%; overflow: hidden; overflow: clip;
+    overscroll-behavior: none; touch-action: none;
+    background: linear-gradient(180deg, var(--iw-splash-top), var(--iw-splash-mid) 55%, var(--iw-splash-bot));
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;
+    outline: none; -webkit-user-drag: none;
+    /* Entry stability: the canvas stays transparent until the first frame has
+       actually been drawn (main.ts adds .is-ready once the scene has rendered),
+       then dissolves over the clock-matched splash gradient. A visible canvas
+       that has not drawn yet pops over the gradient and reads as a flash. */
+    opacity: 0; transition: opacity 400ms ease; }
+  #scene.is-ready { opacity: 1; }
+  /* Corner identity (brand.md §6): inwave wordmark + GitHub + Wyatt, read as
+     one inline lockup. A single flat Night-mist pill (no blur, no radial fade,
+     no drop-shadow copy) sits behind one crisp foam layer, so the mark reads
+     cleanly over bright noon foam, sunset ember and night water alike — no
+     ghosting, no double layer. */
+  #corner { position: fixed; left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: max(10px, env(safe-area-inset-bottom, 0px)); z-index: 20;
+    display: inline-flex; align-items: center; gap: 0.42em;
+    box-sizing: border-box; padding: 3px 11px 4px;
+    border-radius: 999px; border: 1px solid var(--iw-corner-edge);
+    background: var(--iw-corner-bg);
+    color: var(--iw-corner-text); font: 400 11px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    letter-spacing: 0.08em; white-space: nowrap; pointer-events: none; }
+  /* Wordmark: the real Zilla Slab SemiBold letterforms with the wave-curl
+     i-dot, as one inline SVG vector layer (generated from the OFL font; no
+     webfont is loaded — see docs/brand.md §1). One clean foam fill at rest:
+     no filter, no offset or blurred ghost copy. */
+  #corner .wordmark { display: block; flex: 0 0 auto; line-height: 0; }
+  #corner .wordmark svg { display: block; width: clamp(88px, 18vw, 108px); height: auto; aspect-ratio: 3166 / 818; }
+  #corner a { color: inherit; text-decoration: none; pointer-events: auto; touch-action: manipulation; }
+  #corner a:hover, #corner a:focus-visible { color: var(--iw-foam-bright); outline: none; }
+  #corner a:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+  #hint { position: fixed; left: 50%; bottom: calc(54px + env(safe-area-inset-bottom, 0px)); z-index: 15;
+    transform: translate(-50%, 4px); opacity: 0; box-sizing: border-box;
+    width: max-content; max-width: calc(100vw - 28px);
+    /* Fade-out: crisp and complete before main.ts removes the element (1650ms). */
+    transition: opacity 900ms ease, transform 900ms ease;
+    color: var(--iw-foam-soft); font: 400 12px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    letter-spacing: 0.06em; white-space: normal; text-align: center; pointer-events: none;
+    text-shadow: 0 1px 3px var(--iw-shadow-deep), 0 0 10px var(--iw-shadow-soft);
+    padding: 6px 14px; border-radius: 999px; background: var(--iw-hint-bg); }
+  /* Fade-in only: let the calm sea land first (1000ms), then rise gently to be
+     fully legible by 2.1s. The delay lives only in the visible state, so
+     dismissing on the first drag starts immediately. */
+  #hint.is-visible { opacity: 1; transform: translate(-50%, 0);
+    transition: opacity 1100ms ease 1000ms, transform 1100ms ease 1000ms; }
+  #sound-toggle { position: fixed; right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: max(8px, env(safe-area-inset-bottom, 0px)); z-index: 21;
+    width: 36px; height: 36px; padding: 0; border-radius: 50%;
+    border: 1px solid var(--iw-hairline); background: var(--iw-toggle-bg);
+    color: var(--iw-foam-dim); cursor: pointer; touch-action: manipulation;
+    box-shadow: 0 1px 3px var(--iw-shadow);
+    display: grid; place-items: center; transition: color 0.25s ease, border-color 0.25s ease, background 0.25s ease; }
+  #sound-toggle:hover, #sound-toggle:focus-visible { color: var(--iw-foam-bright);
+    border-color: var(--iw-hairline-strong); background: var(--iw-toggle-bg-hover); outline: none; }
+  #sound-toggle svg { width: 20px; height: 20px; display: block; }
+  #sound-toggle .sound-on { display: none; }
+  #sound-toggle[data-sound="on"] .sound-on { display: block; }
+  #sound-toggle[data-sound="on"] .sound-off { display: none; }
+  #sound-toggle[data-sound="on"] { color: var(--iw-foam-soft); border-color: var(--iw-hairline-strong); }
+  @media (max-width: 520px) {
+    #corner { font-size: 10.5px; letter-spacing: 0.06em; padding: 4px 10px 5px; }
+    #corner .wordmark svg { width: clamp(80px, 22vw, 96px); }
+    #hint { font-size: 12px; letter-spacing: 0.05em; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  }
+  /* Short landscape phones: the hint pill sits at 46px from the bottom, so the
+     corner tightens to stay fully below it (and clear of the sound toggle). */
+  @media (max-height: 460px) and (orientation: landscape) {
+    #corner { bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 3px 10px 4px; }
+    #corner .wordmark svg { width: clamp(72px, 13vw, 84px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #hint, #sound-toggle { transition: none; }
+    #scene { transition: none; }
+  }
+</style>
+<script>
+// Splash beauty pass: the loading gradient and the browser theme colour
+// follow the local clock, so the first paint already sits in the right
+// atmosphere and the canvas dissolves in on a matching scene (the palette in
+// src/time-color.ts follows the same clock). Five buckets mirror the
+// palette anchors: deep night / dawn / day / dusk / late-dusk ember.
+// The hexes below are the palette anchors converted to display sRGB;
+// main.ts re-applies the exact palette before the first frame is drawn.
+// Runs synchronously in <head> so there is no wrong-colour flash.
+(function () {
+  var d = new Date();
+  var h = d.getHours() + d.getMinutes() / 60;
+  // [splash top, mid, bottom, theme-color]
+  var t = null;
+  if (h < 5.4 || h >= 21) t = ["#193248", "#32596b", "#3e7682", "#2b5360"]; // deep night
+  else if (h < 7.4) t = ["#557e97", "#dfb897", "#597c7c", "#275969"];       // dawn amber
+  else if (h < 16.6) t = ["#2976bd", "#bce2eb", "#2b99b3", "#19678a"];      // day azure/teal
+  else if (h < 19.2) t = ["#576f89", "#f9ba76", "#897452", "#324c54"];      // dusk ember
+  else t = ["#3b5067", "#c3896f", "#607673", "#2e505c"];                    // late-dusk ember fading out
+  if (t) {
+    var s = document.documentElement.style;
+    s.setProperty("--iw-splash-top", t[0]);
+    s.setProperty("--iw-splash-mid", t[1]);
+    s.setProperty("--iw-splash-bot", t[2]);
+    var m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.setAttribute("content", t[3]);
+  }
+})();
+</script>
+<!--inwave:modulepreload-->
+</head>
+<body>
+<canvas id="scene"></canvas>
+<footer id="corner"><span class="wordmark" role="img" aria-label="inwave"><svg viewBox="27 -726 3166 818" aria-hidden="true" focusable="false"><g transform="scale(1,-1)"><path d="M273.0 0.0H33.0V82.0H100.0V366.0H29.0V449.0H206.0V82.0H273.0Z M867.0 0.0H627.0V82.0H693.0V258.0Q693.0 322.0 670.0 348.5Q647.0 375.0 606.0 375.0Q555.0 375.0 525.5 342.0Q496.0 309.0 495.0 261.0V82.0H562.0V0.0H321.0V82.0H388.0V366.0H318.0V449.0H495.0V376.0Q542.0 458.0 644.0 458.0Q708.0 458.0 754.0 419.0Q800.0 380.0 800.0 297.0V82.0H867.0Z M1632.0 367.0H1587.0L1461.0 0.0H1381.0L1257.0 296.0H1252.0L1135.0 0.0H1059.0L930.0 367.0H886.0V449.0H1114.0V367.0H1044.0L1113.0 151.0H1119.0L1234.0 449.0H1300.0L1429.0 154.0H1435.0L1489.0 367.0H1422.0V449.0H1632.0Z M1713.0 416.0Q1763.0 440.0 1802.0 449.0Q1841.0 458.0 1892.0 458.0Q1967.0 458.0 2015.5 420.0Q2064.0 382.0 2064.0 306.0V104.0Q2064.0 64.0 2097.0 64.0Q2106.0 64.0 2120.0 68.0L2121.0 9.0Q2088.0 -10.0 2049.0 -10.0Q1964.0 -10.0 1957.0 79.0V81.0Q1937.0 46.0 1900.5 18.0Q1864.0 -10.0 1810.0 -10.0Q1763.0 -10.0 1717.5 18.5Q1672.0 47.0 1672.0 118.0Q1672.0 201.0 1738.0 227.5Q1804.0 254.0 1881.0 254.0Q1900.0 254.0 1920.0 253.0Q1940.0 252.0 1957.0 250.0V275.0Q1957.0 315.0 1943.0 347.0Q1929.0 379.0 1873.0 379.0Q1852.0 379.0 1833.5 376.0Q1815.0 373.0 1798.0 364.0L1780.0 295.0L1694.0 304.0ZM1957.0 178.0V194.0Q1940.0 196.0 1922.0 198.0Q1904.0 200.0 1885.0 200.0Q1845.0 200.0 1813.5 186.0Q1782.0 172.0 1782.0 130.0Q1782.0 69.0 1847.0 69.0Q1885.0 69.0 1919.0 96.5Q1953.0 124.0 1957.0 178.0Z M2649.0 367.0H2600.0L2439.0 0.0H2361.0L2191.0 367.0H2141.0V449.0H2361.0V367.0H2306.0L2407.0 139.0H2413.0L2497.0 367.0H2447.0V449.0H2649.0Z M3109.0 137.0Q3103.0 78.0 3051.0 34.0Q2999.0 -10.0 2908.0 -10.0Q2810.0 -10.0 2747.0 47.5Q2684.0 105.0 2684.0 217.0Q2684.0 320.0 2741.5 389.0Q2799.0 458.0 2902.0 458.0Q2995.0 458.0 3049.5 402.5Q3104.0 347.0 3105.0 262.0Q3105.0 234.0 3099.0 202.0H2796.0Q2805.0 76.0 2916.0 76.0Q2968.0 76.0 2990.5 101.0Q3013.0 126.0 3020.0 154.0ZM2995.0 268.0Q2999.0 308.0 2976.5 343.5Q2954.0 379.0 2901.0 379.0Q2853.0 379.0 2828.0 347.0Q2803.0 315.0 2797.0 268.0Z" fill="#f2f8f5"/><path d="M 74 572 C 82 652 138 698 198 688 C 258 678 292 634 283 592 C 274 554 234 546 213 570 C 200 585 210 606 232 604" fill="none" stroke="#f2f8f5" stroke-width="52" stroke-linecap="round" stroke-linejoin="round"/></g></svg></span> · <a href="https://github.com/wyattyhh/inwave" target="_blank" rel="noopener noreferrer">GitHub</a> · <span>Wyatt</span></footer>
+<div id="hint" role="status" aria-live="polite">Drag up to paddle · hold back to turn</div>
+<button id="sound-toggle" type="button" aria-label="Ocean sound off" aria-pressed="false" data-sound="off" title="Ocean sound">
+  <svg class="sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M3.5 10.2c1.6-1.4 3.2-1.4 4.8 0s3.2 1.4 4.8 0 3.2-1.4 4.8 0 1.9 1.2 2.6.4"/>
+    <path d="M3.5 14.4c1.6-1.4 3.2-1.4 4.8 0s3.2 1.4 4.8 0 3.2-1.4 4.8 0 1.9 1.2 2.6.4"/>
+    <path d="M5 5.5l14 13"/>
+  </svg>
+  <svg class="sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M3.5 10.2c1.6-1.4 3.2-1.4 4.8 0s3.2 1.4 4.8 0 3.2-1.4 4.8 0 1.9 1.2 2.6.4"/>
+    <path d="M3.5 14.4c1.6-1.4 3.2-1.4 4.8 0s3.2 1.4 4.8 0 3.2-1.4 4.8 0 1.9 1.2 2.6.4"/>
+    <path d="M15.6 6.2c1.2 1.1 1.9 2.6 2.2 4.2"/>
+    <path d="M18.1 4.1c1.8 1.8 2.7 4 2.9 6.3"/>
+  </svg>
+</button>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

@@ -142,3 +142,6 @@ Every operation must be intuitive: player executes by instinct, no memorised ges
 
 ## Camera/arm decoupling + gimbal (Wyatt 2027-01-01 18:24-18:27)
 Left/right swipe sets look angle, no pull-back/recenter; body aligns slowly to camera angle. Turn-around: camera rotates with body. Paddle arm animation decoupled from board speed: arms match player input rate directly; board speed/start accelerate gradually (inertia). Left/right arm motion also decoupled. Standing ride camera gimbal-stabilized like a chicken head: horizon/heading stabilized against board pitch/roll/bob, no dizziness.
+
+## Whitewater + crest drop (Wyatt playtest 2027-01-01 19:00)
+Wave shape direction approved. Fixes: (1) broken wave converts to LONG whitewater zone, not shrink/vanish; whitewater is its own state/material with impact (foam volume/turbulence), not white paint over green face; once whitewater, stays whitewater far until dissipate, never jumps back to calm green. (2) Crossing crest: clear drop relative wave height; wave is a raised ridge, not whole sea level rising; back side falls to trough.

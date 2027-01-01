@@ -24,6 +24,14 @@ with the merge report.
   `--pose seated|standing` drives the real full-loop script via `?tune`;
   `--dump-state` prints the frozen `__inwave` / `__inwaveSeated` JSON. Use
   `--url` for a preview URL, or omit `--file` to serve local `dist/`.
+- Wave clock/fade truth (`test/wave-fade-clock.test.mjs`): `?review`, `?tune`
+  script runs and `?still` advance wave time from the simulation clock, so
+  `waveFade` is 1 from the first frame (`__inwave.waveFade` and
+  `window.__inwaveWaveFade` report it). Normal play keeps the calm first frame
+  and fades the wave field in over ~0.8 s. The capture script waits for
+  `waveFade >= 0.99` on the default/prone path and refuses a frozen capture
+  below 0.99 unless `--allow-faded` is passed; on slow software WebGL use
+  `?still&t=...`, `?review`, or `--synthetic`.
 
 ## Sit / wait / read waves
 - Player: opens page, sits on board facing sea, watches sets arrive.

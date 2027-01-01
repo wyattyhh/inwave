@@ -52,7 +52,7 @@ const MIME = {
 };
 
 function parseArgs(argv) {
-  const out = { width: 844, height: 390, dpr: 2, wait: 1200, path: "/" };
+  const out = { width: 844, height: 390, dpr: 2, path: "/" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) continue;
@@ -215,6 +215,11 @@ try {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.text ?? JSON.stringify(r.exceptionDetails));
     return r.result?.value;
   };
+  const readWaveFade = async () => evalJs(`(() => {
+    const s = window.__inwave;
+    if (s && typeof s.waveFade === 'number') return s.waveFade;
+    return typeof window.__inwaveWaveFade === 'number' ? window.__inwaveWaveFade : null;
+  })()`);
 
   await send("Page.enable");
   await send("Runtime.enable");
@@ -296,7 +301,39 @@ try {
       console.error("[state]", state);
     }
   } else {
-    await new Promise((r) => setTimeout(r, Number(args.wait)));
+    // Wait for the wave field to reach full strength instead of an arbitrary
+    // wall-clock sleep. ?still and ?review are deterministic (waveFade = 1 from
+    // the first frame); normal play fades in over the first ~0.8 s of active
+    // wave time. Software WebGL can trip the stall gate and freeze wave time,
+    // so fail loudly with the remedy rather than capture a flat sea.
+    await waitFor(async () => {
+      const fade = await readWaveFade();
+      return typeof fade === "number" && fade >= 0.99;
+    }, {
+      timeout: Number(args["fade-timeout"] ?? 60000),
+      every: 100,
+      label: "waveFade >= 0.99 (use ?still&t=..., ?review&steps=N, or --synthetic on slow software WebGL)",
+    });
+    // Wait for the canvas entry dissolve (index.html: 400 ms opacity) to finish.
+    await waitFor(
+      () => evalJs(`(() => {
+        const c = document.querySelector('#scene');
+        return !c || Number(getComputedStyle(c).opacity) >= 0.999;
+      })()`),
+      { timeout: 10000, every: 50, label: "canvas reveal opacity" },
+    );
+    if (args.wait !== undefined) await new Promise((r) => setTimeout(r, Number(args.wait)));
+  }
+
+  // Hard guard: never write a PNG that silently froze at waveFade < 1. Applies
+  // to every path; ?still&t=... keeps waveFade = 1 even when no wave has
+  // reached the lineup yet. Override only when deliberately inspecting the
+  // fade-in itself with --allow-faded.
+  const fadeAtCapture = await readWaveFade();
+  if (typeof fadeAtCapture === "number" && fadeAtCapture < 0.99 && !args["allow-faded"]) {
+    throw new Error(
+      `refusing capture: waveFade=${fadeAtCapture.toFixed(3)} < 0.99; use ?still&t=..., ?review, or --synthetic (or pass --allow-faded)`,
+    );
   }
 
   const glInfo = await evalJs(`(() => {
@@ -306,7 +343,9 @@ try {
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     return gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
   })()`);
-  console.error(`[capture] ${args.width}x${args.height}@${args.dpr} ${url} renderer=${glInfo}`);
+  console.error(
+    `[capture] ${args.width}x${args.height}@${args.dpr} ${url} renderer=${glInfo} waveFade=${typeof fadeAtCapture === "number" ? fadeAtCapture.toFixed(3) : "n/a"}`,
+  );
   const shot = await send("Page.captureScreenshot", { format: "png", fromSurface: true });
   writeFileSync(args.out, Buffer.from(shot.data, "base64"));
   console.error(`[capture] wrote ${args.out}`);

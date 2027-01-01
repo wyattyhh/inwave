@@ -323,6 +323,36 @@ function mark(name: string): void {
 }
 
 /**
+ * Normal-play wave fade-in duration (seconds of active wave time). The first
+ * frame stays calm sea as the entry requirement asks, but the opening wave is
+ * already peeling at t=0, so the fade is short rather than hiding it ~4.4 s.
+ */
+export const WAVE_FADE_IN_SECONDS = 0.8;
+
+export interface WaveFadeMode {
+  /** ?still freezes the wave clock at ?t=; the wave state is established. */
+  still?: boolean;
+  /** ?review steps the wave clock with the simulation, not wall time. */
+  review?: boolean;
+  /** A ?tune script run advances the wave clock with the simulation. */
+  scriptClock?: boolean;
+}
+
+/**
+ * Visibility (0..1) of the wave field handed to scene.update as uWaveFade.
+ *
+ * Review, script and still modes derive the wave time from the simulation
+ * clock (review substeps advance it up to 12x per rendered frame), so it is
+ * authoritative from the first frame and must not be faded by unrelated wall
+ * elapsed time: doing so captured a flat sea with no waves. Normal play fades
+ * the wave system in after the calm first frame over a short window.
+ */
+export function waveFadeAt(elapsed: number, mode: WaveFadeMode = {}): number {
+  if (mode.still || mode.review || mode.scriptClock) return 1;
+  return Math.min(1, Math.max(0, elapsed / WAVE_FADE_IN_SECONDS));
+}
+
+/**
  * Scene palette colour (linear working space) -> CSS hex (sRGB display).
  *
  * The pre-paint splash and the scene must agree on one palette, otherwise the
@@ -731,7 +761,11 @@ function boot(): void {
     }
 
     const t = still ? startOffset : review || scriptClock ? waveClock : elapsed + startOffset;
-    const waveFade = still ? 1 : Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
+    const waveFade = waveFadeAt(elapsed, { still, review, scriptClock });
+    // Read-only capture hook for every mode (?still / ?review / normal play);
+    // __inwave* survives production minification via RESERVE_PROPS.
+    (globalThis as Record<string, unknown>)["__inwaveWaveFade"] = waveFade;
+    if (review) reviewState.waveFade = waveFade;
     const palette = paletteAt(new Date(), hourOverride, {
       nightLift: params.nightLift,
       sunsetWarmth: params.sunsetWarmth,

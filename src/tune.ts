@@ -38,6 +38,7 @@ export const TUNE_GROUPS = [
   "Sound & light",
   "Rider binding",
   "Riding camera",
+  "Body follow",
 ] as const;
 
 /** One-line "what this changes" under each group heading. */
@@ -52,6 +53,7 @@ export const TUNE_GROUP_INFO: Readonly<Record<(typeof TUNE_GROUPS)[number], stri
   "Sound & light": "Ocean volume, and how night and sunset look.",
   "Rider binding": "How the rider locks to the moving peel: pocket target, zone edges and how hard each zone pushes back.",
   "Riding camera": "Wave-frame riding camera framing, separately tuned for landscape and portrait screens.",
+  "Body follow": "How the body follows a turn: head/chest lead, hips and legs trail with lag, roll into the carve, and how the arms paddle or brace.",
 };
 
 export const TUNE_CONTROLS: readonly TuneControl[] = [
@@ -157,6 +159,21 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   { key: "camDampingPortrait", label: "Portrait follow damping (s)", group: "Riding camera", min: 0.03, max: 0.8, step: 0.01, hint: "Smoothing time for the camera yaw/pitch/zoom; higher = softer follow." },
   { key: "camSafeMarginLandscape", label: "Landscape safe margin", group: "Riding camera", min: 0.55, max: 0.95, step: 0.01, hint: "How much of the frame (fraction from centre) the rider, pocket and upcoming face must stay inside." },
   { key: "camSafeMarginPortrait", label: "Portrait safe margin", group: "Riding camera", min: 0.55, max: 0.95, step: 0.01, hint: "How much of the frame (fraction from centre) the rider, pocket and upcoming face must stay inside." },
+  // Body follow-through (turning animation)
+  { key: "bodyHeadLead", label: "Head lead into turn", group: "Body follow", min: 0, max: 1, step: 0.05, hint: "How much the chest aims at where you LOOK rather than where the board points: 0 = body lags with the board, 1 = chest snaps to your gaze." },
+  { key: "bodyChestTau", label: "Chest follow time (s)", group: "Body follow", min: 0.03, max: 0.5, step: 0.01, hint: "How quickly the chest turns toward the head; lower = snappier, higher = softer." },
+  { key: "bodyChestOvershoot", label: "Chest overshoot", group: "Body follow", min: 0, max: 0.3, step: 0.01, hint: "Small natural over-rotation and settle as the chest catches the turn; 0 = no overshoot." },
+  { key: "bodyHipsTau", label: "Hips lag (s)", group: "Body follow", min: 0.05, max: 0.8, step: 0.01, hint: "How much later the hips follow the chest in a turn — the ripple down the body." },
+  { key: "bodyLegsTau", label: "Legs lag (s)", group: "Body follow", min: 0.05, max: 1.2, step: 0.01, hint: "How much later the legs and feet follow the hips; higher = more trailing swing." },
+  { key: "bodyChestYawClamp", label: "Chest twist limit (rad)", group: "Body follow", min: 0, max: 1.2, step: 0.02, hint: "How far the chest may twist off the board heading, in radians." },
+  { key: "bodyHipsYawClamp", label: "Hips twist limit (rad)", group: "Body follow", min: 0, max: 0.9, step: 0.02, hint: "How far the hips may twist relative to the chest (joint limit)." },
+  { key: "bodyLegsYawClamp", label: "Legs twist limit (rad)", group: "Body follow", min: 0, max: 0.7, step: 0.02, hint: "How far the legs/feet may trail relative to the hips (joint limit)." },
+  { key: "bodyRollGain", label: "Body roll into turn (rad)", group: "Body follow", min: 0, max: 0.6, step: 0.02, hint: "How much the chest and hips roll into the carve at a full-rate turn." },
+  { key: "bodyHipShift", label: "Hip shift into turn (m)", group: "Body follow", min: 0, max: 0.2, step: 0.01, hint: "How far the hips slide toward the inside rail while carving." },
+  { key: "bodyKneeCompress", label: "Knee compression (m)", group: "Body follow", min: 0, max: 0.15, step: 0.005, hint: "How much the knees compress (drop) while carving standing." },
+  { key: "bodyArmPaddleAsym", label: "Paddle asymmetry", group: "Body follow", min: 0, max: 1, step: 0.05, hint: "Prone turning: how differently the inside and outside arms stroke (phase + depth)." },
+  { key: "bodyArmBrace", label: "Arm brace (riding)", group: "Body follow", min: 0, max: 1, step: 0.05, hint: "Riding: how strongly the arms brace the carve — lead arm reaching, trailing arm counter-rotating." },
+  { key: "bodyTurnRef", label: "Full-turn rate (rad/s)", group: "Body follow", min: 0.4, max: 3, step: 0.05, hint: "Turn rate that counts as a full-strength turn for all body follow effects." },
 ];
 
 export function missingTuneKeys(params: Params = DEFAULT_PARAMS): (keyof Params)[] {

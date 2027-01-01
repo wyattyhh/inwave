@@ -106,6 +106,25 @@ export interface Params {
   camDampingPortrait: number; // follow damping time constant (s), portrait
   camSafeMarginLandscape: number; // NDC safe margin fraction, landscape (0..1)
   camSafeMarginPortrait: number; // NDC safe margin fraction, portrait (0..1)
+  // --- Body follow-through (turning animation) --------------------------
+  // Decouples chest/hips/legs/feet from board heading so a turn ripples
+  // head -> chest -> hips -> legs with progressive lag instead of the whole
+  // body yawing as one rigid piece. Defaults are the shipped look; ?tune
+  // values are clamped to safe ranges at consumption (src/body-follow.ts).
+  bodyHeadLead: number; // 0..1 chest target blend toward the (base) gaze: head leads
+  bodyChestTau: number; // s, chest follow time constant
+  bodyChestOvershoot: number; // 0..0.3 fraction-of-step chest overshoot/settle
+  bodyHipsTau: number; // s, hips lag behind the chest
+  bodyLegsTau: number; // s, legs/feet lag behind the hips
+  bodyChestYawClamp: number; // rad, max chest yaw off the board heading
+  bodyHipsYawClamp: number; // rad, max hips yaw relative to the chest (joint limit)
+  bodyLegsYawClamp: number; // rad, max legs/feet yaw relative to the hips (joint limit)
+  bodyRollGain: number; // rad at full turn, chest/hips roll into the turn
+  bodyHipShift: number; // m at full turn, lateral hip shift toward the inside rail
+  bodyKneeCompress: number; // m at full carve, riding knee compression
+  bodyArmPaddleAsym: number; // 0..1 prone inside/outside paddle stroke asymmetry
+  bodyArmBrace: number; // 0..1 riding arm brace/counter-balance amplitude
+  bodyTurnRef: number; // rad/s of turn rate that counts as a "full" turn
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -203,6 +222,21 @@ export const DEFAULT_PARAMS: Params = {
   camDampingPortrait: 0.20,
   camSafeMarginLandscape: 0.80,
   camSafeMarginPortrait: 0.78,
+  // Body follow-through (turning animation). Defaults are the shipped look.
+  bodyHeadLead: 0.5,
+  bodyChestTau: 0.14,
+  bodyChestOvershoot: 0.12,
+  bodyHipsTau: 0.26,
+  bodyLegsTau: 0.44,
+  bodyChestYawClamp: 0.55,
+  bodyHipsYawClamp: 0.4,
+  bodyLegsYawClamp: 0.3,
+  bodyRollGain: 0.22,
+  bodyHipShift: 0.05,
+  bodyKneeCompress: 0.05,
+  bodyArmPaddleAsym: 0.55,
+  bodyArmBrace: 0.6,
+  bodyTurnRef: 1.1,
 };
 
 

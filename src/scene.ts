@@ -1538,7 +1538,10 @@ export function createScene(
     transparent: true,
   });
   const shortsMaterial = new THREE.MeshToonMaterial({
-    color: 0x12303b,
+    // Lighter slate-teal than the rash torso (0x1c4652): the old near-black
+    // boardshorts made the seated thighs melt into the chest dome, so the
+    // seated frame read as one dark blob instead of torso + thighs + knees.
+    color: 0x2e5a64,
     gradientMap: toonRamp,
     transparent: true,
   });
@@ -1806,6 +1809,19 @@ export function createScene(
   };
   let externalMovement: Partial<SurferMovementState> | null = null;
   let mainView: SurferViewState | null = null;
+
+  // ?review numeric hook: seated leg anchors projected through the final
+  // camera each frame (see the update() block). Only active with ?review so
+  // normal play pays nothing.
+  const reviewHook = new URLSearchParams(window.location.search).has("review");
+  const seatedReviewAnchors = [
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+  ];
+  const reviewProbe = new THREE.Vector3();
+  const reviewRaycaster = new THREE.Raycaster();
 
   const stepMovement = (dt: number, now: number): void => {
     if (dt <= 0) return;
@@ -2170,13 +2186,13 @@ export function createScene(
       // rounded top enters the frame clearly BELOW the sight line and the
       // board, thighs, knees and hands stay visible beyond it.
       torsoMesh.scale.set(
-        lerp(0.85, 0.8, bodySit),
-        lerp(0.8, 0.63, bodySit),
-        lerp(0.85, 0.8, bodySit),
+        lerp(0.85, 0.62, bodySit),
+        lerp(0.8, 0.52, bodySit),
+        lerp(0.85, 0.62, bodySit),
       );
       torsoMesh.position.set(
         0,
-        lerp(0.23, 0.3, bodySit) + torsoBob,
+        lerp(0.23, 0.28, bodySit) + torsoBob,
         lerp(0.18, -0.10, bodySit) + pivot * 0.10,
       );
       // Prone: chest flat on the deck (head end toward the nose). Sitting:
@@ -2220,17 +2236,23 @@ export function createScene(
         const s = leg.side;
         const alt = Math.sin(t * 9.0 + (s > 0 ? 0 : Math.PI));
         const kickZ = kick * 0.05 * alt;
-        // Sitting: hips on the deck just behind the chest, knees raised ahead
-        // at the rail line so thighs read across the lower frame, hands on the
+        // Sitting: hips on the deck just behind the chest, knees raised well
+        // clear of the rails so the boardshort thighs cross the lower frame
+        // with the shins dropping into the water outside them; hands on the
         // rails just ahead of the knees. Prone: legs tuck back along the tail.
+        // Portrait pulls the knees inside the ~25deg horizontal half-FOV with
+        // a 5deg margin: at the landscape 0.33 offset they sat outside the
+        // narrow portrait frustum and vanished entirely.
+        const kneeSpread = portraitView ? 0.5 : 1;
         const shx = 0.08 * s;
         const shy = 0.20;
         const shz = 0.16;
-        const skx = 0.33 * legSpread * s;
+        const skx = 0.33 * kneeSpread * s;
         const skz = -0.36 + kickZ * 0.35;
-        // Knees ride a touch higher so the seated thighs clearly cross the
-        // lower frame instead of skimming the waterline out of view.
-        const sky = localWaterAt(skx, skz) + 0.185 + kick * 0.03 * alt;
+        // Knees lift clear of the rail top (~0.10) so the seated thighs read
+        // as raised limbs crossing the lower third, never waterline skimmers
+        // that sink below the frame edge.
+        const sky = localWaterAt(skx, skz) + 0.34 + kick * 0.03 * alt;
         // Standing: bent leg, knee over the ankle, foot flat on the deck.
         // Half-squat stance: hips low, knees bent out over the rails and
         // forward over the toes, so the lower ~1/3 of the riding frame holds
@@ -2306,6 +2328,13 @@ export function createScene(
           legTintLocal[li]!.set((kneeX + fx) * 0.5, 0, (kneeZ + fz) * 0.5);
         }
         legWaterPoints[li * 2 + 1]!.set(kneeX, kneeY, kneeZ);
+        // ?review numeric hook: seated knee / thigh-mid anchors in board-local
+        // space, projected into NDC after the camera is finalised below. Used
+        // by scripted screenshot verification; inert in normal play.
+        if (reviewHook) {
+          seatedReviewAnchors[li * 2]!.set((hipX + kneeX) / 2, (hipY + kneeY) / 2, (hipZ + kneeZ) / 2);
+          seatedReviewAnchors[li * 2 + 1]!.set(kneeX, kneeY, kneeZ);
+        }
       }
 
       // Soft body shadow on the deck, offset away from the sun in board space.
@@ -2509,6 +2538,34 @@ export function createScene(
         : THREE.MathUtils.lerp(nonRideFov, rideFov, THREE.MathUtils.smoothstep(rideBlend, 0, 1));
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld(true);
+      }
+
+      // ?review numeric hook: project the seated knee / thigh-mid anchors
+      // through the finalised camera and expose them as NDC (+clip flags) on
+      // globalThis.__inwaveSeated for scripted verification. Zero cost in
+      // normal play (the review hook flag is false without ?review).
+      if (reviewHook) {
+        const ndc: Record<string, number[]> = {};
+        const names = ["thighMidL", "kneeL", "thighMidR", "kneeR"];
+        const occluders = [torsoMesh, boardMesh];
+        for (let ai = 0; ai < seatedReviewAnchors.length; ai++) {
+          reviewProbe.copy(seatedReviewAnchors[ai]!).applyMatrix4(boardGroup.matrixWorld);
+          const world = reviewProbe.clone();
+          reviewProbe.project(camera);
+          const ray = new THREE.Vector3(world.x - camera.position.x, world.y - camera.position.y, world.z - camera.position.z);
+          const dist = ray.length();
+          ray.normalize();
+          reviewRaycaster.set(camera.position, ray);
+          reviewRaycaster.far = dist - 0.015;
+          const blocked = reviewRaycaster.intersectObjects(occluders, false).length > 0;
+          ndc[names[ai]!] = [
+            Number(reviewProbe.x.toFixed(3)),
+            Number(reviewProbe.y.toFixed(3)),
+            reviewProbe.z < 1 && Math.abs(reviewProbe.x) <= 1 && Math.abs(reviewProbe.y) <= 1 ? 1 : 0,
+            blocked ? 0 : 1,
+          ];
+        }
+        (globalThis as Record<string, unknown>).__inwaveSeated = { ndc, aspect: Number(camera.aspect.toFixed(3)) };
       }
 
       // Apply the ride FOV kick on top of the base framing computed above
@@ -2739,7 +2796,7 @@ export function createScene(
       footMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim);
       rashMaterial.color.setHex(0x1c4652).multiplyScalar(1 - 0.30 * bodyNight);
       torsoMaterial.color.setHex(0x1c4652).multiplyScalar(1 - 0.30 * bodyNight);
-      shortsMaterial.color.setHex(0x12303b).multiplyScalar(1 - 0.22 * bodyNight);
+      shortsMaterial.color.setHex(0x2e5a64).multiplyScalar(1 - 0.22 * bodyNight);
       const boardNight = 1 - BOARD_TONE.nightDim * bodyNight;
       boardMaterial.color.setScalar(boardNight * BOARD_TONE.dayExposure);
       boardBottomMaterial.color.setHex(0xded5c0).multiplyScalar(boardNight * 0.78);

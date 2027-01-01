@@ -386,8 +386,11 @@ const REST_VALUES = [0.295, -0.60, 0.065, 42.0, -2.0, -0.25, 0.06, -0.42, 0.015,
 // to sit ON TOP of the rail (rail top ~0.10 above deck) so the palm drapes
 // over it instead of sinking through the deck surface; elbows drop below
 // the frame so the forearms enter from the bottom corners, wrists never
-// cropped. Gentle curl, never a claw.
-const SIT_ARM_VALUES = [0.27, -0.50, 0.125, -55.0, -75.0, -0.15, 0.05, -0.55, 0.03, 0.06];
+// cropped. The palm flare is softened (roll -0.55 -> -0.38) and the fingers
+// carry a gentle drape curl (mcp 0.10 / pip 0.16) so the rail grip reads as
+// relaxed fingers lying over the rail, never the splayed straight-fingered
+// claw the old near-zero curl produced.
+const SIT_ARM_VALUES = [0.27, -0.50, 0.125, -55.0, -75.0, -0.10, 0.04, -0.38, 0.12, 0.22];
 
 export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
   const n = ARM_KEYS.length;
@@ -583,7 +586,11 @@ function computeCanonicalBoneMatrices(
     [0.075, 0.11, 0.06],
     [0.09, 0.13, 0.07],
   ];
-  const splayFactor = (0.75 + mcp * 1.1) * (1 - 0.08 * relax);
+  // Seated rail grip: the open-water fan reads as a splayed claw from the
+  // steep first-person view, so sitting pulls every finger gap in by ~45%
+  // before the curl factor applies — fingers lie close together over the
+  // rail like a relaxed grip, never a starfish.
+  const splayFactor = (0.75 + mcp * 1.1) * (1 - 0.08 * relax) * (1 - 0.45 * sitS);
   for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
   for (let f = 0; f < 5; f++) {
     const bi0 = 3 + f * 3;

@@ -136,3 +136,6 @@ The underlying wave/body physics algorithm must be correct. Do not patch symptom
 
 ## Steering model (Wyatt 2027-01-01 16:12, supersedes sustained-gaze turn)
 Standing: swipe any direction = camera look only, mature linear/smoothed look control, swipe distance proportional to angle (划多少转多少), no fixed steps, no auto-recenter added. Body and route align slowly to camera heading; alignment speed derives from board + wave configuration (7'8" funboard slow; wave steepness/speed modulate), not a hard constant. Kick-out only when aligned heading over-turns past exit angle and held. Phone-optimized acceptance: two parallel harsh acceptance routes (phone portrait + landscape).
+
+## Intuitive controls principle (Wyatt 2027-01-01 16:19)
+Every operation must be intuitive: player executes by instinct, no memorised gestures. Sit->prone = swipe up (push body forward/down onto board); pull down = sit up / turn-around hold 0.8s continuous turn then auto-prone; swipe up prone = sprint chase; locked-in chase left/right = head look + angle takeoff only; abandon = pull-down hold turn back. Reject any gesture mapping that needs explanation.

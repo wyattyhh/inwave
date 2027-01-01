@@ -535,6 +535,67 @@ export const SET_RANDOMNESS = {
   perWavePeakJitter: 0.25,
 } as const;
 
+// ---------------------------------------------------------------------------
+// Opening-wave policy (owner: "first set on open is a fixed good set")
+// ---------------------------------------------------------------------------
+//
+// The opening of the game is the one moment the owner watches most closely:
+// the page opens prone in the lineup and the first wave has to READ within
+// seconds. Four rules, all enforced by the scheduler:
+//
+//   1. The first set is FIXED and GOOD (no randomness, no weak waves), so
+//      the opening is identical on every seed.
+//   2. The first wave reaches the lineup `firstArrival` seconds after the
+//      open, so its crest is already inside the reading range and the wall
+//      is standing and breaking while the player looks up - not 20 s of
+//      distant swell line first.
+//   3. The wave's crest band sits INSIDE the player's spawn frustum: the
+//      head breaks within the forward cone, so the wave starts breaking
+//      where the player is looking.
+//   4. Lulls are CAPPED: the sea never goes empty for longer than
+//      `lullCap` in the shipped rhythm, and no two waves of a set are
+//      further apart than `gapCap`, however the set rhythm is tuned.
+
+export const OPENING = {
+  /**
+   * Seconds from the page open until the first wave reaches the lineup.
+   * The wave's head breaks `LIFECYCLE.breakLead` seconds before that, so
+   * the wall is standing and peeling in view from the open onwards.
+   */
+  firstArrival: 15,
+  /** Fixed in-set gap of the opening set (deterministic, never a draw). */
+  firstGap: 11,
+  /**
+   * Cap on the inter-set lull (seconds of calm between two sets). The sea
+   * never goes empty for longer than this in the shipped rhythm, so a wave
+   * is always within reach: the old 18-38 s lull left the player staring at
+   * flat water for up to 38 s between sets. The cap trims the top of the
+   * configured lull range; a configured minimum above the cap is an explicit
+   * tune of the set rhythm and still wins.
+   */
+  lullCap: 23,
+  /** Cap on the in-set gap between two waves of the same set (seconds). */
+  gapCap: 20,
+  /**
+   * Horizontal half-angle of the player's forward view (radians). The prone
+   * framing is 71.5 deg wide in landscape, so the head of a wave breaking
+   * `LIFECYCLE.breakLead * waveSpeed` metres out has to stay inside it.
+   */
+  spawnHalfAngle: (71.5 * Math.PI) / 360,
+} as const;
+
+/**
+ * Largest peak offset (metres) whose head still breaks inside the player's
+ * forward view at the wave's break distance. Keeps the wave's head inside
+ * the spawn frustum for every tuned peak jitter.
+ */
+export function maxPeakOffsetInSpawnView(
+  breakDistance: number,
+  halfAngle: number = OPENING.spawnHalfAngle,
+): number {
+  return Math.max(0, Math.tan(halfAngle) * Math.max(breakDistance, 1));
+}
+
 /**
  * Conditional good-wave share at a point in the set envelope. The tilt
  * vanishes at goodWaveShare 0 and 1 and averages to the configured share over
@@ -1471,8 +1532,8 @@ export class WaveSetScheduler {
     params: Params,
     rng: Rng,
     seedLabel = "inwave",
-    startTime = 20,
-    startIndex = 0,
+    startTime: number = OPENING.firstArrival,
+    startIndex: number = 0,
   ) {
     this.params = params;
     this.rng = rng;
@@ -1480,7 +1541,12 @@ export class WaveSetScheduler {
     this.nextIndex = startIndex;
     this.nextArrival = startTime;
     this.peelDir = params.peelDir >= 0 ? 1 : -1;
-    this.peakOrigin = -this.peelDir * (22 + (params.peakJitter * 4) / 18);
+    // The head has to break inside the player's forward view, so the peak
+    // offset is clamped to the spawn frustum at the wave's break distance.
+    const breakDistance = waveSpeed({ period: params.periodS }) * LIFECYCLE.breakLead;
+    const maxOffset = maxPeakOffsetInSpawnView(breakDistance);
+    const origin = 22 + (params.peakJitter * 4) / 18;
+    this.peakOrigin = -this.peelDir * Math.min(origin, maxOffset);
     this.peakJitter = (params.peakJitter * 3.2) / 18;
   }
 
@@ -1492,11 +1558,13 @@ export class WaveSetScheduler {
   private beginSet(): void {
     if (this.setIndex > 0) {
       // Lull before every set after the opening one: a calm spell inside the
-      // configured bounds, then the level-1 draws for the new set.
-      this.nextArrival += range(
-        this.rng,
-        Math.min(this.params.lullMin, this.params.lullMax),
-        Math.max(this.params.lullMin, this.params.lullMax),
+      // configured bounds, capped by OPENING.lullCap so the sea never goes
+      // empty for longer than the cap however the rhythm is tuned, then the
+      // level-1 draws for the new set.
+      this.nextArrival += this.clampedRange(
+        this.params.lullMin,
+        this.params.lullMax,
+        OPENING.lullCap,
       );
       this.setSize = intRange(
         this.rng,
@@ -1516,6 +1584,20 @@ export class WaveSetScheduler {
     }
     this.positionInSet = 0;
     this.wavesLeft = this.setSize;
+  }
+
+  /**
+   * A random gap inside [lo, hi], capped at `cap` so the shipped rhythm can
+   * never open a gap longer than the cap (the sea always keeps a wave
+   * coming). The cap trims the top of the configured range; a configured
+   * minimum above the cap still wins, because that is an explicit tune of
+   * the set rhythm (test/wave-randomness.test.mjs: the lull tracks its
+   * configured bounds).
+   */
+  private clampedRange(lo: number, hi: number, cap: number): number {
+    const a = Math.min(lo, hi);
+    const b = Math.min(Math.max(lo, hi), cap);
+    return range(this.rng, a, Math.max(a, b));
   }
 
   /**
@@ -1544,7 +1626,17 @@ export class WaveSetScheduler {
     this.setPeelDir = rng() < 0.5 ? 1 : -1;
     const peakJitter = (p.peakJitter * 3.2) / 18;
     const origin = -this.setPeelDir * (22 + (p.peakJitter * 4) / 18);
-    this.setPeakX = origin + range(rng, -peakJitter, peakJitter);
+    // The head has to break inside the player's forward view, so the set's
+    // peak anchor is clamped to the spawn frustum at the set's break
+    // distance (the same rule the fixed opening set uses).
+    const maxOffset = maxPeakOffsetInSpawnView(
+      waveSpeed({ period: this.setPeriod }) * LIFECYCLE.breakLead,
+    );
+    this.setPeakX = clamp(
+      origin + range(rng, -peakJitter, peakJitter),
+      -maxOffset,
+      maxOffset,
+    );
     this.setPeelAngle = drawBand(rng, band.peelAngle, p.peelAngleMin, p.peelAngleMax);
     this.setSteepness = drawBand(rng, band.steepness, p.steepnessMin, p.steepnessMax);
     this.setShoulderLength = Math.max(
@@ -1712,9 +1804,17 @@ export class WaveSetScheduler {
       ),
     );
     const peakJitter = (p.peakJitter * 3.2) / 18;
-    const peakX =
+    // Per-wave peak jitter stays inside the spawn frustum too: the head of
+    // the wave has to break where the player is looking.
+    const maxOffset = maxPeakOffsetInSpawnView(
+      waveSpeed({ period }) * LIFECYCLE.breakLead,
+    );
+    const peakX = clamp(
       this.setPeakX +
-      (rng() * 2 - 1) * peakJitter * SET_RANDOMNESS.perWavePeakJitter * variance;
+        (rng() * 2 - 1) * peakJitter * SET_RANDOMNESS.perWavePeakJitter * variance,
+      -maxOffset,
+      maxOffset,
+    );
     return createWave({
       id: `${this.seedLabel}-${this.nextIndex++}`,
       seed: this.seedLabel,
@@ -1750,13 +1850,20 @@ export class WaveSetScheduler {
       // Fixed in-set gap for the opening set: deterministic, never a draw.
       const gapLo = Math.min(this.params.waveGapMin, this.params.waveGapMax);
       const gapHi = Math.max(this.params.waveGapMin, this.params.waveGapMax);
-      this.nextArrival += clamp((gapLo + gapHi) / 2, 1, 30);
+      this.nextArrival += clamp(
+        Math.min((gapLo + gapHi) / 2, OPENING.firstGap, OPENING.gapCap),
+        1,
+        30,
+      );
     } else {
       // Level-2 arrival jitter: each in-set gap is drawn inside the bounds
-      // the set-level model fixed for this set.
-      const gapLo = Math.min(this.params.waveGapMin, this.params.waveGapMax);
-      const gapHi = Math.max(this.params.waveGapMin, this.params.waveGapMax);
-      this.nextArrival += range(this.rng, gapLo, gapHi);
+      // the set-level model fixed for this set, capped so two waves are
+      // never further apart than OPENING.gapCap.
+      this.nextArrival += this.clampedRange(
+        this.params.waveGapMin,
+        this.params.waveGapMax,
+        OPENING.gapCap,
+      );
     }
     return wave;
   }
@@ -1856,7 +1963,7 @@ export class WaveField {
       this.params,
       rngFromSeed(this.seedInput),
       this.seedLabel,
-      20,
+      OPENING.firstArrival,
     );
     this.waves = [];
   }
@@ -1887,6 +1994,16 @@ export class WaveField {
       out.push(w);
     }
     return out;
+  }
+
+  /**
+   * The whole buffered schedule (every wave the scheduler has emitted so
+   * far), ordered by arrival. Used by the set-rhythm audit (opening-wave
+   * probe / tests) to measure the gaps between arrivals.
+   */
+  schedule(): readonly Wave[] {
+    this.ensureUntil(this.horizon);
+    return [...this.waves].sort((a, b) => a.arrival - b.arrival);
   }
 
   /** Pin a wave (the ridden wall) so the cap guard always keeps it listed. */

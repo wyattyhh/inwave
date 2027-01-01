@@ -489,7 +489,7 @@ test("cutback exit requires the minimum hold or a clear exit behind the breaking
   assert.equal(foamy.exit, "cutback-exit");
 });
 
-test("gentle exits: wave-done, off-shoulder, lost-face after grace, readable resets grace", () => {
+test("gentle exits: wave-done, no early off-shoulder, lost-face after grace, readable resets grace", () => {
   const wave = auditWave({ peelSpeed: 1.2, shoulderLength: 40 });
   const t = wave.breakStart + 3.5;
   const front = breakingFrontX(wave, t);
@@ -513,10 +513,12 @@ test("gentle exits: wave-done, off-shoulder, lost-face after grace, readable res
     sample: { ...zeroSample(), face: 1, steepness: 0.6 },
   }));
   assert.equal(done.exit, "wave-done");
-  // Running off the shoulder end ends gently as off-shoulder.
-  const xEnd = wave.peakX + wave.peelDir * (wave.shoulderLength - RIDE.shoulderExitMargin + 0.05);
-  const off = stepRide(createRideState(t), rideContext(wave, { t, x: xEnd, z }));
-  assert.equal(off.exit, "off-shoulder");
+  // The nominal shoulder-end margin is not a geometric exit: a live face
+  // keeps the ride going (the wave ends only by gradual whitewater decay).
+  const xEnd = wave.peakX + wave.peelDir * (wave.shoulderLength - 0.65);
+  const liveFace = { ...zeroSample(), face: 0.42, steepness: 0.18, foam: 0.07, behindFront: -0.68 };
+  const off = stepRide(createRideState(t), rideContext(wave, { t, x: xEnd, z, sample: liveFace }));
+  assert.equal(off.exit, null, "no early geometric off-shoulder exit on a live face");
   // Off the wave face: lost-face only after the grace period, and a readable
   // frame resets the timer.
   const xFace = front + wave.peelDir * 4;
@@ -856,7 +858,7 @@ test("simulation evidence: trim and pocket speed stay under the ride speed cap",
   assert.ok(low.targetSpeed >= RIDE.minSpeed, `low trim floor ${low.targetSpeed}`);
   assert.ok(high.targetSpeed > low.targetSpeed + 0.5, `trim still modulates under the cap ${high.targetSpeed} vs ${low.targetSpeed}`);
   assert.ok(neutral.targetSpeed > low.targetSpeed + 0.25, `neutral trim between low and high ${neutral.targetSpeed} vs ${low.targetSpeed}`);
-  const shoulderEndX = wave.peakX + wave.peelDir * (wave.shoulderLength - RIDE.shoulderExitMargin - 0.05);
+  const shoulderEndX = wave.peakX + wave.peelDir * (wave.shoulderLength - 0.75);
   const atEnd = settle(shoulderEndX, 0);
   assert.equal(atEnd.exit, null, "near shoulder end is still riding");
   assert.ok(atEnd.targetSpeed <= RIDE.maxSpeed && atEnd.targetSpeed >= RIDE.minSpeed);

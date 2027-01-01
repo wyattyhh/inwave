@@ -17,9 +17,10 @@
 // back. Speed is analytic from face slope + shoulder position: the pocket and
 // steep upper third are fastest, the flat shoulder drags/stalls and loses the
 // wave, front-foot pressure (trim +1) accelerates down the face and back-foot
-// pressure (trim -1) brakes. Riders too slow get caught gently by whitewater;
-// riders too fast run out onto the flat shoulder (off-shoulder). All exits are
-// gentle: there is no wipeout, score or failure state.
+// pressure (trim -1) brakes. All exits are gentle: there is no wipeout, score
+// or failure state. A normal carve never exits; the only turn-driven exit is a
+// sustained over-turn kick-out, and otherwise the ride ends only when the
+// wave's energy decays into spent whitewater (never a geometric shoulder cut).
 
 import type { Wave, WaveSample } from "./wave.ts";
 import {
@@ -101,7 +102,6 @@ export const RIDE = {
   cutbackExitBehind: 5.0,
   cutbackExitFoam: 0.86,
   cutbackMinTime: 1.8,
-  shoulderExitMargin: 0.7,
   /** Default pop-up takeoff heading off straight-to-shore, toward the shoulder (rad). */
   takeoffAngle: 0.55,
   /** Seconds the default angled takeoff line is held after RIDING starts. */
@@ -583,7 +583,9 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
         overTime: 0,
         overturnCue: Number.isFinite(prev.overturnCue) ? prev.overturnCue : 0,
         kickOut: prev.kickOut ?? null,
-        steering: prev.steering ?? createSteering(),
+        // Wave energy is gone: hand back a clean steering state so no look,
+        // route or swipe residue survives into the next ride.
+        steering: createSteering(),
         lookYaw: Number.isFinite(prev.lookYaw) ? prev.lookYaw : SHORE_YAW,
         lookOffset: Number.isFinite(prev.lookOffset) ? prev.lookOffset : 0,
         bodyTargetYaw: Number.isFinite(prev.bodyTargetYaw) ? prev.bodyTargetYaw : SHORE_YAW,
@@ -715,10 +717,19 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     // One step of the steering model: the smoothed look (proportional to the
     // swipe distance), the route that follows it at the config-derived
     // alignment rate, and the over-turn hold.
-    const steering = stepSteering(prev.steering ?? createSteering(), {
+    const steeringPrev = prev.steering ?? createSteering();
+    const steerActive = ctx.steerActive !== undefined ? ctx.steerActive : Math.abs(steerValue) > 0;
+    // The swipe low-pass is transient pointer state, not ride state. Reset it
+    // on every press/release boundary so a zero-distance press inherits no
+    // residue from the previous swipe and the look stays proportional to the
+    // current drag distance.
+    const steeringBase = !steerActive || !steeringPrev.swiping
+      ? { ...steeringPrev, swipe: 0 }
+      : steeringPrev;
+    const steering = stepSteering(steeringBase, {
       dt,
       swipeWidths: ctx.steerWidth !== undefined ? ctx.steerWidth : steerValue,
-      swiping: ctx.steerActive !== undefined ? ctx.steerActive : Math.abs(steerValue) > 0,
+      swiping: steerActive,
       board: ctx.boardProfile ?? DEFAULT_BOARD_PROFILE,
       wave: waveConditionFromWave(wave),
       exitAngle: RIDE.kickoutExitAngle,
@@ -929,7 +940,10 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   // shoulder/back and the board is on calm back water. While the nose is past
   // the exit angle in the grace window the face-loss / whitewater exits are
   // held off so the rider is never dropped mid-face. Other gentle endings
-  // (wave over, outrunning the shoulder, losing the face) stay as before.
+  // (wave over, spent whitewater, genuinely off-face water) stay as before.
+  // There is no geometric shoulder-end cutoff: a normal carve never exits
+  // while a live face remains, and shoulder fade is the gradual whitewater
+  // decay, never a sudden wall disappearance.
   const behindFront = Number.isFinite(sample.behindFront) ? sample.behindFront : 0;
   const foam = Number.isFinite(sample.foam) ? clamp(sample.foam, 0, 1) : 0;
   const face = Number.isFinite(sample.face) ? clamp(sample.face, 0, 1) : 0;
@@ -985,8 +999,6 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     }
   } else if (overGuard) {
     // Grace window: the readable cue is building, never drop mid-face.
-  } else if (along >= shoulderLen - RIDE.shoulderExitMargin) {
-    exit = "off-shoulder";
   } else if (
     !hasSteerInput &&
     line === "cutback" &&
@@ -1068,7 +1080,7 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
       carve: targetOffset,
       gazeLead,
       exit,
-      steering: steeringState,
+      steering: exit ? createSteering() : steeringState,
       lookYaw,
       lookOffset,
       bodyTargetYaw,

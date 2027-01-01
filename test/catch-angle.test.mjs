@@ -36,7 +36,9 @@ const P = { ...DEFAULT_PARAMS, chaseAngleMax: 0.7 };
  * ~5.8 s ahead of the crest and offset 0 lands inside the shoulder / straight
  * windows.
  */
-const DEFAULT_TRIGGER = 14.2;
+// The 0.8 s hold commits on the exact threshold frame (no one-frame lag), so
+// the pull trigger is shifted one frame to keep the same catch phase.
+const DEFAULT_TRIGGER = 14.2 + DT - 1e-6;
 const idle = () => idleFrame();
 const down = (dx = 0) => buildDragFrame(true, dx, 200, 180, VIEW);
 const up = () => buildDragFrame(true, 0, -200, 180, VIEW);

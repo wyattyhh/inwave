@@ -100,7 +100,10 @@ function run(dts, params = { ...DEFAULT_PARAMS, chaseMaxTime: 9 }) {
   for (let i = 0; i < 9000; i++) {
     const dt = dts[i % dts.length];
     let frame = idle();
-    if (phase === "wait" && t >= 7 && state.mode === "LINEUP") phase = "pull";
+    // The 0.8 s hold now commits on the exact threshold frame (no one-frame
+    // lag), so the pull trigger shifts two frames to stay inside the catch
+    // window on this 60 fps scripted run.
+    if (phase === "wait" && t >= 7 + 2 / 60 - 1e-6 && state.mode === "LINEUP") phase = "pull";
     if (phase === "pull") {
       if (state.mode === "LINEUP" || state.mode === "TURNING") frame = down(0);
       else if (state.mode === "SITTING") {

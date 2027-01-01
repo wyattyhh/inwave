@@ -32,6 +32,14 @@
 - Depends: 1.2
 - Deliverable: `src/wave-field.ts` — Wave parameter set, set generator (waves per set, in-set gaps and height curve, lull, peel-angle distribution), crest/face height `h(x,z,t)`, peel front and foam mask, face steepness, shoulder extent. Pure functions, no DOM/GL. Peel direction is a sign parameter (right-hander default).
 - Verify: unit tests — peel speed `c/sin α`; closeout at α→0; good-wave share matches the configured distribution over 10,000 generated waves; set rhythm statistics match params; height/steepness sanity at sampled points.
+- Status 2027-01-02: opening-wave readability fix on branch `fix/opening-wave-readable`
+  (base `d2d0338b`) — opening set policy (first arrival 15 s, capped lull at
+  23 s, fixed opening in-set gap), every wave's peak anchor clamped to the
+  spawn frustum, and a CPU/GPU face-onset parity fix in the wave mirror.
+  Measured: first readable wave 9.57 s -> 4.57 s (deterministic), longest
+  arrival gap 36.96-37.97 s -> 22.58-22.99 s, worst crest saddle 2.20 %.
+  Proof: `test/opening-wave.test.mjs`, `scripts/opening-wave-probe.mjs`,
+  `docs/verification-feature-map.md`. Pending Wyatt's harsh acceptance.
 
 ### 1.4 Sea, sky, glitter scene — done 2026-12-30
 - Role: rendering/visual model proposes shaders, Lucy lands

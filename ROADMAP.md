@@ -10,6 +10,10 @@ Each milestone is done only when Wyatt has played it and nodded.
 
 ## Milestone 2 — Wave selection
 - [ ] Wave-reading visual cues (shoulder shape, peak, face darkening, set rhythm, glitter break)
+  - 2027-01-02: opening-wave readability fixed on branch `fix/opening-wave-readable`
+    (base `d2d0338b`: first readable wave 9.57 s -> 4.57 s, longest lull
+    37 s -> 23 s cap, CPU/GPU parity bug in the face onset fixed) - pending
+    Wyatt's harsh acceptance.
 - [ ] Turn-around animation, interruptible, stops at intermediate angle; push up again to paddle
 - [ ] Paddling and catch judgement; missing a wave does nothing
 

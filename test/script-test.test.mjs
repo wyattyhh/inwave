@@ -559,7 +559,12 @@ test("live seed swap while waiting in READY steers the script onto the new sched
   const { result, t } = simulate(FULL_LOOP_SCRIPT, {
     outcome: "natural",
     onFrame({ t: now, state: live, setField }) {
-      if (!swapped && now > 10.5 && live.mode === "READY") {
+      // Reconcile 2027-01-02 (opening-wave readability): the opening wave
+      // now reaches the lineup 15 s after the open (its head breaks 1 s
+      // BEFORE the open), so the whole opening sequence moved ~5 s earlier
+      // and the READY window is over by 3 s. Swap while the script still
+      // waits, so the swap lands mid-READY as the test intends.
+      if (!swapped && now > 3.0 && live.mode === "READY") {
         swapped = true;
         setField(new WaveField({ ...DEFAULT_PARAMS }, "alpha"));
       }

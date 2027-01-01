@@ -132,8 +132,8 @@ export const DEFAULT_PARAMS: Params = {
   wavesPerSetMax: 5,
   waveGapMin: 8,
   waveGapMax: 14,
-  lullMin: 18,
-  lullMax: 38,
+  lullMin: 15,
+  lullMax: 23,
   // Level 1 draws each set's energy inside this band; level 2 jitters every
   // wave around the set values. Defaults keep the long-run Rayleigh height
   // statistics and good-wave share at their configured targets.

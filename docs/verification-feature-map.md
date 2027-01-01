@@ -128,6 +128,36 @@ with the merge report.
   when the front passed that point earlier) — continuity is measured behind
   the moving front, not at a stale point.
 
+## Opening wave: first readable wave (Wyatt 2027-01-02)
+- Player: opens the page and lies prone in the lineup. A standing, breaking
+  wave must already be in the forward view, and a wave the rider can read
+  must arrive within seconds - not after a minute of empty water.
+- Drive: `?t=6&still&time=12` freezes the wave clock for a deterministic
+  player-view still; `node scripts/opening-wave-probe.mjs --seeds 4` prints
+  the numbers per seed; `test/opening-wave.test.mjs` asserts them against
+  the CPU wave equation (the same equation the renderer reads).
+- Proof (measured on branch `fix/opening-wave-readable`, base `d2d0338b`,
+  4 seeds):
+  - time to first **readable** wave (standing crest >= 0.8 m + breaking
+    structure >= 0.05 foam + inside the spawn frustum + shape resolves
+    within 45 m): **4.57 s**, identical on every seed (bar: <= 8 s; it was
+    9.57 s before the fix).
+  - time to the first wave **visible** in the frame (standing + breaking
+    within 120 m, well inside the 150 m horizon fog): **0.00 s** - the
+    opening wave is already breaking in view when the page opens.
+  - opening set is fixed and good: exceptional / good / good / exceptional,
+    arriving 15 / 26 / 37 / 48 s, byte-identical on every seed.
+  - longest gap between two arrivals 22.58-22.99 s (lull cap 23 s; it was
+    36.96-37.97 s before the fix); the in-set gap never exceeds 20 s.
+  - every wave's head breaks inside the player's forward cone (peak anchor
+    clamped to the frustum half-width at the wave's break distance).
+  - worst saddle on a wave's crest line 1.83-2.20 % over the whole schedule
+    (4 seeds x 60 waves x 5 phases) - asserted, not assumed.
+- Gotchas: the spawn-view constants in `src/opening.ts` mirror the prone
+  framing in `src/scene.ts`; the test re-derives them from the scene source
+  so the two cannot drift. "Readable" and "visible" are two different
+  measures - do not swap them when quoting the number.
+
 ## Paddle back (manual only)
 - Player: after ride/kick-out, prone paddling back out manually.
 - Drive: script paddle-back phase; test/p09-manual-paddle-back.test.mjs

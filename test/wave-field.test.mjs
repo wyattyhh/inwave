@@ -5,6 +5,7 @@ import { rngFromSeed } from "../src/rng.ts";
 import {
   DEFAULT_REEF_PARAMS,
   LIFECYCLE,
+  OPENING,
   LIFECYCLE_PHASES,
   REEF,
   WAVE_SHAPE,
@@ -437,8 +438,8 @@ test("10-minute multi-seed schedule and readability audit matches design intent"
   const perSeed = [];
   const pooled = [];
   for (const seed of seeds) {
-    // Match WaveField's first arrival (20 s) and set schedule exactly.
-    const waves = generateWaves(params, rngFromSeed(seed), 500, 20, seed).filter(
+    // Match WaveField's first arrival and set schedule exactly.
+    const waves = generateWaves(params, rngFromSeed(seed), 500, OPENING.firstArrival, seed).filter(
       (w) => w.arrival >= 0 && w.arrival < windowSeconds,
     );
     pooled.push(...waves);
@@ -472,10 +473,15 @@ test("10-minute multi-seed schedule and readability audit matches design intent"
   const expectedShares = qualityShares(params.goodWaveShare);
 
   // Schedule: the set-driven train arrives on the configured set/lull cadence
-  // (~3.8 waves/min at defaults: 4-wave sets, ~11 s gaps, ~28 s lulls).
-  assert.ok(perSeed.every((r) => r.wavesPerMinute >= 3.3 && r.wavesPerMinute <= 4.5), "waves per minute per seed");
+  // (~4.6 waves/min at defaults: 4-wave sets, ~11 s gaps, lulls capped at
+  // 23 s). Reconcile 2027-01-02 (opening-wave readability): the capped lull
+  // (the old 18-38 s lull left the sea empty for up to 37 s between sets)
+  // raises the rhythm from ~3.8 to 4.5-4.7 waves/min - measured over 8 seeds
+  // x 10 min, the same schedule the probe reports.
+  assert.ok(perSeed.every((r) => r.wavesPerMinute >= 4.2 && r.wavesPerMinute <= 5.1), "waves per minute per seed");
   const wavesPerMinute = avg((r) => r.wavesPerMinute);
-  assert.ok(wavesPerMinute > 3.5 && wavesPerMinute < 4.3, `mean waves/min ${wavesPerMinute}`);
+  // Same reconcile as the per-seed bound: the measured mean is 4.59 waves/min.
+  assert.ok(wavesPerMinute > 4.2 && wavesPerMinute < 5.1, `mean waves/min ${wavesPerMinute}`);
   for (const w of pooled) {
     assert.ok(w.setSize >= 1);
     assert.ok(w.indexInSet >= 0 && w.indexInSet < w.setSize);
@@ -638,7 +644,7 @@ test("schedule rhythm audit: live WaveField matches generateWaves over 10 minute
   const seeds = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
   const windowSeconds = 600;
   for (const seed of seeds) {
-    const generated = generateWaves(params, rngFromSeed(seed), 500, 20, seed).filter(
+    const generated = generateWaves(params, rngFromSeed(seed), 500, OPENING.firstArrival, seed).filter(
       (w) => w.arrival < windowSeconds,
     );
     const live = liveSchedule(new WaveField(params, seed), windowSeconds);
@@ -666,7 +672,7 @@ test("set-envelope groupiness: strong sets read as taller, better waves with lul
   const pooled = [];
   const sizes = new Set();
   for (const seed of seeds) {
-    const waves = generateWaves(params, rngFromSeed(seed), 500, 20, seed).filter(
+    const waves = generateWaves(params, rngFromSeed(seed), 500, OPENING.firstArrival, seed).filter(
       (w) => w.arrival < windowSeconds,
     );
     for (const w of waves) {

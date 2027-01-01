@@ -3,9 +3,14 @@
 // Covers the five model requirements end to end:
 //   1. Strip continuity/statefulness — waves are persistent entities, never
 //      regenerated per frame; queries never mutate their state.
-//   2. Width core — explicit rideable core distinct from shoulder width, with
-//      a smooth taper along the strip, exposed in the wave state (geometry,
-//      samples, GPU packing).
+//   2. Width core — explicit rideable core distinct from shoulder width.
+//      PHYSICS UPDATE: the old coreTaperAt along-crest envelope (and its
+//      wallTailLevel / wallHoldAhead constants) was a free-standing height
+//      multiplier that summed with headBump/lump/rowMod into a crest saddle.
+//      The crest height is now derived from local reef depth via Green's law
+//      and the depth limit H = gamma*d, so `core` in a sample is the
+//      shoaling coefficient Ks = (d0/d)^n, not a taper weight. The core is
+//      still exposed in wave state / geometry / GPU packing.
 //   3. Peel point — progresses along the strip at peelSpeed, driving face
 //      open vs broken/whitewater, continuous and frame-rate independent.
 //   4. Two-level set randomness + lull (seeded bounds — detailed in
@@ -20,7 +25,6 @@ import {
   WAVE_SHAPE,
   WaveField,
   WaveSetScheduler,
-  coreTaperAt,
   createWave,
   generateWaves,
   isGoodWave,
@@ -31,6 +35,7 @@ import {
   wavePhase,
 } from "../src/wave.ts";
 import { packWaves } from "../src/render/wave-glsl.ts";
+import { REEF, reefDepthAt, shoalingCoefficient } from "../src/wave.ts";
 
 const DT = 1 / 60;
 
@@ -111,31 +116,43 @@ test("the surface never jumps when the field spawns or retires a wave", () => {
 
 // --- 2. Width core ----------------------------------------------------------
 
-test("width core: explicit, distinct from shoulder width, smooth taper along the strip", () => {
+test("width core: explicit, distinct from shoulder; crest derived from reef depth", () => {
   const base = makeWave({ shoulderLength: 40, coreWidth: 26 });
   assert.ok(base.coreWidth < base.shoulderLength, "core is distinct from (smaller than) the shoulder");
 
-  // Taper: full quality across the core, smooth monotonic ease into the
-  // shoulder tail, zero past the shoulder end fade.
-  const taper = (along) => coreTaperAt(base, along);
-  assert.equal(taper(0), 1);
-  assert.equal(taper(base.coreWidth), 1, "full quality at the core edge");
-  const mid = taper((base.coreWidth + base.shoulderLength) / 2);
-  assert.ok(mid > WAVE_SHAPE.wallTailLevel && mid < 1, `mid taper ${mid.toFixed(3)} between tail level and 1`);
-  assert.equal(taper(base.shoulderLength), WAVE_SHAPE.wallTailLevel, "eases to the tail level at the shoulder end");
-  for (let a = 1; a < base.shoulderLength; a += 0.5) {
-    assert.ok(taper(a + 0.5) <= taper(a) + 1e-12, `taper is monotonic at along=${a}`);
-  }
-
-  // The core drives the wall envelope: a shorter core shortens the
-  // full-height hold; the legacy default reproduces the old behaviour.
-  const legacy = makeWave({ shoulderLength: 40 });
-  assert.ok(Math.abs(legacy.coreWidth - 40 * WAVE_SHAPE.wallHoldAhead) < 1e-9, "default core = legacy wall hold");
+  // PHYSICS: no coreTaper. Along-crest crest height comes from the local
+  // still-water depth on the oblique crest ray. Green's law gives
+  // Ks = (d0 / min(d,d0))^n and the McCowan depth limit caps H at gamma*d.
+  // `sample.core` now exposes Ks rather than a wall-envelope taper weight.
   const crestZ = waveCrestZ(base, base.breakStart - 1);
-  const short = makeWave({ shoulderLength: 40, coreWidth: 12 });
-  const atCore = (w, along) => sampleWave(w, w.peakX + w.peelDir * along, crestZ, w.breakStart - 1).height;
-  assert.ok(atCore(base, 20) > atCore(short, 20), "shorter core means a lower wall past the core");
-  assert.ok(Math.abs(atCore(base, 8) - atCore(short, 8)) < 1e-9, "inside both cores the wall is identical");
+  const at = (along) => sampleWave(base, base.peakX + base.peelDir * along, crestZ, base.breakStart - 1);
+  const alpha = Math.max(1, Math.min(89, base.peelAngle)) * Math.PI / 180;
+  let prevDepth = null;
+  for (let a = 0; a <= 60; a += 1) {
+    const x = base.peakX + base.peelDir * a;
+    const zRay = crestZ - a * Math.tan(alpha);
+    const d = reefDepthAt(REEF, x, Math.min(zRay, REEF.crestZ));
+    const ks = shoalingCoefficient(d, REEF.deepDepth);
+    assert.ok(Math.abs(at(a).core - ks) < 1e-6, `sample core is Green's-law Ks at along=${a}`);
+    if (prevDepth !== null) {
+      // Depth is monotone seaward-to-shoreward along the ray, so Ks is
+      // monotone too: no interior extremum from a summed taper envelope.
+      assert.ok(d >= prevDepth - 1e-9, `depth monotone along crest at ${a}`);
+    }
+    prevDepth = d;
+  }
+  // Crest continuity: bounded gradient, no jumps between adjacent samples.
+  let prevH = at(-40).height;
+  let maxStep = 0;
+  for (let a = -39.5; a <= 40; a += 0.5) {
+    const h = at(a).height;
+    maxStep = Math.max(maxStep, Math.abs(h - prevH));
+    prevH = h;
+  }
+  // Tolerance 1.0 m per 0.5 m of crest: the steepest legal gradient is set
+  // by the reef face slope and the turbulent roller front width (both >= 1.5
+  // m), not by a taper envelope. No adjacent-sample jump is permitted.
+  assert.ok(maxStep < 1.0, `crest height step ${maxStep.toFixed(3)} m per 0.5 m of crest`);
 
   // Core is exposed in the wave state: geometry snapshot + GPU packing.
   const t = base.breakStart + 5;
@@ -145,8 +162,6 @@ test("width core: explicit, distinct from shoulder width, smooth taper along the
   assert.ok(base.peelDir * (geo.core.endX - geo.core.startX) > 0, "core extends along the peel direction");
   const packed = packWaves([base]);
   assert.equal(packed.misc[3], base.coreWidth, "core width packed into the GPU uniform slot");
-  const s = sampleWave(base, base.peakX + base.peelDir * 10, crestZ, base.breakStart - 1);
-  assert.equal(s.core, 1, "sample exposes the core taper at the point");
 });
 
 // --- 3. Peel point ----------------------------------------------------------
@@ -271,7 +286,17 @@ test("first set is fixed, deterministic and guaranteed good on every seed", () =
     // Rideable peel: inside the documented good range at default bounds.
     assert.ok(w.peelAngle >= 40 - 1e-9 && w.peelAngle <= 66 + 1e-9, `opening peel ${w.peelAngle.toFixed(1)} deg`);
     assert.ok(w.shoulderLength >= params.shoulderLengthMin, `opening wall ${w.shoulderLength.toFixed(1)} m`);
-    assert.ok(w.breakEnd - w.arrival > 8, "opening waves hold a rideable wall for seconds");
+    // PHYSICS UPDATE: the old "breakEnd - arrival > 8" pinned the fixed
+    // 16 s break-lead timer. Breaking now starts where the shoaled H/d
+    // reaches gamma on the reef face (breakStart derived from bathymetry),
+    // and the wall lasts the contour-derived peel duration shoulderLength/
+    // peelSpeed. Assert the physical duration instead of the timer offset.
+    assert.ok(
+      Math.abs((w.breakEnd - w.breakStart) - w.shoulderLength / w.peelSpeed) < 1e-9,
+      "opening wall lasts the contour-derived peel duration",
+    );
+    assert.ok(w.breakStart < w.arrival && w.arrival < w.closeEnd,
+      "the lineup arrival falls inside the wave's peeling phase");
   }
   // In-set gaps are deterministic and inside the configured bounds.
   for (let i = 1; i < set0.length; i++) {

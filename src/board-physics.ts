@@ -108,6 +108,10 @@ export const BOARD_BUOYANCY = {
   nosePitchShare: 0.35,
   /** Max pitch adjustment by the position guard per substep (rad) — no snaps. */
   maxGuardPitchDelta: 0.015,
+  /** Pitch band over which the nose-floor guard eases off before the hard
+   *  joint limit, so approaching the limit decelerates smoothly (C1) instead
+   *  of clipping the correction at a step. */
+  pitchLimitEase: 0.08,
 } as const;
 
 const HEAVE_OMEGA = BOARD_BUOYANCY.heaveOmega;
@@ -293,14 +297,19 @@ function substep(
       const deficit = noseFloor - noseDeckY;
       const surplus = noseDeckY - noseCeiling;
       if (deficit <= 1e-7 && surplus <= 1e-7) break;
-      const atPitchLimit =
-        pitch >= BOARD_BUOYANCY.pitchHardMax || pitch <= -BOARD_BUOYANCY.pitchHardMax;
       // Weighted minimum-norm step: gradient (1, D) with pitch penalised by
       // 1 / nosePitchShare, so the bow lifts mostly through heave rather
       // than standing the board on its nose. The anti-float (surplus) branch
       // adjusts heave only: descent is handled by the rate-limited fall below.
+      // The pitch share eases to zero over the last pitchLimitEase radians
+      // before the hard joint limit: a step at the limit injects a one-frame
+      // angular acceleration into the hull's tracked orientation.
       const D = cosPitch * NOSE_PROBE;
-      const share = deficit > 1e-7 && !atPitchLimit ? BOARD_BUOYANCY.nosePitchShare : 0;
+      const limitRoom = clamp(
+        (BOARD_BUOYANCY.pitchHardMax - Math.abs(pitch)) / BOARD_BUOYANCY.pitchLimitEase, 0, 1);
+      const share = deficit > 1e-7
+        ? BOARD_BUOYANCY.nosePitchShare * smoothStep01(limitRoom)
+        : 0;
       const denom = 1 + share * D * D;
       const delta = deficit > 1e-7 ? deficit : -surplus;
       heave += delta / denom;

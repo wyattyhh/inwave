@@ -319,28 +319,32 @@ void main() {
     float wl = spd * core.z;
     float crestZ = spd * (uTime - core.x);
     float dz = vWorld.z - crestZ;
-    float along = waveAlongGlsl(peel, misc, vWorld.x);
-    float env = waveEnvelopeGlsl(peel, misc, vWorld.x);
+    // Along-strip coordinate of this wave (the same one-liner the wave core
+    // uses: signed distance from the peak along the peel axis).
+    float along = misc.z * (vWorld.x - peel.x);
     float vis = waveVisibilityGlsl(core, peel, misc, crestZ) * uWaveCap[i];
     float trunc = waveTruncGlsl(dz, wl);
-    // "alive" = the wave really has height here and has not faded out.
-    // It gates every wave-local cue so a spent wave cannot paint a crest.
-    float alive = smoothstep(0.06, 0.45, sw.x) * vis * trunc;
+    // "alive" = the wave really has height here and has not faded out. The
+    // wave's own height already carries how far the wall extends along the
+    // strip, so this gate needs no separate envelope helper and works with
+    // any wave model. It gates every wave-local cue so a spent wave cannot
+    // paint a crest.
+    float alive = smoothstep(0.05, 0.40, sw.x) * vis * trunc;
 
     // Lip band: a narrow ribbon exactly on the analytic crest line. It
     // exists for the whole life of the wave, so the unbroken shoulder
     // carries a readable lip instead of only the broken front (the old
     // crest field only existed 1.5 s after the break started).
     float lipW = clamp(wl * 0.030, 0.42, 1.35);
-    float lip = exp(-(dz * dz) / (lipW * lipW)) * env * alive;
+    float lip = exp(-(dz * dz) / (lipW * lipW)) * alive;
     lipCore = smax(lipCore, lip, 0.14);
     // Curl pocket: the concave shadow band just shoreward of the lip.
     float pocket = smoothstep(0.10, 0.85, dz) * (1.0 - smoothstep(1.5, 3.4, dz));
-    curlPocket = smax(curlPocket, pocket * env * alive, 0.12);
+    curlPocket = smax(curlPocket, pocket * alive, 0.12);
     // Head / peak of the wall: a soft accent around the wave's peak so
     // the long wall reads as "head + shoulder" and not a uniform ramp.
     float head = exp(-(along * along) / 196.0);
-    peakAccent = smax(peakAccent, head * env * alive, 0.12);
+    peakAccent = smax(peakAccent, head * alive, 0.12);
     // Peel-front seam: a soft shadow on the clean face just ahead of the
     // breaking lip, which makes the peel direction legible at a glance.
     float bf = inf.y / 0.85;

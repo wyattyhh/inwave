@@ -133,3 +133,6 @@ Each wave is an independent long-strip module advancing shoreward with internal 
 
 ## Physics-first rule (Wyatt, 2027-01-01)
 The underlying wave/body physics algorithm must be correct. Do not patch symptoms on top of a wrong algorithm (e.g. envelope bumps/cosine dips shaping the crest, ad-hoc height hacks). If the model is wrong, refactor the model: derive crest profile, shoaling, breaking, peel and dissipation from the wave entity state and reef geometry, with assertions on physical invariants (crest continuity, no saddle, energy/height monotonicity where physics requires). Visual tuning parameters may scale a correct model, never substitute for it.
+
+## Steering model (Wyatt 2027-01-01 16:12, supersedes sustained-gaze turn)
+Standing: swipe any direction = camera look only, mature linear/smoothed look control, swipe distance proportional to angle (划多少转多少), no fixed steps, no auto-recenter added. Body and route align slowly to camera heading; alignment speed derives from board + wave configuration (7'8" funboard slow; wave steepness/speed modulate), not a hard constant. Kick-out only when aligned heading over-turns past exit angle and held. Phone-optimized acceptance: two parallel harsh acceptance routes (phone portrait + landscape).

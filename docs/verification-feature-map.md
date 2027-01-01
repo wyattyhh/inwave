@@ -147,6 +147,24 @@ with the merge report.
   transitions smooth, no drawn sun/clouds per concept.
 - Gotchas: badge ghosting / corner wordmark legibility known open FAILs.
 
+## Sea reflection & waterline foam (no twin streaks, calm = contact line only)
+- Player: opens to calm flat water (no white foam ring around board); after
+  pop-up, no parallel reflection streaks run to the horizon; speed spray / foam
+  wake still streams behind the tail and a catch burst expands on pop-up.
+- Drive: `test/sea-reflection-foam.test.mjs` (shader-parameter evaluation of the
+  actual display GLSL helpers in `src/render/wave-glsl.ts` + source assertions
+  on `src/scene.ts`), plus `?time=` player view (noon / sunset / night).
+- Proof: every normal/path-splitting streak term (`sunPath`, `tightSpec`,
+  `sheenN`, `sunsetPath`, `sunsetBroad`, `moonSpec`, `fresnel`, `geoSlope`) is
+  absent from `seaFragment`; the single `iwNaturalGlitter` field takes no
+  normal/faceBlend/sun-path input (max 0.187, ~3.3% sparse lit samples);
+  `iwSkyReflectionWeight` depends only on distance (0.018..0.066).
+  `iwWaterlineEnergy(0,0,0)=0` -> calm waterline foam <= 0.05 (mean < 0.02),
+  riding waterline foam > 0.4 (mean > 0.6); `boardRideFoam` = 0 when calm and
+  > 0.05 with speed/burst.
+- Gotchas: hand waterline contact foam is a separate effect and stays visible
+  when arms rest on the rails; it is not the board foam ring.
+
 ## Performance / mobile
 - Player: opens on mid-range phone, portrait, touch drag only.
 - Drive: build size check + perf harness; real-device check when available.

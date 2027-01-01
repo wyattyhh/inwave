@@ -336,7 +336,7 @@ test("M4 states are part of the state machine and hold until their own exit", as
   assert.equal(resolveState("TURTLE_ROLL", ctx), "TURTLE_ROLL");
 
   const html = await readFile("index.html", "utf8");
-  assert.match(html, /aria-label="inwave"[\s\S]*?GitHub<\/a> · <span>Wyatt/);
+  assert.match(html, /aria-label="inwave on GitHub"[\s\S]*?logo\.webp/);
   assert.ok(html.includes(`>${HINT_TEXT}</div>`), "hint copy stays in sync with src/hint.ts");
   assert.match(html, /id="sound-toggle"[^>]*aria-label="Ocean sound off"[^>]*aria-pressed="false"[^>]*data-sound="off"/);
   assert.match(html, /#hint \{[^}]*pointer-events: none/);

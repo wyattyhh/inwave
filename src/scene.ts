@@ -238,6 +238,16 @@ float noise2(vec2 p) {
              mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0)), f.x), f.y);
 }
 
+// Polynomial smooth maximum. Used to combine several per-wave cues (lip
+// band, curl pocket, head accent) into one continuous field: unlike a
+// per-pixel argmax it never lets one wave replace another between two
+// neighbouring pixels, which is what tore the wall and the whitewater into
+// patchwork camo.
+float smax(float a, float b, float k) {
+  float h = clamp(0.5 + 0.5 * (a - b) / max(k, 1e-4), 0.0, 1.0);
+  return mix(b, a, h) + k * h * (1.0 - h);
+}
+
 ${RIDE_GLSL}
 
 void main() {
@@ -248,7 +258,6 @@ void main() {
   if (vViewDist < 0.10) discard;
   vec3 nGeo = normalize(vNormalW);
   if (nGeo.y < 0.0) nGeo = -nGeo;
-  vec3 viewDir = normalize(cameraPosition - vWorld);
   // World size of one pixel: the LOD driver for every fine surface detail
   // below. Anything finer than the footprint is faded out so the sea never
   // crawls with aliased texture in the distance.
@@ -264,14 +273,31 @@ void main() {
   float foamAge = 0.0;
   float foamBehind = 0.0;
   float crestField = 0.0;
-  float domCrestZ = 0.0;
-  float domPeelDir = 1.0;
-  float domPeakX = 0.0;
-  // Pick the dominant wave by height + face + foam, not foam alone: on the
-  // clean unbroken face sw.z is 0 everywhere, so a foam-only tie left
-  // domPeelDir/domPeakX/foamBehind at their defaults and erased the lip and
-  // shoulder-direction cues on the very face the player is reading.
-  float domScore = -1.0;
+  // Lip ribbon riding the analytic crest line of the wall, the shadowed
+  // curl pocket right under it, and the head (peak) of the wall. All three
+  // are smooth maxima over the active waves, so they can never flip from
+  // one wave to the next between neighbouring pixels (which speckled the
+  // wall into patchwork).
+  float lipCore = 0.0;
+  float curlPocket = 0.0;
+  float peakAccent = 0.0;
+  // Peel-front seam on the clean face: a soft shadow just ahead of the
+  // breaking lip that makes the peel direction legible. Accumulated per
+  // wave (smooth max), never taken from a per-pixel argmax.
+  float frontSeam = 0.0;
+  // Foam texture coordinates, weighted by how much foam each wave
+  // contributes here. A per-pixel argmax over the active waves tore the
+  // whitewater into patches wherever two waves tied, so the texture
+  // follows a foam-weighted average instead and stays continuous.
+  float foamW = 0.0;
+  float foamAlongAcc = 0.0;
+  float foamDAcc = 0.0;
+  float foamAgeAcc = 0.0;
+  float foamBehindAcc = 0.0;
+  // Wall direction: how far along the strip (from the peak) this pixel
+  // sits, weighted by how much standing wall the wave shows here.
+  float wallW = 0.0;
+  float wallAlongAcc = 0.0;
   for (int i = 0; i < ${MAX_WAVES}; i++) {
     if (i >= uWaveCount) break;
     vec4 core = uWaveCore[i];
@@ -281,19 +307,73 @@ void main() {
     vec4 inf = waveInfoGlsl(core, peel, misc, uWaveCap[i], vWorld.xz, uTime);
     surf.x += sw.x;
     surf.y = max(surf.y, sw.y);
-    float score = sw.z * 1.4 + sw.w * 0.9 + sw.x * 0.08;
-    if (score > domScore) {
-      domScore = score;
-      foamAge = inf.x;
-      foamBehind = inf.y;
-      domCrestZ = waveSpeedGlsl(core.z) * (uTime - core.x);
-      domPeelDir = misc.z;
-      domPeakX = peel.x;
-    }
     surf.z = max(surf.z, sw.z);
     surf.w = max(surf.w, sw.w);
     crestField = max(crestField, inf.w);
+
+    // Analytic crest line of this wave - the exact equation wave.ts uses
+    // (crestZ = speed * (t - arrival)). Everything wave-local is measured
+    // from it, so the lip band, the curl pocket and the peel seam all ride
+    // the real crest instead of a per-pixel winner.
+    float spd = waveSpeedGlsl(core.z);
+    float wl = spd * core.z;
+    float crestZ = spd * (uTime - core.x);
+    float dz = vWorld.z - crestZ;
+    // Along-strip coordinate of this wave (the same one-liner the wave core
+    // uses: signed distance from the peak along the peel axis).
+    float along = misc.z * (vWorld.x - peel.x);
+    float vis = waveVisibilityGlsl(core, peel, misc, crestZ) * uWaveCap[i];
+    float trunc = waveTruncGlsl(dz, wl);
+    // "alive" = the wave really has height here and has not faded out. The
+    // wave's own height already carries how far the wall extends along the
+    // strip, so this gate needs no separate envelope helper and works with
+    // any wave model. It gates every wave-local cue so a spent wave cannot
+    // paint a crest.
+    float alive = smoothstep(0.05, 0.40, sw.x) * vis * trunc;
+
+    // Lip band: a narrow ribbon exactly on the analytic crest line. It
+    // exists for the whole life of the wave, so the unbroken shoulder
+    // carries a readable lip instead of only the broken front (the old
+    // crest field only existed 1.5 s after the break started).
+    float lipW = clamp(wl * 0.030, 0.42, 1.35);
+    float lip = exp(-(dz * dz) / (lipW * lipW)) * alive;
+    lipCore = smax(lipCore, lip, 0.14);
+    // Curl pocket: the concave shadow band just shoreward of the lip.
+    float pocket = smoothstep(0.10, 0.85, dz) * (1.0 - smoothstep(1.5, 3.4, dz));
+    curlPocket = smax(curlPocket, pocket * alive, 0.12);
+    // Head / peak of the wall: a soft accent around the wave's peak so
+    // the long wall reads as "head + shoulder" and not a uniform ramp.
+    float head = exp(-(along * along) / 196.0);
+    peakAccent = smax(peakAccent, head * alive, 0.12);
+    // Peel-front seam: a soft shadow on the clean face just ahead of the
+    // breaking lip, which makes the peel direction legible at a glance.
+    float bf = inf.y / 0.85;
+    float seam = exp(-bf * bf) * clamp(sw.w + inf.w, 0.0, 1.0) * (1.0 - sw.z);
+    frontSeam = smax(frontSeam, seam * vis, 0.10);
+
+    // Foam frame: weighted means, never an argmax.
+    float fw = sw.z;
+    foamW += fw;
+    foamAlongAcc += fw * along;
+    foamDAcc += fw * dz;
+    foamAgeAcc += fw * inf.x;
+    foamBehindAcc += fw * inf.y;
+    // Wall axis: weighted mean of the along-strip coordinate.
+    float ww = sw.w;
+    wallW += ww;
+    wallAlongAcc += ww * along;
   }
+  float foamWInv = 1.0 / max(foamW, 1e-4);
+  float foamAlong = foamAlongAcc * foamWInv;
+  float foamD = foamDAcc * foamWInv;
+  foamAge = foamAgeAcc * foamWInv;
+  foamBehind = foamBehindAcc * foamWInv;
+  float wallAlong = wallAlongAcc / max(wallW, 1e-4);
+  // Distant waves must not stack their crest lines into a band of stripes
+  // on the horizon, so the lip band fades out with distance.
+  lipCore *= mix(0.20, 1.0, smoothstep(170.0, 45.0, vViewDist));
+  curlPocket *= mix(0.35, 1.0, smoothstep(170.0, 45.0, vViewDist));
+  peakAccent *= mix(0.35, 1.0, smoothstep(170.0, 45.0, vViewDist));
   float foamField = clamp(surf.z * uWaveFade, 0.0, 1.0);
   float faceField = clamp(surf.w * uWaveFade, 0.0, 1.0);
   crestField = clamp(crestField * uWaveFade, 0.0, 1.0);
@@ -356,7 +436,6 @@ void main() {
     + vec3(-swellGrad.x, 0.0, -swellGrad.y) * swellTiltGain);
 
   float sunHigh = smoothstep(0.06, 0.55, uSunDir.y);
-  float goldWarmth = 1.0 - smoothstep(0.08, 0.45, uSunDir.y);
   // Prone-view readability: the gameplay eye sits ~1 m over the water, so the
   // sea is seen at a grazing angle and the trough-to-lip tonal separation
   // collapses into one flat teal sheet. Detect the low eye from the camera
@@ -397,38 +476,54 @@ void main() {
     + proneAmt * 0.14 * clamp(slopeFace + crestLiftFace, 0.0, 1.0), 0.0, 1.0);
   float faceLift = smoothstep(mix(0.08, 0.06, proneAmt), mix(0.92, 0.78, proneAmt), wallGrad);
   vec3 faceDarkBase = uFaceDark * mix(vec3(0.20, 0.16, 0.17), vec3(0.24, 0.20, 0.20), sunHigh) * (1.0 + lowSunAmt * 2.4) * seaTint;
-  vec3 faceLipTint = uFaceDark * mix(vec3(0.54, 0.60, 0.62), vec3(0.62, 0.70, 0.67), sunHigh) * (1.0 + lowSunAmt * 1.1) * seaTint;
-  // Lift the upper face toward the sunlit teal shoulder so the trough-to-lip
-  // ramp is continuous instead of a hard dark band under a bright crest.
-  faceLipTint = mix(faceLipTint, shallowTone * 0.92, 0.30 * sunHigh + 0.12);
+  vec3 faceLipTint = uFaceDark * mix(vec3(0.40, 0.46, 0.50), vec3(0.46, 0.54, 0.56), sunHigh) * (1.0 + lowSunAmt * 1.1) * seaTint;
+  // The standing wall is a backlit face: it must stay clearly DARKER than
+  // the open water in front of it. The old code lifted the upper face all
+  // the way onto the sunlit teal (shallowTone * 0.92), which at noon made
+  // the wall exactly the colour of the open sea - the wave then had no
+  // silhouette at all from a prone eye. The lip is now carried by a lit
+  // rim on the crest instead of by washing the whole face out.
+  faceLipTint = mix(faceLipTint, deepTone * 1.30, 0.30);
   vec3 faceTone = mix(faceDarkBase, faceLipTint, faceLift);
+  // Silhouette guarantee: the wall is never brighter than the open water
+  // in front of it, at any hour. The floor keeps the night wall from
+  // collapsing into black.
+  float wallLum = dot(faceTone, vec3(0.30, 0.60, 0.10));
+  float seaLum = dot(col, vec3(0.30, 0.60, 0.10));
+  faceTone *= clamp(seaLum * 0.78 / max(wallLum, 1e-5), 0.45, 1.0);
   // Sunset beauty pass: warm ember rim on the upper face and lip under the
   // low sun, so the shoulder silhouette reads warm instead of merely dark.
   faceTone += vec3(0.30, 0.12, 0.03) * lowSunAmt * faceLift * 0.22;
   // Moon rim lifts the dark shoulder just enough to keep the wave readable.
   faceTone += vec3(0.034, 0.058, 0.082) * faceLift * nightAmt * (0.45 + 0.55 * slopeFace);
-  // Curl/lip shading: a shadowed band directly beneath the pitching crest and
-  // a thin lit rim along the crest top, so the curl reads on the unbroken
-  // shoulder as well as at the breaking front.
-  float curlZone = crestField * (1.0 - foamField);
-  float curlShadow = smoothstep(0.14, 0.62, curlZone) * smoothstep(0.08, 0.58, nGeo.z);
-  faceTone *= 1.0 - (0.34 + 0.16 * proneAmt) * curlShadow;
-  float lipRim = smoothstep(0.48, 0.88, curlZone) * smoothstep(0.32, 0.78, nGeo.y);
-  faceTone += uGlitter * vec3(0.14, 0.13, 0.10) * lipRim * (0.55 + 0.45 * sunHigh + 0.35 * proneAmt * sunHigh);
+  // Curl/lip shading: a shadowed pocket directly beneath the crest lip and
+  // a lit rim along the crest top. Both ride the analytic crest line, so
+  // the curl reads on the unbroken shoulder as well as at the breaking
+  // front (the old crest field only existed after the wave had been
+  // breaking for 1.5 s).
+  float curlShadow = smoothstep(0.12, 0.60, curlPocket) * (0.30 + 0.70 * smoothstep(0.08, 0.58, nGeo.z));
+  faceTone *= 1.0 - (0.36 + 0.16 * proneAmt) * curlShadow;
+  float lipRim = smoothstep(0.22, 0.78, lipCore) * (0.40 + 0.60 * smoothstep(0.32, 0.78, nGeo.y));
+  faceTone += uGlitter * vec3(0.17, 0.16, 0.12) * lipRim * (0.55 + 0.45 * sunHigh + 0.35 * proneAmt * sunHigh);
   // Peel-front seam: a soft shadow on the clean face just ahead of the
   // breaking lip makes the peel direction legible at a glance.
-  float frontSeam = exp(-pow(foamBehind / 0.85, 2.0)) * clamp(faceField + crestField, 0.0, 1.0) * (1.0 - foamField);
   faceTone *= 1.0 - (0.18 + 0.10 * proneAmt) * frontSeam;
   // Shoulder/arm direction: a clear tonal gradient along the peel axis away
   // from the peak darkens the far shoulder, so the wave's travel direction
   // reads immediately (gated by wave presence so open water stays even).
-  float alongMain = domPeelDir * (vWorld.x - domPeakX);
-  float shoulderFade = smoothstep(1.5, 22.0, alongMain) * clamp(faceField + crestField, 0.0, 1.0);
-  faceTone *= 1.0 - (0.24 + 0.10 * proneAmt) * shoulderFade;
-  col *= 1.0 - (0.14 + 0.08 * proneAmt) * shoulderFade;
+  // The axis is the face-weighted mean, so it never tears between pixels.
+  float shoulderFade = smoothstep(2.0, 30.0, wallAlong) * clamp(faceField + crestField, 0.0, 1.0);
+  faceTone *= 1.0 - (0.20 + 0.08 * proneAmt) * shoulderFade;
+  col *= 1.0 - (0.12 + 0.06 * proneAmt) * shoulderFade;
+  // Defined peak: the head of the wall is the brightest part of the lip,
+  // so the wave reads as a head with a shoulder running away from it
+  // instead of one uniform ramp.
+  faceTone *= 1.0 + 0.28 * peakAccent * faceLift;
   col = mix(col, faceTone, faceBlend * 0.95);
-  float faceStreak = sin(vWorld.x * 1.65 + c0 * 4.0 + sin(vWorld.z * 0.35) * 1.4) * 0.5 + 0.5;
-  col = mix(col, faceLipTint * 1.25, smoothstep(0.65, 1.0, faceStreak) * faceBlend * 0.05);
+  // Face grain: low-frequency noise streaks along the wall. A periodic
+  // sine was used before and read as painted stripes on the face.
+  float faceStreak = noise2(vec2(vWorld.x * 0.85 + c0 * 3.0, vWorld.z * 0.22 + 5.7));
+  col = mix(col, faceLipTint * 1.25, smoothstep(0.62, 1.0, faceStreak) * faceBlend * 0.05);
 
   // ---------------------------------------------------------------------
   // Swell readability (prone view).
@@ -442,22 +537,27 @@ void main() {
   // No fake geometry - the rendered swell IS the gameplay swell.
   // ---------------------------------------------------------------------
   float swellOpen = 1.0 - faceBlend;
-  float swellN = swellH / 0.185;
-  float swellCrest = smoothstep(0.18, 1.00, swellN);
-  float swellTrough = smoothstep(0.18, 1.00, -swellN);
+  float swellN = swellH / 0.257;
+  // Narrow, soft bands: the old wide ramp painted a flat teal blob over
+  // every swell crest, which is exactly the "flat blotchy stain band" the
+  // prone view showed. Only the very top of the swell is lifted now, and
+  // the lift is broken up by the wind-chop noise so it is never flat paint.
+  float swellCrest = smoothstep(0.52, 1.06, swellN);
+  float swellTrough = smoothstep(0.42, 1.02, -swellN);
+  float swellTex = mix(0.78, 1.22, c0);
   vec2 sunH2 = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
   float swellFacing = clamp(dot(normalize(swellGrad + vec2(1e-6, 1e-6)), sunH2), -1.0, 1.0);
   // Pale teal crest, never foam-white: this is water catching the light,
   // not breaking water, so it must never compete with the whitewater.
-  vec3 swellLitTone = mix(shallowTone * 1.22, uFoam * vec3(0.46, 0.64, 0.66), 0.26);
-  col = mix(col, swellLitTone, swellCrest * (0.26 + 0.22 * proneAmt) * swellOpen);
-  col *= 1.0 - (0.20 + 0.16 * proneAmt) * swellTrough * swellOpen;
-  col *= 1.0 + 0.13 * swellFacing * swellOpen;
+  vec3 swellLitTone = mix(shallowTone * 1.15, uFoam * vec3(0.40, 0.56, 0.58), 0.20);
+  col = mix(col, swellLitTone, swellCrest * (0.11 + 0.09 * proneAmt) * swellOpen * swellTex);
+  col *= 1.0 - (0.09 + 0.07 * proneAmt) * swellTrough * swellOpen;
+  col *= 1.0 + 0.09 * swellFacing * swellOpen;
   // Cat's-paw patches: wind-ruffled water goes slightly darker and matte,
   // so the open sea breaks into readable patches of ruffled and calm water
   // instead of one uniform teal fill.
   float pawTone = pawMask * swellOpen;
-  col *= 1.0 - 0.12 * pawTone;
+  col *= 1.0 - 0.07 * pawTone;
   // Near-field surface grain: a fine, footprint-limited brightness ripple
   // so the close water carries texture instead of painted flat colour.
   if (ripLod > 0.002) {
@@ -465,19 +565,17 @@ void main() {
     col *= 1.0 + 0.09 * grain * ripLod;
   }
 
-  // Grazing sky reflection: a view-dependent gradient (deeper zenith tone
-  // close in, the horizon band far out) so open water reads as reflective
-  // water instead of painted teal. Still restrained near the board so the
-  // wave silhouette and whitewater stay readable.
-  float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 5.0);
+  // Grazing sky reflection: one smooth horizon gradient, distance-only.
+  // The old fresnel(normal) * (1 - faceBlend) term split the grazing
+  // reflection into two parallel rails running to the horizon after pop-up,
+  // so neither the perturbed normal nor faceBlend gates it any more.
   float farBias = smoothstep(14.0, 130.0, vViewDist);
   vec3 reflectionSky = mix(
     uSkyHorizon * vec3(0.30, 0.44, 0.48),
     uSkyHorizon * vec3(0.55, 0.64, 0.64),
     farBias
   );
-  float reflectionAmt = min(fresnel, 0.42) * mix(0.085, 0.15, farBias) * (1.0 - faceBlend * 0.85);
-  col = mix(col, reflectionSky, clamp(reflectionAmt, 0.0, 0.12));
+  col = mix(col, reflectionSky, iwSkyReflectionWeight(farBias));
 
   // Whitewater lifecycle (adapted from ShoreBreak by Christopher Canavan,
   // MIT; see docs/shorebreak-foam-note.md), reworked as broken, torn,
@@ -490,8 +588,12 @@ void main() {
   float lodHi = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 3.4);
   float lodFle = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 7.6);
   if (foamField > 0.004) {
-    float fAlong = domPeelDir * (vWorld.x - domPeakX);
-    float fD = vWorld.z - domCrestZ;
+    // Foam texture frame: the foam-weighted mean of the along-strip and
+    // crest-relative coordinates. It replaces a per-pixel argmax over the
+    // active waves, which tore the whitewater into patches wherever two
+    // waves tied for the win.
+    float fAlong = foamAlong;
+    float fD = foamD;
     float ageT = smoothstep(0.35, 5.5, foamAge);
     vec2 mp = vec2(fAlong, fD - uTime * 0.12);
     float nLow = noise2(vec2(mp.x * 0.45 + 2.1, mp.y * 0.34 + 0.7));
@@ -513,13 +615,18 @@ void main() {
     );
 
     // Shoreward cascade tongues, stretched along the wave's travel direction.
+    // The threshold is soft and the tongues keep a floor, so the whitewater
+    // stays one connected body instead of breaking into camouflage patches.
     float tA = noise2(vec2(wc.x * 0.44 + 1.7, wc.y * 0.16 + uTime * 0.08));
     float tB = noise2(vec2(wc.x * 1.05 - 2.3, wc.y * 0.38 + uTime * 0.12));
-    float tongue = smoothstep(0.24, 0.58, tA * 0.64 + tB * 0.36 + (clump - 0.5) * 0.14 + 0.06 * ageT);
+    float tongue = 0.32 + 0.68 * smoothstep(0.16, 0.70,
+      tA * 0.64 + tB * 0.36 + (clump - 0.5) * 0.14 + 0.06 * ageT);
 
-    // Coarse breathing holes: warped Voronoi F1 with a jagged rim, widening
-    // as the whitewater ages so real teal water shows through the lace.
-    vec2 hp = vec2(wc.x * 0.44, wc.y * 0.32 - uTime * 0.05);
+    // Coarse breathing holes: warped Voronoi F1 with a jagged rim. The
+    // cells are ~3 m across and the holes are wide enough to actually read
+    // as open water from a prone eye (the old 13% radius gave 6% hole
+    // area, far too little to break a white sheet).
+    vec2 hp = vec2(wc.x * 0.36, wc.y * 0.28 - uTime * 0.05);
     vec2 hc = floor(hp);
     vec2 hl = fract(hp) - 0.5;
     float f1 = 8.0;
@@ -532,13 +639,13 @@ void main() {
       }
     }
     f1 = sqrt(f1);
-    float holeR = mix(0.13, 0.34, ageT) * (0.72 + 0.58 * clump);
+    float holeR = mix(0.30, 0.52, ageT) * (0.75 + 0.50 * clump);
     float openHole = 1.0 - smoothstep(holeR * 0.62, holeR * 1.08,
       f1 + (nMid - 0.5) * 0.14 + (nHi - 0.5) * 0.16 * lodHi);
 
-    // Fine lace web: warped F2-F1 filaments (~0.5 m cells) hold the foam
+    // Fine lace web: warped F2-F1 filaments (~1 m cells) hold the foam
     // around the holes; slow scale modulation prevents a repeating net.
-    vec2 lp = vec2(wc.x * 1.85, wc.y * 1.48 - uTime * 0.16);
+    vec2 lp = vec2(wc.x * 1.15, wc.y * 0.92 - uTime * 0.16);
     lp *= 0.76 + 0.58 * noise2(lp * 0.18 + vec2(11.0, 5.0));
     vec2 lc = floor(lp);
     vec2 lfr = fract(lp) - 0.5;
@@ -560,8 +667,8 @@ void main() {
     }
     lf1 = sqrt(lf1);
     lf2 = sqrt(lf2);
-    float web = 1.0 - smoothstep(0.025, 0.17, lf2 - lf1 + (nHi - 0.5) * 0.20 * lodHi + (nMid - 0.5) * 0.08);
-    web *= 0.55 + 0.45 * smoothstep(0.25, 0.62, nMid);
+    float web = 1.0 - smoothstep(0.03, 0.24, lf2 - lf1 + (nHi - 0.5) * 0.20 * lodHi + (nMid - 0.5) * 0.08);
+    web *= 0.62 + 0.38 * smoothstep(0.25, 0.62, nMid);
 
     // Mid-scale torn openings and froth clumps at three octaves.
     float midField = noise2(vec2(wc.x * 1.15 + 4.3, wc.y * 0.88 + 2.1)) * 0.58 +
@@ -574,17 +681,22 @@ void main() {
     float body = edgeGate * tongue * surface;
     float fresh = 1.0 - smoothstep(0.10, 2.6, foamAge);
 
-    // Aerated density, never a solid white blanket: fresh churn is dense,
-    // older whitewater thins into a lacy veil with breathing holes and
-    // intact filaments, so the water beneath always reads through. From the
-    // prone view the lace contrast is raised (filaments up, holes deeper)
-    // while the mean stays put, so the foam reads as torn lace rather than
-    // a snow blanket or patchwork blobs.
-    float density = body * (
-      mix(0.42, 0.84, fresh) + (0.30 + 0.10 * proneAmt) * web + 0.22 * (frothCell - 0.5)
-      - mix(0.30, 0.62, ageT) * openHole * (1.0 + 0.28 * proneAmt) - 0.26 * midOpen * ageT
-    );
-    density = max(density, body * web * mix(0.36, 0.62, ageT));
+    // Lace coverage, not a blanket. The old model added a 0.42-0.84 base
+    // term and then subtracted the holes from it, so the sum always
+    // saturated the alpha curve and the whitewater came out as one solid
+    // snow sheet with no lace at all. Coverage is now multiplicative:
+    //   - fresh churn near the front is dense but torn open by the coarse
+    //     holes, so teal water reads straight through new foam;
+    //   - the ageing veil is carried almost entirely by the F2-F1 filament
+    //     web, so old whitewater dissolves into a net.
+    // A hole therefore reaches full transparency instead of only dimming.
+    float foamHoleCut = openHole * mix(0.82, 1.0, ageT);
+    float churn = mix(0.16, 0.86, fresh) * body;
+    float veil = body * web * mix(0.78, 1.12, ageT);
+    float cover = max(churn * (1.0 - foamHoleCut), veil * (1.0 - 0.45 * foamHoleCut));
+    cover *= 1.0 - 0.38 * midOpen * (0.25 + 0.75 * ageT);
+    cover *= 0.80 + 0.40 * frothCell;
+    cover = clamp(cover, 0.0, 1.0);
 
     // Sparse lace flecks torn off the advancing lip/front (never confetti).
     float fleckField = noise2(vec2(wc.x * 2.6 + 6.7, wc.y * 2.1 - 4.2)) * 0.42 +
@@ -615,7 +727,9 @@ void main() {
     foamToneLit = mix(foamToneLit, uFoam, clamp((frothGrain - 0.52) * 0.9, 0.0, 0.35) * lodHi);
     foamToneLit = mix(foamToneLit, foamShadow * 0.92, clamp((0.36 - frothGrain) * 0.9, 0.0, 0.35) * lodHi);
     float foamCap = mix(0.90, 0.80, lowSunAmt);
-    float foamAlphaRaw = smoothstep(0.10, 0.58, density) * mix(0.68, 0.92, fresh);
+    // The alpha curve now runs on the multiplicative coverage, so a hole
+    // really drops to zero and the teal water underneath shows through.
+    float foamAlphaRaw = smoothstep(0.13, 0.58, cover) * mix(0.82, 0.96, fresh);
     foamAlpha = clamp(max(foamAlphaRaw, fleck * 0.82), 0.0, foamCap);
     foamTone = mix(foamToneLit, uFoam * mix(0.94, 1.0, lit), clamp(fleck - foamAlphaRaw * 0.5, 0.0, 0.55));
     // Translucent torn edges: thin foam sinks toward the water beneath it.
@@ -663,11 +777,18 @@ void main() {
   float lipRaw = smoothstep(2.0, 0.4, foamBehind) * smoothstep(-0.35, 0.3, foamBehind) * smoothstep(0.03, 0.20, foamField);
   float envLip = lipRaw * smoothstep(0.34, 0.52, nGeo.y + (cf4 - 0.5) * 0.28 + (cf2 - 0.5) * 0.16);
   float holeCut = smoothstep(0.56, 0.66, noise2(vec2(vWorld.x * 1.25 + 7.3, vWorld.z * 1.65 - uTime * 0.18)));
+  // Analytic lip band: the narrow ribbon measured from the real crest line
+  // of every live wave (accumulated in the wave loop above). It exists for
+  // the whole life of the wave, so the unbroken shoulder carries a
+  // continuous lip band - the old crest field only existed once the wave
+  // had been breaking for 1.5 s, which left the standing wall with no lip
+  // at all. This is the single strongest readability cue from a prone eye.
+  float lipSignal = lipCore * (0.55 + 0.45 * upnessHard);
   // Prone: nudge the lip band gate down so the crest line stays continuous
   // across the shoulder instead of breaking into scattered fragments.
-  float lipBand = smoothstep(0.14, 0.42, max(envCrest, envLip) + (cf2 - 0.5) * 0.12 + 0.08 * proneAmt);
+  float lipBand = smoothstep(0.14, 0.42, max(max(envCrest, envLip), lipSignal) + (cf2 - 0.5) * 0.12 + 0.08 * proneAmt);
   float crestWhite = smoothstep(0.56 - 0.06 * proneAmt, 0.72 - 0.06 * proneAmt, fleckSum * 0.85 + 0.30 * lipBand - 0.28 * holeCut);
-  float crestGateOn = smoothstep(0.05, 0.15, max(envCrest, envLip));
+  float crestGateOn = smoothstep(0.05, 0.15, max(max(envCrest, envLip), lipSignal));
   float crestTotal = clamp(crestWhite * crestGateOn * (1.0 - foamAlpha * 0.75) * (1.0 - 0.55 * camInFoam), 0.0, mix(0.86, 0.76, lowSunAmt));
   float crestGrain = clamp(0.5 + (cf3 - 0.5) * 1.0 + (cf4 - 0.5) * 0.9, 0.0, 1.0);
   vec3 crestTint = mix(uFoam * 0.90, uFoam, mix(0.55, crestGrain, lodHi));
@@ -689,21 +810,14 @@ void main() {
   // it, so it sits under the foam collar, not on top of it.
   float hullShadow = smoothstep(0.0, 0.018, boardSdf) * (1.0 - smoothstep(0.018, 0.135, boardSdf));
   col *= 1.0 - 0.38 * hullShadow * (1.0 - foamAlpha);
-  // Waterline foam collar: a lace-edged band riding the hull outline that
-  // feathers outward into drifting patches, instead of a hard stripe.
-  float ringBand = smoothstep(-0.020, 0.012, boardSdf) * (1.0 - smoothstep(0.045, 0.255, boardSdf));
-  float ringNoise = noise2(vWorld.xz * 22.0 + vec2(uTime * 0.6, -uTime * 0.8)) * 0.55 +
-    noise2(vWorld.xz * 46.0 - vec2(uTime * 0.9, uTime * 0.5)) * 0.30 +
-    noise2(vWorld.xz * 96.0 + vec2(uTime * 1.4, uTime * 1.1)) * 0.15;
-  float ringPatches = smoothstep(0.40, 0.54, ringNoise);
-  // Rail emphasis: the foam gathers along the two rails, where the hull
-  // actually cuts the water, and fades out toward the nose and tail.
-  float railEdge = 1.0 - smoothstep(0.0, 0.17, abs(abs(boardLocal.x) - 0.28));
-  float railAlong = 1.0 - smoothstep(0.55, 1.10, abs(boardLocal.y));
-  float railFoam = railEdge * railAlong;
-  float waterlineFoam = clamp(
-    ringBand * (0.58 + 0.42 * ringPatches) + ringBand * railFoam * 0.60,
-    0.0, 1.0) * mix(0.88, 0.94, nightAmt) * (1.0 - foamAlpha);
+  // Waterline foam collar: only with board speed, wave energy or the pop-up
+  // burst. Calm flat water keeps the hull contact shadow and a faint contact
+  // line (<= 0.05 alpha), never the white foam ring around the board.
+  float waveEnergy = clamp(max(max(foamField, crestField),
+    max(faceField * 0.55, surf.x * 0.22)), 0.0, 1.0);
+  float waterlineEnergy = iwWaterlineEnergy(uBoardSpeed, waveEnergy, uRideBurst.x);
+  float waterlineFoam = iwWaterlineFoam(boardLocal, boardSdf, vWorld.xz, uTime,
+    waterlineEnergy, foamAlpha, nightAmt);
   col = mix(col, uFoam, waterlineFoam);
 
   // Ride feedback (pop-up success): board-frame wake trail streaming behind
@@ -779,60 +893,16 @@ void main() {
   float sssAmt = towardSun * thinWater * (0.30 + 0.70 * faceField) * sssDay;
   col += vec3(0.05, 0.34, 0.26) * sssAmt * (1.0 - nightAmt * 0.72);
 
-  // Warm low-sun sheen / broad moonlit sheen on open water (kept broad and
-  // restrained so the wave silhouette and whitewater structure stay readable).
-  vec3 sunDir = normalize(uSunDir);
-  float sheenN = max(dot(reflect(-viewDir, n), sunDir), 0.0);
-  // Beauty pass: a slow broken shimmer breaks the sheen into a living light
-  // path (bright patches and dark water between them) instead of a static
-  // hot stripe; both the sunset and the moon path share it.
-  float shimmer = 0.45 + 0.55 * smoothstep(0.30, 0.75,
-    noise2(vWorld.xz * vec2(0.16, 0.30) + vec2(uTime * 0.35, -uTime * 0.50)) * 0.60 +
-    noise2(vWorld.xz * vec2(0.55, 0.90) + vec2(-uTime * 0.22, uTime * 0.31)) * 0.40);
-  float sunsetPath = pow(sheenN, 6.0) * lowSunAmt * 0.34 * (0.62 + 0.38 * shimmer);
-  col = mix(col, vec3(0.48, 0.27, 0.09), clamp(sunsetPath * (1.0 - faceBlend * 0.9) * (1.0 - foamAlpha) * (1.0 - waterlineFoam), 0.0, 0.26));
-  // Broad copper wash under the light path so the sunset sea reads warm
-  // beyond one hot stripe; clamped well below the sheen peak.
-  float sunsetBroad = pow(sheenN, 2.4) * lowSunAmt * 0.11 * (0.5 + 0.5 * shimmer);
-  col = mix(col, vec3(0.40, 0.22, 0.09), clamp(sunsetBroad * (1.0 - faceBlend * 0.85) * (1.0 - foamAlpha * 0.85), 0.0, 0.14));
-  float moonSpec = pow(max(dot(reflect(-viewDir, n), sunDir), 0.0), 14.0) * nightAmt;
-  col += vec3(0.14, 0.23, 0.34) * moonSpec * (0.30 + 0.24 * shimmer) * (1.0 - faceBlend * 0.75) * (1.0 - foamAlpha);
-  // Broad moonlight band so the night sea reads moonlit beyond the tight
-  // moon glitter core; stays dimmer than the sunset copper by design.
-  col += vec3(0.13, 0.21, 0.33) * (pow(sheenN, 4.5) * nightAmt * 0.10 * (0.55 + 0.45 * shimmer)) * (1.0 - faceBlend * 0.75) * (1.0 - foamAlpha);
-
-  // Sun glitter: sparse irregular sparkles in warped noise fields instead
-  // of a regular cell lattice of white dots (which read as tiling noise).
-  float ndh = max(dot(n, normalize(sunDir + viewDir)), 0.0);
-  float tightSpec = pow(ndh, 320.0) * 0.65;
-  float sunReflSmooth = max(dot(reflect(-viewDir, n), sunDir), 0.0);
-  vec2 gp = vWorld.xz;
-  float warpA = noise2(gp * vec2(0.23, 0.41) + vec2(uTime * 0.15, -uTime * 0.12)) - 0.5;
-  float warpB = noise2(gp * vec2(0.61, 0.37) + vec2(-uTime * 0.11, uTime * 0.17)) - 0.5;
-  vec2 gw = gp + vec2(warpA, warpB) * 2.8;
-  // Scale variation: a slow low-frequency field locally stretches and
-  // compresses the glint lattice, so the sparkles never repeat at one fixed
-  // spot size (the old single-scale lattice read as a leopard-dot print).
-  float glintScale = 0.58 + 0.84 * noise2(gp * vec2(0.07, 0.10) + vec2(3.1, -1.7));
-  float nA = noise2(vec2(gw.x * 27.0 * glintScale, gw.y * 33.0 * glintScale) + vec2(uTime * 0.9, -uTime * 0.7));
-  float nB = noise2(vec2(gw.x * 61.0 * glintScale - uTime * 1.3, gw.y * 53.0 * glintScale + 7.3));
-  float nC = noise2(vec2(gw.x * 113.0 * glintScale + 11.2, gw.y * 127.0 * glintScale - uTime * 1.7));
-  float peak = smoothstep(0.73, 0.92, nA * 0.42 + nB * 0.34 + nC * 0.24);
-  // Glints gather in loose sunlit patches with broad dark gaps between them,
-  // instead of an even dusting of dots across the whole sea.
-  float cluster = smoothstep(0.46, 0.74, noise2(gp * vec2(0.11, 0.17) + vec2(uTime * 0.05, -uTime * 0.03))) *
-    smoothstep(0.34, 0.62, noise2(gp * vec2(0.035, 0.052) + vec2(-uTime * 0.03, uTime * 0.04)));
-  float twinkle = 0.55 + 0.45 * sin(uTime * 3.6 + nB * 31.0 + nC * 17.0);
-  float sparkle = peak * (0.45 + 0.55 * twinkle) * cluster;
-  float sunPath = 0.30 + 0.70 * pow(max(sunReflSmooth, 0.0), 5.0);
-  float nearFade = smoothstep(1.6, 3.6, vViewDist);
-  float farFade = 1.0 - smoothstep(70.0, 210.0, vViewDist);
-  float glint = (sparkle * 0.72 * sunPath + tightSpec * 0.5) * farFade * nearFade * uGlitterStrength;
-  float geoSlope = smoothstep(0.04, 0.15, abs(nGeo.z));
-  float glintAmount = clamp(glint, 0.0, 0.5) * (1.0 - clamp(foamAlpha + waterlineFoam, 0.0, 1.0)) * (1.0 - faceBlend * 0.88) * (1.0 - geoSlope * 0.9) * (1.0 - pawMask * 0.35);
-  vec3 goldLinear = mix(vec3(1.0, 0.38, 0.03), uGlitter * vec3(0.8, 0.46, 0.12), 0.18);
-  vec3 glintColor = mix(uGlitter, goldLinear, goldWarmth * 0.95);
-  col = mix(col, glintColor, glintAmount);
+  // Twin reflection streaks removed entirely. Normal-driven sun/moon paths,
+  // sunPath/tightSpec glitter and fresnel*faceBlend reflection were split by
+  // wave-face normals into two parallel rails to the horizon after pop-up.
+  // Only one uniform time-of-day wash and one non-splitting natural glitter
+  // field remain; neither takes the surface normal, faceBlend or geoSlope.
+  col = mix(col, vec3(0.48, 0.27, 0.09), lowSunAmt * 0.045 * (1.0 - foamAlpha));
+  col += vec3(0.030, 0.048, 0.070) * nightAmt * (1.0 - foamAlpha);
+  float glintAmount = iwNaturalGlitter(vWorld.xz, uTime, vViewDist, uGlitterStrength) *
+    (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
+  col = mix(col, uGlitter, glintAmount);
 
   // Distant horizon haze only, kept darker than the sky so no cream horizon
   // sheet. It breathes with the landmark haze by time of day: denser and a
@@ -1057,6 +1127,7 @@ function colorFromRgb(rgb: readonly [number, number, number]): THREE.Color {
 }
 
 function makeDeckTexture(): THREE.CanvasTexture {
+  let deckTexture: THREE.CanvasTexture | null = null;
   const canvas = document.createElement("canvas");
   canvas.width = 512;
   canvas.height = 2048;
@@ -1096,46 +1167,23 @@ function makeDeckTexture(): THREE.CanvasTexture {
     railBuff.addColorStop(1, "rgba(178,148,104,0.40)");
     ctx.fillStyle = railBuff;
     ctx.fillRect(0, 0, 512, 2048);
-    // Shaper badge on the forward deck (Degree-33-style small horizontal
-    // badge): "inwave" in Zilla Slab SemiBold (vector outlines from
-    // src/wordmark.ts, Google Fonts OFL) sits in the upper-LEFT deck quadrant
-    // (fully left of the stringer, forward of a quarter length from the nose)
-    // reading across the board width with letter tops toward the nose.
-    // Single-layer solid deep blue: the previous three-layer pink stepped
-    // extrusion plus 1 px slice-blit arch produced red/blue chromatic fringe
-    // and a pink ghost outline under deck magnification/anisotropy. Canvas
-    // top is the nose, +x is the right rail, so the word is upright.
-    const badge = document.createElement("canvas");
-    // Supersample the vector outlines at 2x, then downsample once onto the
-    // deck canvas for crisp antialiasing with no offset colour layers.
-    const badgeScale = 0.104; // font units -> supersampled badge px
-    badge.width = Math.ceil(WORDMARK_WIDTH * badgeScale) + 16; // ~341
-    badge.height = 96;
-    const bctx = badge.getContext("2d");
-    if (bctx) {
-      const badgeBaseline = 80;
-      bctx.save();
-      bctx.translate(0, badgeBaseline);
-      bctx.scale(badgeScale, -badgeScale);
-      bctx.fillStyle = "#164668";
-      bctx.fill(new Path2D(WORDMARK_LETTERS_D));
-      bctx.strokeStyle = "#164668";
-      bctx.lineWidth = WORDMARK_CURL_WIDTH;
-      bctx.lineCap = "round";
-      bctx.lineJoin = "round";
-      bctx.stroke(new Path2D(WORDMARK_CURL_D));
-      bctx.restore();
-    }
-    // One single drawImage call at the previous mid-arch baseline: letters
-    // span deck x ~56..231 (left of the stringer at 256, inside the nose
-    // taper). No slicing, no arch, no second colour pass = no ghosting.
-    const bx = 56;
-    const by = 275;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(badge, bx, by, badge.width / 2, badge.height / 2);
+    // Deck logo: liquid inwave mark, drawn when loaded with soft shadow
+    // so it sits in the deck lighting instead of floating as a sticker.
+    const logoImg = new Image();
+    logoImg.onload = () => {
+      ctx.save();
+      ctx.shadowColor = "rgba(20,50,80,0.35)";
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 3;
+      ctx.globalAlpha = 0.92;
+      ctx.drawImage(logoImg, 66, 250, 380, 117);
+      ctx.restore();
+      if (deckTexture) deckTexture.needsUpdate = true;
+    };
+    logoImg.src = "/logo.webp";
   }
   const texture = new THREE.CanvasTexture(canvas);
+  deckTexture = texture;
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
   return texture;

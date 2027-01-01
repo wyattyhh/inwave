@@ -61,6 +61,7 @@ const RIDE_GLSL = rideFeedbackGlsl();
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
+const tmpColor = new THREE.Color();
 const BODY_UP = new THREE.Vector3(0, 1, 0);
 const bodySegDir = new THREE.Vector3();
 const legWaterPoints = Array.from({ length: 4 }, () => new THREE.Vector3());
@@ -1278,6 +1279,76 @@ function createSeaGeometry(nx = 176, nz = 280): THREE.BufferGeometry {
   return geometry;
 }
 
+/**
+ * Frame gate: the ordering rules that keep the entry flicker-free.
+ *
+ * WebGL reallocates (and wipes) the drawing buffer whenever the canvas size
+ * changes - a quality-scale step, a device-pixel-ratio change, a CSS size
+ * change. A frame that ENDS with a wiped buffer is presented as a blank
+ * canvas, so the page background gradient flashes straight through the 3D
+ * scene. That is the entry flicker.
+ *
+ * Two rules follow, and both are enforced here rather than at the call site:
+ *  1. A buffer reallocation is bound to the frame that redraws it
+ *     (requestResize -> beginRenderFrame -> ...draw... -> endRenderFrame).
+ *  2. The canvas may only be revealed once a frame has actually been drawn.
+ *
+ * Pure logic, no DOM: the regression test drives it directly.
+ */
+export class FrameGate {
+  private resizePending = false;
+  private renderCount = 0;
+  private revealDone = false;
+
+  /** The drawing buffer must be reallocated before the next draw. */
+  requestResize(): void {
+    this.resizePending = true;
+  }
+
+  /**
+   * Start of a rendering frame. True when the buffer must be reallocated now:
+   * the flag is cleared here, so the reallocation can only ever happen inside
+   * the frame that redraws the buffer.
+   */
+  beginRenderFrame(): boolean {
+    if (!this.resizePending) return false;
+    this.resizePending = false;
+    return true;
+  }
+
+  /** End of a rendering frame: the drawing buffer holds a drawn image again. */
+  endRenderFrame(): void {
+    this.renderCount++;
+  }
+
+  /** At least one frame has been drawn. */
+  get hasRendered(): boolean {
+    return this.renderCount > 0;
+  }
+
+  get renderedFrames(): number {
+    return this.renderCount;
+  }
+
+  /** The canvas may be revealed only after a frame has been drawn. */
+  get shouldReveal(): boolean {
+    return this.renderCount > 0 && !this.revealDone;
+  }
+
+  markRevealed(): void {
+    if (this.renderCount > 0) this.revealDone = true;
+  }
+
+  get revealed(): boolean {
+    return this.revealDone;
+  }
+
+  /** A reallocation is still owed (diagnostics and tests). */
+  get resizeOwed(): boolean {
+    return this.resizePending;
+  }
+}
+
 export function createScene(
   canvas: HTMLCanvasElement,
   params: Params,
@@ -1306,6 +1377,9 @@ export function createScene(
   renderer.autoClear = false;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, params.dprCap));
   renderer.setClearColor(0x062a3a, 1);
+  // Frame-stability gate: owns every drawing-buffer reallocation so it can
+  // only ever happen inside the frame that redraws the buffer.
+  const frameGate = new FrameGate();
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(68, 1, 0.05, 1100);
@@ -2022,6 +2096,9 @@ export function createScene(
   let lastT: number | null = null;
   let smoothedT = 0;
   let qualityScale = 1;
+  // Clear colour actually applied to the renderer (sRGB hex), so the palette
+  // driven clear colour is only pushed when it really changes.
+  let lastClearHex = 0x062a3a;
   // Riding camera+carving state: rideBlend eases into the wider/lower
   // standing view; rideLean follows the gaze lead / yaw rate into the carve
   // and rolls the board and camera without snapping.
@@ -2048,6 +2125,12 @@ export function createScene(
   let rideSpeedSmooth = 0;
   let fovKick = 0;
 
+  /**
+   * Reallocate the drawing buffer. Only ever called from inside a rendering
+   * frame, immediately before the frame draws: a reallocation wipes the
+   * buffer, and a frame that ends with a wiped buffer is presented as a
+   * blank canvas (the page background flashes through the scene).
+   */
   function resize(): void {
     const width = Math.max(1, canvas.clientWidth || window.innerWidth);
     const height = Math.max(1, canvas.clientHeight || window.innerHeight);
@@ -2084,12 +2167,27 @@ export function createScene(
     },
     setQualityScale(scale: number): void {
       qualityScale = THREE.MathUtils.clamp(scale, 0.5, 1);
-      resize();
+      // Do NOT resize here. Changing the pixel ratio reallocates (and wipes)
+      // the drawing buffer; doing that outside the render loop presents a
+      // blank canvas for one frame - the entry flicker. The next rendering
+      // frame applies the new scale and redraws in the same tick.
+      frameGate.requestResize();
+    },
+    /** True once a frame has actually been drawn (the canvas may be shown). */
+    hasRenderedFrame(): boolean {
+      return frameGate.hasRendered;
     },
     update(t: number, palette: Palette, field: WaveField, currentParams: Params, waveFade: number, skipRender = false, simDt = -1): void {
-      if (canvas.width !== Math.floor(canvas.clientWidth * renderer.getPixelRatio()) ||
-          canvas.height !== Math.floor(canvas.clientHeight * renderer.getPixelRatio())) {
-        resize();
+      // A frame that will not draw must not consume a pending reallocation:
+      // the buffer would be wiped with nothing redrawing it.
+      const willRender = !skipRender;
+      if (willRender) {
+        const sizeChanged =
+          canvas.width !== Math.floor(canvas.clientWidth * renderer.getPixelRatio()) ||
+          canvas.height !== Math.floor(canvas.clientHeight * renderer.getPixelRatio());
+        if (frameGate.beginRenderFrame() || sizeChanged) {
+          resize();
+        }
       }
 
       const prevT = lastT;
@@ -3051,6 +3149,14 @@ export function createScene(
       );
 
       if (!skipRender) {
+        // The clear colour follows the palette: any frame that is cleared but
+        // not yet drawn (a resize in flight) shows the scene's own sky colour
+        // instead of a hardcoded night teal that contradicts the daylight.
+        const clearColor = tmpColor.setRGB(palette.skyTop[0], palette.skyTop[1], palette.skyTop[2]);
+        if (clearColor.getHex() !== lastClearHex) {
+          lastClearHex = clearColor.getHex();
+          renderer.setClearColor(clearColor, 1);
+        }
         renderer.clear();
         renderer.render(scene, camera);
         // Speed-line overlay: only paid for when the feedback is live.
@@ -3058,6 +3164,7 @@ export function createScene(
           fxUniforms.uAspect.value = camera.aspect;
           renderer.render(fxScene, fxCamera);
         }
+        frameGate.endRenderFrame();
       }
     },
   };

@@ -27,8 +27,12 @@ Each milestone is done only when Wyatt has played it and nodded.
   - 2027-01-02: first-person body rig fixed on branch `fix/mobile-body-rig`
     (seated real-rail hands + shared board-pitch camera frame + 10 deg seated
     widen; complete standing torso/arms/legs/feet; prone portrait arms enter
-    from the bottom) - tests 13/13, full 523/523, build 248.5KB gzip,
-    pending Wyatt's phone playtest.
+    from the bottom) - merged into `main` with night-sea slice, full 526/526,
+    build 250.0KB gzip, preview deployed; pending Wyatt's phone playtest.
+  - 2027-01-02: night sea deep indigo + single moon reflection column
+    (branch `visual/night-sea-moonlight`, display-only) - merged into `main`,
+    full 526/526, build 250.0KB gzip, preview deployed; pending Wyatt's night
+    playtest.
 - [ ] Gaze steering: look at shoulder / shore / back; trim up and down the face; cutback
 - [ ] Ride ends back into prone, no wipeout punishment
 

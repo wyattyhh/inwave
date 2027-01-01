@@ -137,7 +137,7 @@ wave readable after P01 visual follow-up) deploys to inwave.cc root.
 - Depends: 2.3
 - Deliverable: catch triggers pop-up animation, viewpoint rises, foreground switches to board + feet, gaze yaw/pitch from drag offset within a limited range over a wide FOV.
 - Verify: fixed-seed ride screenshots (look down at feet, sideways at shoulder, back at shore); no viewpoint clipping through the face.
-- Status 2027-01-02: first-person body rig fixed on branch `fix/mobile-body-rig` (seated rail grip at real +/-0.275, shared board-pitch camera frame, 10 deg seated widen = 94 portrait / 78 landscape, complete standing torso/arms/legs/feet with shared limb lengths and one foot mesh family, prone portrait arms entering from the bottom). `test/seated-body-frustum.test.mjs` 13/13 with `test/arms.test.mjs`; full suite 523/523, build 248.5KB gzip. Pending Wyatt's phone playtest (WebGL screenshot blocked in sandbox).
+- Status 2027-01-02: first-person body rig fixed on branch `fix/mobile-body-rig` (seated rail grip at real +/-0.275, shared board-pitch camera frame, 10 deg seated widen = 94 portrait / 78 landscape, complete standing torso/arms/legs/feet with shared limb lengths and one foot mesh family, prone portrait arms entering from the bottom), merged into `main` together with the night-sea slice. `test/seated-body-frustum.test.mjs` 13/13 with `test/arms.test.mjs`; merged full suite 526/526, build 250.0KB gzip; preview deployed. Pending Wyatt's phone playtest (WebGL screenshot blocked in sandbox).
 
 ### 3.2 Face physics and steering
 - Role: wave-field + logic models, Lucy integrates

@@ -81,6 +81,51 @@ with the merge report.
   in landscape at the neutral ride pitch (visible when looking down / in
   portrait).
 
+## Board identity (7'8" funboard deck, owner report "beige slab")
+- Player: opens prone facing the sea; the board filling the lower frame is a
+  recognisable minimal fibreglass funboard - warm ivory deck, deep-teal resin
+  rail bands (~12 cm/side) with a cream pinstripe, wide maple centre stringer
+  (~13 mm), deep-navy nose block, teal chevron, subtle traction pad and cream
+  logo panel with the owner's `/logo.webp` mark unmodified in the near visible
+  zone (z -0.62..-0.51). Reads day and night in landscape + portrait.
+- Drive: `node --test test/board-identity.test.mjs` (launch `npm run dev`,
+  `?tune` -> "Sea & view" -> "Deck daylight exposure" /
+  "Deck night dimming"). Pure module `src/board-deck.ts` owns palette, layout,
+  outline path, region classifier, tone model and prone projection; `scene.ts`
+  paints the texture from the same descriptor and reads the live Params keys.
+- Proof (measured, 2027-01-02, branch `visual/board-identity`; prone idle view
+  eye 0.45 m, FOV 68+3.5 / 84+3.5*1.15, board heave 0.06, pitch 0, 2 px
+  screen-grid rasterisation through the deck UVs):
+  - Visible deck coverage: landscape 8.70% (bar >= 8%), portrait 33.69%
+    (bar >= 30%); at a 0.035 rad nose-up pitch 9.68% / 35.54% still clear.
+  - Large colour regions (>= 20% of visible deck): landscape rail 35.5%,
+    panel 36.8% (base 17.6%); portrait rail 22.6%, panel 24.9%, base 43.3%.
+    Day rail vs panel contrast 7.25:1 (bar >= 2.5:1); night 2.16:1
+    (bar >= 1.8:1). Other cues: rail pinstripe 1.9-2.1%, stringer 0.9-2.0%,
+    chevron 1.7-2.5%, traction pad 3.0-4.6%, nose block 0.3%.
+  - Logo projected bbox: landscape 227.8 x 35.8 px at x 308..536, y 342..378
+    (bar >= 220 x 32; old flat deck 148.8 x 21.2 at y 286..307);
+    portrait 367.3 x 57.7 px at x 11..379, y 659..716 (bar >= 280 x 42; old
+    240.0 x 34.1 at y 568..602). Native 4:1 art drawn at 380 x 95 px on a
+    404 x 128 px cream panel with teal border.
+  - Tone: noon peak linear 0.594 for the deck region colours, 0.669 even for
+    a white logo highlight (< 0.85 bar, no channel clip); old `#eee0c2` slab
+    removed. Deck base `#e9e4d4` HSV hue 45.7 deg / sat 0.090 vs rider skin
+    `#c98f6c` hue 22.6 deg / sat 0.463 (hue delta >= 10 deg, sat delta >= 0.15).
+  - Night: defaults `boardNightDim` 0.80 -> 0.66, `boardDayExposure` 0.76,
+    `BOARD_TONE.emissiveNight` 0.002/0.003/0.005 -> 0.012/0.016/0.022.
+    Panel night output ~sRGB (91,91,88), linear luminance 0.103; rail ~(31,41,49),
+    luminance 0.021; contrast 2.16:1 (>= 1.8 bar).
+  - Before (flat deck): single beige region (no >= 20% contrasting pair at
+    all), 6 px stringer (< 10 mm), no rail bands/chevron/pad in view, small
+    far logo; `test/board-identity.test.mjs` fails on that deck (missing
+    descriptor / source-sync assertions on old `#eee0c2`, drawImage rect,
+    region contrast and logo size) and passes after (7/7).
+- Gotchas: pure projection/raster proof, no headless WebGL screenshot loop
+  (see STATE.md); final visual judgment stays with Lucy's single preview check
+  / Wyatt's phone playtest. Geometry, rocker, rail shape, body/arms/camera rig,
+  wave/riding shaders and `src/time-color.ts` are untouched.
+
 ## Turn + chase
 - Player: drag down to turn toward shore, paddle chase, look back at wave.
 - Drive: script chase phase (real-time visible, no step skipping).

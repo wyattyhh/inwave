@@ -157,8 +157,12 @@ export const RIDE = {
   kickoutHysteresis: 0.12,
   /** Grace held past the exit angle with readable cues before confirming (s). */
   kickoutGrace: 0.5,
-  /** Heading held through the kick-out so the nose crosses over the shoulder/back (rad). */
-  kickoutTurn: 2.46,
+  /**
+   * Heading held through the kick-out so the nose crosses over the shoulder/back
+   * (rad, 126 deg — inside the owner's 110-130 deg band and within the look's
+   * alignment tolerance so the grace timer stays latched during the climb).
+   */
+  kickoutTurn: 2.2,
   /** Minimum board speed kept while kicking out up the face (m/s). */
   kickoutSpeed: 3.0,
   /** Distance behind the crest that counts as calm back water (m). */

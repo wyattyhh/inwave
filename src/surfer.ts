@@ -55,6 +55,7 @@ import {
 import {
   createLocomotion,
   stepLocomotion,
+  strokeCadence,
   type AssistDrive,
   type LocomotionState,
   type WaveDrive,
@@ -73,6 +74,7 @@ import {
   stepPose,
   type PoseState,
 } from "./pose.ts";
+import { RIDING_LOOK } from "./camera-look.ts";
 import {
   RIDE,
   createRideState,
@@ -599,6 +601,10 @@ function stepRidingSurfer(
   const assist: AssistDrive = {
     targetSpeed: ride.targetSpeed,
     desiredYaw: ride.targetYaw,
+    // Riding braces the arms (no paddle cycle): the arm cadence command is 0
+    // (AGENTS.md "Camera/arm decoupling + gimbal"). The board's inertia never
+    // drives the arms either way.
+    armRate: 0,
     // Tail/whitewater grip loss reduces steering authority smoothly; the
     // pocket keeps the full proven turn rate.
     maxYawRate:
@@ -652,12 +658,22 @@ function stepRidingSurfer(
     acceleration: locomotion.acceleration,
     effort: locomotion.effort,
     maxTurnRate: params.turnRate,
+    // Arm stroke phase follows the input cadence command (riding: 0 — arms
+    // brace, they never stroke with the board's inertia).
+    strokeRate: locomotion.armRate,
     gazePitchTarget: gazeTargetPitch,
     trimTarget: 0,
     // The standing look is a HEAD/CAMERA offset on top of the base gaze: the
     // camera pans where the player looks, while the body and the route only
     // follow it slowly (the alignment rate). It never reaches the body chain.
+    // The pose gaze keeps the full standing look so gaze leads body leads
+    // board; the camera-only sensitivity and rate caps live in camera-look.ts.
     glanceTarget: ride.lookOffset,
+    glanceRateCap: RIDING_LOOK.maxRate,
+    glanceTrackTau: RIDING_LOOK.trackTau,
+    glanceVelTau: RIDING_LOOK.velTau,
+    glanceMaxAccel: RIDING_LOOK.maxAccel,
+    glanceMaxJerk: RIDING_LOOK.maxJerk,
     sitTarget: 0,
     kickTarget: 0,
   });
@@ -824,6 +840,7 @@ function stepEncounter(
     speed: 0,
     acceleration: 0,
     effort: tumble ? 0.12 : 0.34,
+    armRate: 0,
     turnCompleted: false,
   };
   const poseRaw = stepPose(prev.pose, {
@@ -837,6 +854,7 @@ function stepEncounter(
     acceleration: 0,
     effort: tumble ? 0.12 : 0.34,
     maxTurnRate: params.turnRate,
+    strokeRate: 0,
     gazePitchTarget: BASE_GAZE_PITCH,
     trimTarget: 0,
     glanceTarget: 0,
@@ -1258,6 +1276,10 @@ export function stepSurfer(
       speedTauUp: boardProfile.chaseSpeedTauUp,
       speedTauDown: boardProfile.chaseSpeedTauDown,
       yawTau: boardProfile.chaseYawTau,
+      // Arm cadence command (AGENTS.md "Camera/arm decoupling + gimbal"): the
+      // chase is a hard paddle at full input cadence; the lie-down only kicks
+      // feet (arms rest). Prescribed cadence — never board-speed derived.
+      armRate: mode === "CHASE" ? strokeCadence(1) : 0,
     };
     if (mode === "CHASE" && weakGlide > 0) {
       // Caught-but-weak: the face pushes the board briefly, then everything
@@ -1609,6 +1631,10 @@ export function stepSurfer(
     acceleration: locomotion.acceleration,
     effort: locomotion.effort,
     maxTurnRate: params.turnRate,
+    // Arm stroke phase follows the input cadence command (manual paddle:
+    // strokeCadence(throttle); auto-chase: prescribed; else 0). Never the
+    // board's speed or inertia.
+    strokeRate: locomotion.armRate,
     gazePitchTarget,
     trimTarget: 0,
     glanceTarget,

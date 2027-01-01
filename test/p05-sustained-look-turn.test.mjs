@@ -7,8 +7,10 @@
 //
 //   - a swipe moves the LOOK, and only the look. The body and the route
 //     follow it SLOWLY, at the board+wave derived alignment rate.
-//   - there is no hold threshold and no carve onset delay: the route starts
-//     following the look at once, at the alignment rate.
+//   - a sustained-look onset gate (35-40 deg / ~0.35 s) separates a brief
+//     camera-only look from steering: only once the look is held past the
+//     onset angle for the onset hold does the route follow it, at the
+//     alignment rate.
 //   - there is NO auto re-centre: the look stays where the player left it,
 //     so the route keeps walking toward it after the finger is released.
 //
@@ -167,10 +169,17 @@ test("p05: a sustained look walks the route onto the look at the alignment rate"
   const HOLD = 2.5;
   const [control, dragged] = paired(3.0, () => look(90), HOLD);
   assert.equal(dragged.exited, false, "a look below the exit angle keeps riding");
-  // The route starts following immediately (no hold threshold, no onset
-  // delay) and keeps closing on the look.
+  // Sustained-look onset gate: the route stays on the automatic line until
+  // the look has been held past `onsetAngle` (~36 deg) for `onsetHold`
+  // (~0.35 s); after that it keeps closing on the look at the alignment rate.
   const first = dragged.routes[0];
-  assert.ok(Math.abs(first) > 0, "the route moved on the very first frames");
+  assert.equal(first, 0, "the route waits for the sustained-look onset gate");
+  const onsetFrames = dragged.routes.findIndex((r) => Math.abs(r) > 1e-9);
+  assert.ok(onsetFrames > 0, "the route did not move before the onset gate");
+  assert.ok(
+    onsetFrames * DT >= STEERING.onsetHold - 1e-9,
+    `route onset waited at least ${STEERING.onsetHold}s (${(onsetFrames * DT).toFixed(3)}s)`,
+  );
   const later = dragged.routes[dragged.routes.length - 1];
   assert.ok(later > first, "the route keeps closing on the look");
   // And it never closes faster than the alignment rate.

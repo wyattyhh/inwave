@@ -304,12 +304,14 @@ export const WAVE_CAP = {
 // Waves are generated in sets by a two-level random model (see the
 // WaveSetScheduler below):
 //   Level 1 (per set)  — set size, set energy (a 0..1 draw that bands the
-//                        set's heights and tilts its good-wave share), and the
-//                        in-set gap bounds are drawn once per set.
-//   Level 2 (per wave) — each wave then jitters around the set values
-//                        (Rayleigh height around the set factor, per-wave
-//                        geometry inside its quality band, per-wave gap
-//                        inside the set's bounds).
+//                        set's heights and tilts its good-wave share), the set
+//                        quality class and the baseline height/period/
+//                        direction/width/peel parameters are drawn once per
+//                        set.
+//   Level 2 (per wave) — each wave then jitters a small amount around the
+//                        set baseline (height hump + small per-wave jitter,
+//                        period, peel angle, width, steepness, consistency,
+//                        peak position) and draws its in-set gap.
 // Between sets the scheduler inserts a lull: a calm spell with no waves,
 // whose duration is drawn inside the configured [lullMin, lullMax] bounds.
 // The very first set after start/reset is fixed and deterministic: it is
@@ -321,17 +323,36 @@ export const SET_RANDOMNESS = {
   heightDepth: 0.25,
   /** Tilt of the conditional good-wave share across the set envelope. */
   qualityTilt: 0.8,
-  /** Uniform jitter on each wave's own period (fraction of forecast period). */
-  periodJitter: 0.04,
   /**
-   * Within-set position hump: envelope = setEnergy + humpBoost * (hump - 0.5).
-   * Mean-preserving (E[hump] = 0.5), so the long-run height statistics stay
-   * on the Rayleigh targets while the middle of a set reads bigger and better
-   * than its edges.
+   * Level-1 set baseline period swing around the forecast period (fraction).
+   * A set is generated from one period baseline, so all waves in the set share
+   * the same swell rhythm; the next set draws a new baseline.
+   */
+  setPeriodJitter: 0.03,
+  /** Level-2 period jitter around the set baseline (fraction, scaled by perWaveVariance). */
+  perWavePeriodJitter: 0.008,
+  /**
+   * Fixed opening-set envelope hump: opening envelope = firstSetEnergy +
+   * humpBoost * (hump - 0.5). Randomized sets use the zero-mean height hump
+   * below (withinHeightHump) on top of their set baseline.
    */
   humpBoost: 0.3,
-  /** Level-2 height jitter span around the set factor (fraction, scaled by perWaveVariance). */
-  perWaveHeightJitter: 0.18,
+  /** Height hump amplitude across the set positions (fraction of set baseline). */
+  withinHeightHump: 0.15,
+  /** Level-2 height jitter span around the set baseline (fraction, scaled by perWaveVariance). */
+  perWaveHeightJitter: 0.08,
+  /** Level-2 peel-angle jitter around the set baseline (fraction of peel range, scaled by perWaveVariance). */
+  perWavePeelJitter: 0.03,
+  /** Level-2 steepness jitter around the set baseline (fraction of steepness range, scaled by perWaveVariance). */
+  perWaveSteepnessJitter: 0.05,
+  /** Level-2 shoulder-width jitter around the set baseline (fraction of shoulder range, scaled by perWaveVariance). */
+  perWaveWidthJitter: 0.05,
+  /** Level-2 core-width jitter around the set baseline (fraction of baseline core, scaled by perWaveVariance). */
+  perWaveCoreJitter: 0.08,
+  /** Level-2 consistency jitter around the set baseline (fraction of consistency range, scaled by perWaveVariance). */
+  perWaveConsistencyJitter: 0.06,
+  /** Level-2 peak-position jitter inside the set (fraction of peak jitter band, scaled by perWaveVariance). */
+  perWavePeakJitter: 0.25,
 } as const;
 
 /**
@@ -1184,6 +1205,18 @@ function bandFraction(
 }
 
 /**
+ * Clamp a jittered within-set value inside its quality band. The tiny inset
+ * keeps a band boundary (e.g. average <= 40 deg vs good >= 40 deg) from
+ * landing on the neighbouring class through floating-point rounding.
+ */
+function clampBand(value: number, lo: number, hi: number): number {
+  const a = Math.min(lo, hi);
+  const b = Math.max(lo, hi);
+  const inset = Math.min(1e-6, (b - a) * 0.01);
+  return clamp(value, a + inset, b - inset);
+}
+
+/**
  * Within-set envelope hump: first/last waves of a set sit lower, the middle
  * sits at the set peak. A single-wave set reads as a full peak.
  */
@@ -1221,6 +1254,18 @@ export class WaveSetScheduler {
   private readonly peakOrigin: number;
   private readonly peakJitter: number;
   private readonly peelDir: number;
+  // Level-1 set baseline: drawn once per set, every wave in the set jitters
+  // only a small amount around these values.
+  private setQuality: WaveQuality = "good";
+  private setHeight = 0;
+  private setPeriod = 9;
+  private setPeelDir = -1;
+  private setPeakX = 0;
+  private setPeelAngle = 45;
+  private setSteepness = 0.6;
+  private setShoulderLength = 30;
+  private setConsistency = 0.8;
+  private setCoreWidth = 20;
 
   constructor(
     params: Params,
@@ -1263,6 +1308,7 @@ export class WaveSetScheduler {
         Math.min(this.params.setEnergyMin, this.params.setEnergyMax),
         Math.max(this.params.setEnergyMin, this.params.setEnergyMax),
       );
+      this.drawSetBaseline();
     } else {
       // Fixed opening set: no lull, no randomness, guaranteed good.
       this.setSize = Math.max(1, Math.round(this.params.firstSetSize));
@@ -1270,6 +1316,51 @@ export class WaveSetScheduler {
     }
     this.positionInSet = 0;
     this.wavesLeft = this.setSize;
+  }
+
+  /**
+   * Level-1 draw: the set's baseline parameters (height, period, direction,
+   * width, peel) plus the set's quality class, all drawn once before its
+   * waves. Every wave in the set is generated by small level-2 jitter around
+   * these values, so waves within a set read as one consistent group while
+   * the next set gets a fresh baseline.
+   */
+  private drawSetBaseline(): void {
+    const p = this.params;
+    const rng = this.rng;
+    // Quality is drawn from the set energy envelope, so strong sets carry a
+    // better good-wave share while the long-run share stays goodWaveShare.
+    this.setQuality = drawQuality(rng, localGoodShare(p.goodWaveShare, clamp(this.setEnergy, 0, 1)));
+    const band = QUALITY_BANDS[this.setQuality];
+    const heightCap = Math.max(p.heightMax, 0.05) * 1.15;
+    const rayleighHeight = rayleighWaveHeight(rng, p.swellHeightM);
+    const heightFactor = 1 + SET_RANDOMNESS.heightDepth * (2 * this.setEnergy - 1);
+    this.setHeight = Math.min(heightCap, Math.max(1e-4, rayleighHeight * heightFactor));
+    this.setPeriod = Math.max(
+      0.1,
+      p.periodS * (1 + (rng() * 2 - 1) * SET_RANDOMNESS.setPeriodJitter),
+    );
+    // Direction baseline: the set's peel direction and peak anchor.
+    this.setPeelDir = rng() < 0.5 ? 1 : -1;
+    const peakJitter = (p.peakJitter * 3.2) / 18;
+    const origin = -this.setPeelDir * (22 + (p.peakJitter * 4) / 18);
+    this.setPeakX = origin + range(rng, -peakJitter, peakJitter);
+    this.setPeelAngle = drawBand(rng, band.peelAngle, p.peelAngleMin, p.peelAngleMax);
+    this.setSteepness = drawBand(rng, band.steepness, p.steepnessMin, p.steepnessMax);
+    this.setShoulderLength = Math.max(
+      1,
+      drawBand(rng, band.shoulderLength, p.shoulderLengthMin, p.shoulderLengthMax),
+    );
+    this.setConsistency = drawBand(rng, band.consistency, p.consistencyMin, p.consistencyMax);
+    const coreLo = Math.min(p.coreWidthMin, p.coreWidthMax);
+    const coreHi = Math.max(p.coreWidthMin, p.coreWidthMax);
+    this.setCoreWidth = Math.max(
+      1,
+      Math.min(
+        range(rng, coreLo, coreHi) * CORE_QUALITY_FACTOR[this.setQuality],
+        this.setShoulderLength,
+      ),
+    );
   }
 
   /** Draw one wave of the fixed, deterministic opening set (no RNG calls). */
@@ -1340,56 +1431,90 @@ export class WaveSetScheduler {
     });
   }
 
-  /** Draw one randomized (level-2) wave around the current set's values. */
+  /** Draw one randomized (level-2) wave around the current set's baseline. */
   private drawRandomWave(): Wave {
     const p = this.params;
     const rng = this.rng;
-    const envelope = clamp(
-      this.setEnergy +
-        SET_RANDOMNESS.humpBoost * (setHump(this.positionInSet, this.setSize) - 0.5),
-      0,
-      1,
+    const variance = clamp(p.perWaveVariance, 0, 1);
+    // Set envelope is the level-1 set energy; within-set waves share it.
+    const envelope = clamp(this.setEnergy, 0, 1);
+    const hump = setHump(this.positionInSet, this.setSize);
+    let humpMean = 0;
+    for (let i = 0; i < this.setSize; i++) humpMean += setHump(i, this.setSize);
+    humpMean /= Math.max(1, this.setSize);
+    const humpFactor = 1 + SET_RANDOMNESS.withinHeightHump * (hump - humpMean);
+    const band = QUALITY_BANDS[this.setQuality];
+    const heightCap = Math.max(p.heightMax, 0.05) * 1.15;
+    const heightJitter = 1 + SET_RANDOMNESS.perWaveHeightJitter * variance * (rng() * 2 - 1);
+    const height = Math.min(
+      heightCap,
+      Math.max(1e-4, this.setHeight * humpFactor * heightJitter),
     );
-    const quality = drawQuality(rng, localGoodShare(p.goodWaveShare, envelope));
-    const band = QUALITY_BANDS[quality];
     const period = Math.max(
       0.1,
-      p.periodS * (1 + (rng() * 2 - 1) * SET_RANDOMNESS.periodJitter),
+      this.setPeriod *
+        (1 + (rng() * 2 - 1) * SET_RANDOMNESS.perWavePeriodJitter * variance),
     );
-    // Rayleigh height around forecast Hs, modulated by the set envelope plus
-    // a level-2 per-wave jitter, capped at the tallest-wave bound so no rogue
-    // outlier escapes the model.
-    const rayleighHeight = rayleighWaveHeight(rng, p.swellHeightM);
-    const jitter = clamp(p.perWaveVariance, 0, 1);
-    const heightFactor =
-      1 +
-      SET_RANDOMNESS.heightDepth * (2 * envelope - 1) +
-      SET_RANDOMNESS.perWaveHeightJitter * jitter * (rng() * 2 - 1);
-    const heightCap = Math.max(p.heightMax, 0.05) * 1.15;
-    const height = Math.min(heightCap, Math.max(1e-4, rayleighHeight * heightFactor));
-    const peelAngle = drawBand(rng, band.peelAngle, p.peelAngleMin, p.peelAngleMax);
-    // Peel speed is not an independent draw: it is derived from the reef
-    // contour angle (peelAngle). The legacy RNG draw is still consumed so the
-    // rest of the seeded sequence (sets, arrivals, heights, ...) stays stable.
-    range(rng, p.peelSpeedMin, p.peelSpeedMax);
-    const peelSpeed = peelSpeedFromAngle(peelAngle, p);
-    const steepness = drawBand(rng, band.steepness, p.steepnessMin, p.steepnessMax);
-    const shoulderLength = drawBand(
-      rng,
-      band.shoulderLength,
-      p.shoulderLengthMin,
-      p.shoulderLengthMax,
+    const peelAngleLo = bandFraction(band.peelAngle, p.peelAngleMin, p.peelAngleMax, 0);
+    const peelAngleHi = bandFraction(band.peelAngle, p.peelAngleMin, p.peelAngleMax, 1);
+    const peelAngle = clampBand(
+      this.setPeelAngle +
+        (rng() * 2 - 1) *
+          SET_RANDOMNESS.perWavePeelJitter *
+          Math.abs(p.peelAngleMax - p.peelAngleMin) *
+          variance,
+      peelAngleLo,
+      peelAngleHi,
     );
-    const consistency = drawBand(rng, band.consistency, p.consistencyMin, p.consistencyMax);
+    const peelSpeed = Math.max(peelSpeedFromAngle(peelAngle, p), 0.05);
+    const steepLo = bandFraction(band.steepness, p.steepnessMin, p.steepnessMax, 0);
+    const steepHi = bandFraction(band.steepness, p.steepnessMin, p.steepnessMax, 1);
+    const steepness = clampBand(
+      this.setSteepness +
+        (rng() * 2 - 1) *
+          SET_RANDOMNESS.perWaveSteepnessJitter *
+          Math.abs(p.steepnessMax - p.steepnessMin) *
+          variance,
+      steepLo,
+      steepHi,
+    );
+    const widthLo = bandFraction(band.shoulderLength, p.shoulderLengthMin, p.shoulderLengthMax, 0);
+    const widthHi = bandFraction(band.shoulderLength, p.shoulderLengthMin, p.shoulderLengthMax, 1);
+    const shoulderLength = Math.max(
+      1,
+      clampBand(
+        this.setShoulderLength +
+          (rng() * 2 - 1) *
+            SET_RANDOMNESS.perWaveWidthJitter *
+            Math.abs(p.shoulderLengthMax - p.shoulderLengthMin) *
+            variance,
+        widthLo,
+        widthHi,
+      ),
+    );
+    const consLo = bandFraction(band.consistency, p.consistencyMin, p.consistencyMax, 0);
+    const consHi = bandFraction(band.consistency, p.consistencyMin, p.consistencyMax, 1);
+    const consistency = clampBand(
+      this.setConsistency +
+        (rng() * 2 - 1) *
+          SET_RANDOMNESS.perWaveConsistencyJitter *
+          Math.abs(p.consistencyMax - p.consistencyMin) *
+          variance,
+      consLo,
+      consHi,
+    );
     const coreWidth = Math.max(
       1,
       Math.min(
-        range(rng, Math.min(p.coreWidthMin, p.coreWidthMax), Math.max(p.coreWidthMin, p.coreWidthMax)) *
-          CORE_QUALITY_FACTOR[quality],
+        this.setCoreWidth *
+          (1 + (rng() * 2 - 1) * SET_RANDOMNESS.perWaveCoreJitter * variance),
         shoulderLength,
       ),
     );
-    const peakX = this.peakOrigin + range(rng, -this.peakJitter, this.peakJitter);
+    const peakJitter = (p.peakJitter * 3.2) / 18;
+    const peakX =
+      this.setPeakX +
+      (rng() * 2 - 1) * peakJitter * SET_RANDOMNESS.perWavePeakJitter * variance;
     return createWave({
       id: `${this.seedLabel}-${this.nextIndex++}`,
       seed: this.seedLabel,
@@ -1405,8 +1530,8 @@ export class WaveSetScheduler {
       envelope,
       setEnergy: this.setEnergy,
       peakX,
-      peelDir: this.peelDir,
-      quality,
+      peelDir: this.setPeelDir,
+      quality: this.setQuality,
       setIndex: this.setIndex,
       indexInSet: this.positionInSet,
       setSize: this.setSize,

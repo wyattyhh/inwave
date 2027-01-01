@@ -63,7 +63,7 @@ export interface PoseState {
   paddleBlend: number;
   /** Smoothed actual movement effort 0..1.5. */
   effort: number;
-  /** Continuous stroke phase driven by the input cadence (never a fixed loop). */
+  /** Continuous, speed/effort-dependent stroke phase (never a fixed loop). */
   strokePhase: number;
   /** Smoothed actual yaw rate for arms/camera (rad/s). */
   turnRate: number;
@@ -115,16 +115,6 @@ export interface PoseStepInput {
   trimTarget?: number;
   /** Head-only look-back offset target (rad); 0 eases the gaze forward. */
   glanceTarget?: number;
-  /** Optional tighter tracker bounds for the standing riding look (rad/s). */
-  glanceRateCap?: number | undefined;
-  /** Optional tracker time constant for the standing riding look (s). */
-  glanceTrackTau?: number | undefined;
-  /** Optional velocity-tracker time constant for the standing riding look (s). */
-  glanceVelTau?: number | undefined;
-  /** Optional acceleration limit for the standing riding look (rad/s^2). */
-  glanceMaxAccel?: number | undefined;
-  /** Optional jerk limit for the standing riding look (rad/s^3). */
-  glanceMaxJerk?: number | undefined;
   /** Body/shoulder heading target without glance (defaults to desiredYaw). */
   bodyTargetYaw?: number;
   /**
@@ -146,14 +136,6 @@ export interface PoseStepInput {
   waveArmTarget?: number;
   /** Which arm waves: -1 = left, +1 = right, 0 = none. */
   waveArmSide?: -1 | 0 | 1;
-  /**
-   * Arm stroke cadence command (strokes/s) from the input layer
-   * (`LocomotionState.armRate`). The stroke phase advances at this rate
-   * exactly — decoupled from board speed/acceleration/inertia (AGENTS.md
-   * "Camera/arm decoupling + gimbal"). Omitted: effort-only fallback (still
-   * no board-speed term).
-   */
-  strokeRate?: number | undefined;
 }
 
 export const GAZE_TAU = 0.1;
@@ -205,15 +187,6 @@ export const BODY_VEL_TAU = 0.12;
  * motion C2-smooth at every frame rate (docs/movement-inertia.md).
  */
 export const BODY_MAX_JERK = 300;
-/**
- * Arrival settle dust band for the rate-limited body follower (rad, rad/s):
- * the trapezoidal step below makes the discrete brake law exact; this only
- * mops up sub-quantum dust so the body rests at the set angle with exactly
- * zero alignment velocity (AGENTS.md "Camera/arm decoupling + gimbal": body
- * aligns slowly to the set angle, then stays there).
- */
-export const BODY_SETTLE_ANGLE = 0.0002;
-export const BODY_SETTLE_RATE = 0.002;
 export const GAZE_PITCH_CASCADE_TAU = 0.09;
 export const POPUP_RISE_CASCADE_TAU = 0.36;
 export const POPUP_FALL_CASCADE_TAU = 0.55;
@@ -310,21 +283,6 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   // or a sudden release turns the head along one graceful, monotonic arc
   // instead of whipping across in one frame. It never feeds the body chain.
   const glanceTarget = input.glanceTarget ?? 0;
-  const gRateCap = Number.isFinite(input.glanceRateCap)
-    ? Math.max(0.05, input.glanceRateCap as number)
-    : GLANCE_MAX_RATE;
-  const gTrackTau = Number.isFinite(input.glanceTrackTau)
-    ? Math.max(0.01, input.glanceTrackTau as number)
-    : GLANCE_TRACK_TAU;
-  const gVelTau = Number.isFinite(input.glanceVelTau)
-    ? Math.max(0.01, input.glanceVelTau as number)
-    : GLANCE_VEL_TAU;
-  const gMaxAccel = Number.isFinite(input.glanceMaxAccel)
-    ? Math.max(0.1, input.glanceMaxAccel as number)
-    : GLANCE_MAX_ACCEL;
-  const gMaxJerk = Number.isFinite(input.glanceMaxJerk)
-    ? Math.max(1, input.glanceMaxJerk as number)
-    : GLANCE_MAX_JERK;
   const gPrev = prev.filters?.glance;
   let gV = 0;
   let gA = 0;
@@ -332,26 +290,18 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     gV = gPrev.v;
     gA = gPrev.a;
   }
-  const gVDes = gRateCap * Math.tanh((glanceTarget - prev.glanceYaw) / (gTrackTau * gRateCap));
-  const gADes = clamp((gVDes - gV) / gVelTau, -gMaxAccel, gMaxAccel);
-  gA += clamp(gADes - gA, -gMaxJerk * dt, gMaxJerk * dt);
+  const gVDes = GLANCE_MAX_RATE * Math.tanh((glanceTarget - prev.glanceYaw) / (GLANCE_TRACK_TAU * GLANCE_MAX_RATE));
+  const gADes = clamp((gVDes - gV) / GLANCE_VEL_TAU, -GLANCE_MAX_ACCEL, GLANCE_MAX_ACCEL);
+  gA += clamp(gADes - gA, -GLANCE_MAX_JERK * dt, GLANCE_MAX_JERK * dt);
   gV += gA * dt;
-  if (gV > gRateCap) {
-    gV = gRateCap;
+  if (gV > GLANCE_MAX_RATE) {
+    gV = GLANCE_MAX_RATE;
     if (gA > 0) gA = 0;
-  } else if (gV < -gRateCap) {
-    gV = -gRateCap;
+  } else if (gV < -GLANCE_MAX_RATE) {
+    gV = -GLANCE_MAX_RATE;
     if (gA < 0) gA = 0;
   }
-  // For the tighter standing riding look only, clamp to monotone arrival so
-  // a release or reversal never overshoots; keep `gV` as the tracker's own
-  // smooth velocity so a clipped step never injects a jerk spike. Outside
-  // riding, the established glance tracker is unchanged.
-  const ridingLook = input.glanceRateCap !== undefined;
-  const gStep = ridingLook
-    ? clamp(gV * dt, Math.min(0, glanceTarget - prev.glanceYaw), Math.max(0, glanceTarget - prev.glanceYaw))
-    : gV * dt;
-  const glanceYaw = prev.glanceYaw + gStep;
+  const glanceYaw = prev.glanceYaw + gV * dt;
 
   // Base gaze leads the desired direction; the head-only glance adds on top
   // without feeding the body chain. The body follows the base gaze (or an
@@ -389,17 +339,10 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     const vDes = Math.sign(err) * Math.min(bodyRate, brake);
     const aDes = clamp((vDes - prevBodyVel) / BODY_VEL_TAU, -maxAccel, maxAccel);
     const acc = prevBodyAcc + clamp(aDes - prevBodyAcc, -BODY_MAX_JERK * stepDt, BODY_MAX_JERK * stepDt);
-    let vel = prevBodyVel + acc * stepDt;
-    // Arrival settle: mop up sub-quantum dust so the body rests at the set
-    // angle with exactly zero alignment velocity (no limit cycle).
-    if (Math.abs(err) <= BODY_SETTLE_ANGLE && Math.abs(vel) <= BODY_SETTLE_RATE) {
-      vel = 0;
-    }
+    const vel = prevBodyVel + acc * stepDt;
     bodyVel = vel;
-    bodyAcc = vel === 0 ? 0 : acc;
-    // Trapezoidal step (exact constant-acceleration integration): the brake
-    // law arrives at the target exactly instead of chattering around it.
-    bodyYaw = wrapAngle(prev.bodyYaw + ((prevBodyVel + vel) / 2) * stepDt);
+    bodyAcc = acc;
+    bodyYaw = wrapAngle(prev.bodyYaw + vel * stepDt);
     // Keep the smoothing state in step with the value the body actually took,
     // so handing the body back to the cascade (ride end) is continuous.
     bodyStage = { s1: bodyYaw, s2: bodyYaw, last: bodyYaw };
@@ -476,15 +419,8 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const blendTarget = input.mode === "TAKEOFF" ? 0 : clamp((eNorm - 0.05) / 0.27, 0, 1);
   const paddleBlend = prev.paddleBlend + (blendTarget - prev.paddleBlend) * (1 - Math.exp(-dt / 0.8));
 
-  // Phase velocity is the INPUT cadence (the arm rate command), never a
-  // board-speed/effort mix (AGENTS.md "Camera/arm decoupling + gimbal": arms
-  // match player input rate directly, decoupled from board inertia). With no
-  // cadence command supplied an effort-only fallback keeps the motion alive —
-  // still decoupled from board speed.
-  const freq =
-    input.strokeRate !== undefined && Number.isFinite(input.strokeRate)
-      ? Math.max(0, input.strokeRate)
-      : (0.24 + 0.2 * eNorm) * (0.22 + 0.78 * paddleBlend);
+  // Phase velocity varies continuously with actual speed/effort; no fixed clip.
+  const freq = (0.24 + 0.2 * eNorm + 0.05 * input.speed) * (0.22 + 0.78 * paddleBlend);
   const strokePhase = (prev.strokePhase + dt * freq) % 1;
 
   return {

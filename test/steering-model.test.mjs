@@ -349,9 +349,7 @@ test("steering: a different board/wave configuration changes the alignment bound
     });
   let s1 = createSteering();
   let s2 = createSteering();
-  // Step past the sustained-look onset gate (~0.35 s) so both boards
-  // actually align before comparing their config-derived rates.
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 60; i++) {
     s1 = step(s1, funboard);
     s2 = step(s2, shortboard);
   }

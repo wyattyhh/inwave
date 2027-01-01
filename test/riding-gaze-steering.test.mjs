@@ -213,7 +213,7 @@ test("brief looks right then left move the look; the board only follows at the a
     if (state.riding?.line === "shoulder") sawShoulder = true;
   }
   assert.equal(state.mode, "RIDING");
-  assert.ok(wrapAngle(state.pose.gazeYaw - Math.PI) > 0.2, "camera looks right");
+  assert.ok(wrapAngle(state.pose.gazeYaw - Math.PI) > 0.3, "camera looks right");
   const lookAtLeft = state.riding.steering.look;
   for (let i = 0; i < 18; i++) {
     state = stepSurfer(state, left(), DT, t, a.field, DEFAULT_PARAMS).state;
@@ -246,8 +246,8 @@ test("brief looks right then left move the look; the board only follows at the a
     `the look target swung left (${state.riding.steering.lookTarget.toFixed(3)})`,
   );
   assert.ok(
-    state.riding.steering.lookVel < 0,
-    `the look is heading left (${state.riding.steering.look.toFixed(3)}, vel ${state.riding.steering.lookVel.toFixed(3)})`,
+    state.riding.steering.look < lookAtLeft,
+    `the look is heading left (${state.riding.steering.look.toFixed(3)})`,
   );
 });
 

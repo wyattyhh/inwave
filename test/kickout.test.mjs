@@ -152,10 +152,7 @@ function simulate(opts = {}) {
       if (r) {
         maxOver = Math.max(maxOver, r.overAngle);
         if (r.kickOut) kickSeen = true;
-        // The readable cue builds during the grace window before the
-        // kick-out confirms (the nose crosses the exit angle just after
-        // confirmation because the board follows the aligned route by inertia).
-        if (r.overTime > 0 && !r.kickOut) {
+        if (r.overAngle >= RIDE.kickoutExitAngle && !r.kickOut) {
           graceCueMax = Math.max(graceCueMax, r.overturnCue);
         }
         const st = r.steering;

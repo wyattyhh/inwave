@@ -44,15 +44,6 @@ export interface LocomotionState {
   strokePhase: number;
   /** Current stroke cadence (strokes/s); 0 when not manually paddling. */
   strokeRate: number;
-  /**
-   * Arm animation cadence COMMAND (strokes/s): the player's input cadence
-   * while manually paddling, or an assist's prescribed cadence (auto-chase).
-   * Never derived from board speed/acceleration/inertia — the arm stroke
-   * frequency is the input rate exactly (AGENTS.md "Camera/arm decoupling +
-   * gimbal": arms match player input rate directly, decoupled from board
-   * speed). 0 = arms at rest.
-   */
-  armRate: number;
   /** Thrust multiplier from the stroke curve (0 when not manually paddling). */
   propulsion: number;
   /** Set when the turn reaches its target this step (edge-disconnect signal). */
@@ -78,13 +69,6 @@ export interface AssistDrive {
    * rate, whatever the frame took.
    */
   maxYawStep?: number;
-  /**
-   * Prescribed arm stroke cadence (strokes/s) for automatic paddling (the
-   * auto-chase hard paddle). 0 / omitted = no arm cycle (riding braces, the
-   * lie-down kicks feet). Like the manual cadence it is a command, never
-   * derived from board speed or inertia.
-   */
-  armRate?: number;
 }
 
 export interface LocomotionStepInput {
@@ -164,7 +148,6 @@ export function createLocomotion(): LocomotionState {
     effort: 0,
     strokePhase: STROKE_REST_PHASE,
     strokeRate: 0,
-    armRate: 0,
     propulsion: 0,
     turnCompleted: false,
   };
@@ -239,11 +222,6 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     propulsion = strokePropulsion(strokePhase);
     targetSpeed *= propulsion;
   }
-  // Arm animation cadence command (AGENTS.md "Camera/arm decoupling +
-  // gimbal"): while manually paddling it IS the input cadence above; an
-  // assist may prescribe its own cadence (auto-chase hard paddle). The
-  // board's speed / acceleration / inertia never enter this value.
-  const armRate = paddleThrottle > 0 ? strokeRate : assist ? (assist.armRate ?? 0) : 0;
 
   // Wave propulsion carries the board once the catch window is active
   // (including the auto catch-paddle, which uses an assist drive).
@@ -327,7 +305,6 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     effort,
     strokePhase,
     strokeRate,
-    armRate,
     propulsion,
     turnCompleted,
   };

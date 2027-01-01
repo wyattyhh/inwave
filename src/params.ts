@@ -218,8 +218,8 @@ export const DEFAULT_PARAMS: Params = {
   camLookAheadPortrait: 6.5,
   camZoomLandscape: 1.0,
   camZoomPortrait: 1.0,
-  camDampingLandscape: 0.28,
-  camDampingPortrait: 0.34,
+  camDampingLandscape: 0.16,
+  camDampingPortrait: 0.20,
   camSafeMarginLandscape: 0.80,
   camSafeMarginPortrait: 0.78,
   // Body follow-through (turning animation). Defaults are the shipped look.

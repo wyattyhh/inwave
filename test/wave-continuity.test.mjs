@@ -15,13 +15,17 @@
 // Wave lifetime / closeout parameterisation (reported to the owner):
 //   - LIFECYCLE.closeDuration     3.5 s  closing-face fade after the peel
 //   - LIFECYCLE.dissipateDuration 12 s   spent-whitewater decay after closing
-//   - WAVE_VISIBILITY.seawardEdge -170 m / shoreEdge 80 m: active-band edges
-//   - WAVE_VISIBILITY.fadeWidth   20 m   gradual decay before each edge, so
-//     geometry reaches exactly 0 AT the edge (never a visible cull). 20 m is
-//     ~8.5 board lengths (BOARD_DIMS.length 2.34 m) of guaranteed gradual
-//     whitewater decay before the band edge.
+//   - WAVE_VISIBILITY.seawardEdge -170 m / shoreEdge 80 m: global active-band
+//     edges; shoreward the edge is PER-WAVE (waveShoreFadeEnd): pushed out so
+//     the closeout whitewater always runs >= closeoutRunBoards (5) board
+//     lengths (boardLength 2.34 m = 11.7 m) past closeEnd at full visibility
+//     before the gradual fadeWidth (20 m) decay, regardless of crestZ at
+//     closeEnd. Geometry reaches exactly 0 AT each wave's own fade end, so
+//     the active-wave cull is never visible.
 //   Whitewater travel after the wall closes out = crest travel from closeEnd
-//   to the visibility fade, measured below at 15-40 m (6.7-17 boards).
+//   to the visibility fade, measured below across 12 seeds (multi-seed test):
+//   every good/exceptional closeout now runs >= 5 boards (was 0.00-3.09 boards
+//   on 38/278 waves, 11 at 0, before the per-wave extension).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -29,16 +33,24 @@ import { DEFAULT_PARAMS } from "../src/params.ts";
 import { BOARD_DIMS } from "../src/board-physics.ts";
 import {
   LIFECYCLE,
+  MAX_ACTIVE_WAVES,
+  WAVE_CAP,
+  WAVE_SHAPE,
   WAVE_VISIBILITY,
   WaveField,
   createWave,
+  sampleWave,
   waveCrestZ,
+  waveShoreFadeEnd,
+  waveSpeed,
   waveStartTime,
+  waveTruncationFade,
 } from "../src/wave.ts";
+import { MAX_WAVES, packWaves, seaHeightGlsl, waveFieldGlsl } from "../src/render/wave-glsl.ts";
+import { compileGlsl } from "./glsl-eval.mjs";
 import { createRideState, stepRide } from "../src/riding.ts";
 import { createSurfer, stepSurfer, setOutcomeOverride } from "../src/surfer.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
-import { sampleWave } from "../src/wave.ts";
 
 const VIEW = 320;
 const DT = 1 / 60;
@@ -190,6 +202,12 @@ test("closeout whitewater keeps travelling several board lengths, decaying gradu
   let checked = 0;
   for (const wave of field.wavesAt(40)) {
     if (wave.quality !== "good" && wave.quality !== "exceptional") continue;
+    // Only auditable closeouts: the whitewater must still be inside the
+    // visible band when the wall closes (waves whose crest already crossed
+    // the shoreward fade before closeEnd close out off-screen).
+    if (waveCrestZ(wave, wave.closeEnd) > WAVE_VISIBILITY.shoreEdge - WAVE_VISIBILITY.fadeWidth) {
+      continue;
+    }
     if (++checked > 6) break;
     const fx = wave.peakX + wave.peelDir * Math.max(2, wave.shoulderLength - 1);
     let t = wave.closeEnd;
@@ -253,18 +271,334 @@ test("no frame where wave geometry pops out of existence", () => {
     setIndex: 0, indexInSet: 1, setSize: 4,
   });
   const fx = wave.peakX;
+  const shoreEnd = waveShoreFadeEnd(wave);
   let prevH = null;
   let maxJump = 0;
   for (let t = wave.closeEnd; t < wave.endTime; t += DT) {
     const cz = waveCrestZ(wave, t);
-    if (cz > WAVE_VISIBILITY.shoreEdge + 5) break;
+    if (cz > shoreEnd + 5) break;
     const h = sampleWave(wave, fx, cz, t).height;
     if (prevH !== null) maxJump = Math.max(maxJump, Math.abs(h - prevH));
     prevH = h;
   }
   assert.ok(maxJump <= 0.05, `height jumped ${maxJump.toFixed(3)} per frame across the band edge`);
-  // And the sample is exactly zero at the edge, where the field culls.
-  const czEdge = WAVE_VISIBILITY.shoreEdge;
+  // And the sample is exactly zero at the wave's own fade end, where the
+  // field culls it (the per-wave closeout extension can push the edge past
+  // the global shoreEdge; the cull and the zero coincide either way).
+  const czEdge = shoreEnd;
   const tEdge = wave.arrival + czEdge / (0.45 * wave.period);
   assert.equal(sampleWave(wave, fx, czEdge, tEdge).height, 0);
+});
+
+test("per-wave shoreward fade: closeout whitewater runs >= 5 boards past closeEnd at ANY crestZ (CPU + GLSL)", () => {
+  // A wave that closes out with its crest far beyond the global shoreEdge
+  // (crestZ at closeEnd ~103 m): the old fixed 80 m edge truncated its
+  // whitewater to zero length. The extension must give a full 5-board run
+  // plus a gradual 20 m decay, with CPU/GLSL parity through the fade.
+  const w = createWave({
+    id: "fade-ext-wave", seed: "fade-ext", arrival: 100, height: 1.4, period: 11,
+    peelAngle: 50, peelSpeed: 1.2, steepness: 0.7, shoulderLength: 40,
+    consistency: 0.9, peakX: 10, peelDir: -1, quality: "good",
+    setIndex: 0, indexInSet: 1, setSize: 4,
+  });
+  const run = WAVE_VISIBILITY.closeoutRunBoards * WAVE_VISIBILITY.boardLength;
+  const closeEndCrestZ = waveCrestZ(w, w.closeEnd);
+  assert.ok(closeEndCrestZ > WAVE_VISIBILITY.shoreEdge, "fixture must close out beyond the global edge");
+  const fx = w.peakX + w.peelDir * (w.shoulderLength - 1);
+  // Full-visibility run through the guaranteed span after closeEnd.
+  for (const extra of [0, run / 2, run]) {
+    const z = closeEndCrestZ + extra;
+    const t = w.arrival + z / waveSpeed(w);
+    const foam = sampleWave(w, fx, z + 2, t).foam;
+    assert.ok(
+      foam >= 0.02,
+      `whitewater foam ${foam.toFixed(3)} < 0.02 at closeEnd + ${(extra / BOARD_DIMS.length).toFixed(1)} boards`,
+    );
+  }
+  // Exactly zero at (and beyond) the wave's own fade end.
+  const end = waveShoreFadeEnd(w);
+  const tEnd = w.arrival + end / waveSpeed(w);
+  assert.equal(sampleWave(w, fx, end, tEnd).height, 0);
+  assert.equal(sampleWave(w, fx, end + 5, tEnd + 1).height, 0);
+  assert.equal(sampleWave(w, fx, end, tEnd).foam, 0);
+  // CPU/GLSL parity through the extended fade band.
+  const packed = packWaves([w]);
+  const core = [], peel = [], misc = [];
+  for (let i = 0; i < MAX_WAVES; i++) {
+    const o = i * 4;
+    core.push({ x: packed.core[o], y: packed.core[o + 1], z: packed.core[o + 2], w: packed.core[o + 3] });
+    peel.push({ x: packed.peel[o], y: packed.peel[o + 1], z: packed.peel[o + 2], w: packed.peel[o + 3] });
+    misc.push({ x: packed.misc[o], y: packed.misc[o + 1], z: packed.misc[o + 2], w: packed.misc[o + 3] });
+  }
+  const gpu = compileGlsl(waveFieldGlsl() + "\n" + seaHeightGlsl(), { core, peel, misc, count: packed.count });
+  for (const extra of [0, run, run + 5, run + 10, run + 15, run + WAVE_VISIBILITY.fadeWidth]) {
+    const z = closeEndCrestZ + extra;
+    const t = w.arrival + z / waveSpeed(w);
+    const cpu = sampleWave(w, fx, z + 2, t);
+    const g = gpu.sampleFieldGlsl({ x: fx, y: z + 2 }, t);
+    assert.ok(
+      Math.abs(cpu.height - g.x) <= 1e-4 * (1 + Math.abs(cpu.height)),
+      `height parity at closeEnd + ${extra.toFixed(1)} m (cpu ${cpu.height.toFixed(5)} vs glsl ${g.x.toFixed(5)})`,
+    );
+    assert.ok(Math.abs(cpu.foam - g.z) <= 1e-5, `foam parity at closeEnd + ${extra.toFixed(1)} m`);
+  }
+  // Gradual decay through the fade: no single frame drops the foam visibly.
+  let prevFoam = null;
+  let maxJump = 0;
+  for (let t = w.closeEnd; t <= tEnd + DT; t += DT) {
+    const z = waveCrestZ(w, t);
+    if (z > end) break;
+    const foam = sampleWave(w, fx, z + 2, t).foam;
+    if (prevFoam !== null) maxJump = Math.max(maxJump, Math.abs(foam - prevFoam));
+    prevFoam = foam;
+  }
+  assert.ok(maxJump <= 0.02, `extended-fade foam jumped ${maxJump.toFixed(3)} in one frame`);
+});
+
+test("WAVE_VISIBILITY.boardLength mirrors BOARD_DIMS.length (no drift)", () => {
+  assert.equal(WAVE_VISIBILITY.boardLength, BOARD_DIMS.length);
+});
+
+test("multi-seed audit: every good/exceptional closeout runs >= 5 boards with gradual decay (incl default seed 'inwave')", () => {
+  const SEEDS = [
+    "inwave", "naive-player", "seed-3", "seed-7", "seed-11", "seed-19",
+    "seed-23", "seed-42", "seed-97", "surf-day", "reef-check", "wyatt",
+  ];
+  const WINDOW_T = 600;
+  const MAX_WAVES_PER_SEED = 6;
+  let checked = 0;
+  let minBoards = Infinity;
+  for (const seed of SEEDS) {
+    const field = new WaveField(P, seed);
+    let perSeed = 0;
+    for (const wave of field.waves) {
+      if (wave.arrival > WINDOW_T || perSeed >= MAX_WAVES_PER_SEED) break;
+      if (wave.quality !== "good" && wave.quality !== "exceptional") continue;
+      perSeed++;
+      checked++;
+      const fx = wave.peakX + wave.peelDir * Math.max(2, wave.shoulderLength - 1);
+      let t = wave.closeEnd;
+      const startZ = waveCrestZ(wave, t);
+      let prevFoam = null;
+      let maxJump = 0;
+      let zeroDist = null;
+      while (t < wave.endTime + 1) {
+        const foam = field.sample(fx, waveCrestZ(wave, t) + 2, t).foam;
+        if (prevFoam !== null) maxJump = Math.max(maxJump, Math.abs(foam - prevFoam));
+        prevFoam = foam;
+        if (foam < 0.02) { zeroDist = waveCrestZ(wave, t) - startZ; break; }
+        t += DT;
+      }
+      if (zeroDist === null) zeroDist = waveCrestZ(wave, t) - startZ;
+      const boards = zeroDist / BOARD_DIMS.length;
+      minBoards = Math.min(minBoards, boards);
+      assert.ok(
+        boards >= 5,
+        `${seed}/${wave.id} (${wave.quality}): whitewater travelled only ${boards.toFixed(1)} boards after closeout`,
+      );
+      assert.ok(
+        maxJump <= 0.02,
+        `${seed}/${wave.id}: whitewater foam jumped ${maxJump.toFixed(3)} in one frame`,
+      );
+    }
+  }
+  assert.ok(checked >= 60, `audited only ${checked} closeouts across ${SEEDS.length} seeds`);
+  assert.ok(minBoards >= 5, `worst closeout run ${minBoards.toFixed(2)} boards`);
+});
+
+// ---------------------------------------------------------------------------
+// Truncation smoothing + cap-cull guard (Wyatt 2027-01-01)
+// ---------------------------------------------------------------------------
+
+function compileSingleWave(w, t) {
+  const packed = packWaves([w]);
+  const core = [];
+  const peel = [];
+  const misc = [];
+  for (let i = 0; i < MAX_WAVES; i++) {
+    const o = i * 4;
+    core.push({ x: packed.core[o], y: packed.core[o + 1], z: packed.core[o + 2], w: packed.core[o + 3] });
+    peel.push({ x: packed.peel[o], y: packed.peel[o + 1], z: packed.peel[o + 2], w: packed.peel[o + 3] });
+    misc.push({ x: packed.misc[o], y: packed.misc[o + 1], z: packed.misc[o + 2], w: packed.misc[o + 3] });
+  }
+  return compileGlsl(waveFieldGlsl() + "\n" + seaHeightGlsl(), {
+    core,
+    peel,
+    misc,
+    count: packed.count,
+  });
+}
+
+test("cross-crest truncation eases to zero — no 0.55-lambda geometry step (CPU + GLSL)", () => {
+  const w = createWave({
+    id: "trunc-wave", seed: "trunc", arrival: 100, height: 1.5, period: 9,
+    peelAngle: 50, peelSpeed: 2, steepness: 0.7, shoulderLength: 40,
+    consistency: 0.9, peakX: 0, peelDir: -1, quality: "good",
+    setIndex: 0, indexInSet: 1, setSize: 4,
+  });
+  const c = waveSpeed(w);
+  const lam = c * w.period;
+  const t = w.arrival - 2;
+  const cz = waveCrestZ(w, t);
+  const hi = WAVE_SHAPE.truncRatio * lam;
+  const lo = WAVE_SHAPE.truncFadeRatio * lam;
+  assert.equal(waveTruncationFade(0, lam), 1);
+  assert.equal(waveTruncationFade(lo, lam), 1);
+  assert.equal(waveTruncationFade(hi, lam), 0);
+  assert.ok(waveTruncationFade(0.5 * (lo + hi), lam) > 0);
+  assert.ok(waveTruncationFade(0.5 * (lo + hi), lam) < 1);
+
+  // Beyond the truncation distance the sample is exactly zero on both sides.
+  assert.equal(sampleWave(w, 0, cz + hi + 0.01, t).height, 0);
+  assert.equal(sampleWave(w, 0, cz - hi - 0.01, t).height, 0);
+
+  // Sweep the fade band at one-frame travel resolution: nothing steps.
+  let prev = null;
+  const maxJump = { height: 0, foam: 0, face: 0, steepness: 0 };
+  const frameStep = (c / 60) * 1.0;
+  for (let dd = 0.35 * lam; dd <= 0.56 * lam; dd += frameStep) {
+    const s = sampleWave(w, 0, cz + dd, t);
+    if (prev) {
+      maxJump.height = Math.max(maxJump.height, Math.abs(s.height - prev.height));
+      maxJump.foam = Math.max(maxJump.foam, Math.abs(s.foam - prev.foam));
+      maxJump.face = Math.max(maxJump.face, Math.abs(s.face - prev.face));
+      maxJump.steepness = Math.max(maxJump.steepness, Math.abs(s.steepness - prev.steepness));
+    }
+    prev = s;
+  }
+  // Well inside the existing per-frame height bound (<= 0.05 m); the old
+  // hard gate dropped ~0.109 m at this same boundary in a single frame.
+  assert.ok(maxJump.height <= 0.02, `height jumped ${maxJump.height.toFixed(4)} m across truncation fade`);
+  assert.ok(maxJump.foam <= 0.003, `foam jumped ${maxJump.foam.toFixed(4)} across truncation fade`);
+  assert.ok(maxJump.face <= 0.005 && maxJump.steepness <= 0.005);
+  // The old hard gate dropped ~0.1 m here in one frame; the smoothed tail is small.
+  assert.ok(Math.abs(sampleWave(w, 0, cz + hi - 0.05, t).height) <= 0.005);
+
+  // CPU/GPU parity through the fade band (and zero beyond).
+  const gpu = compileSingleWave(w, t);
+  for (const k of [0.2, 0.3, 0.35, 0.4, 0.45, 0.5, 0.53, 0.545, 0.55, 0.56]) {
+    const z = cz + k * lam;
+    const cpu = sampleWave(w, 0, z, t);
+    const g = gpu.sampleFieldGlsl({ x: 0, y: z }, t);
+    assert.ok(Math.abs(cpu.height - g.x) <= 1e-4 * (1 + Math.abs(cpu.height)), `height parity k=${k}`);
+    assert.ok(Math.abs(cpu.foam - g.z) <= 1e-5, `foam parity k=${k}`);
+    assert.ok(Math.abs(cpu.face - g.w) <= 1e-5, `face parity k=${k}`);
+    assert.ok(Math.abs(cpu.steepness - g.y) <= 1e-5, `steepness parity k=${k}`);
+  }
+});
+
+test("wave lifecycle onset eases face/steepness in — no first-frame geometry pop", () => {
+  const w = createWave({
+    id: "onset-wave", seed: "onset", arrival: 100, height: 1.4, period: 11,
+    peelAngle: 50, peelSpeed: 1.2, steepness: 0.7, shoulderLength: 40,
+    consistency: 0.9, peakX: 0, peelDir: -1, quality: "good",
+    setIndex: 0, indexInSet: 1, setSize: 4,
+  });
+  const start = waveStartTime(w);
+  let prev = null;
+  const maxJump = { height: 0, face: 0, steepness: 0, foam: 0 };
+  for (let i = 0; i < 180; i++) {
+    const t = start + i / 60;
+    const crestZ = waveCrestZ(w, t);
+    const s = sampleWave(w, w.peakX - 5, crestZ, t);
+    if (prev) {
+      maxJump.height = Math.max(maxJump.height, Math.abs(s.height - prev.height));
+      maxJump.face = Math.max(maxJump.face, Math.abs(s.face - prev.face));
+      maxJump.steepness = Math.max(maxJump.steepness, Math.abs(s.steepness - prev.steepness));
+      maxJump.foam = Math.max(maxJump.foam, Math.abs(s.foam - prev.foam));
+    }
+    prev = s;
+  }
+  assert.ok(maxJump.height <= 0.02, `onset height jumped ${maxJump.height.toFixed(4)}`);
+  assert.ok(maxJump.face <= 0.01, `onset face jumped ${maxJump.face.toFixed(4)}`);
+  assert.ok(maxJump.steepness <= 0.01, `onset steepness jumped ${maxJump.steepness.toFixed(4)}`);
+  assert.ok(maxJump.foam <= 0.005, `onset foam jumped ${maxJump.foam.toFixed(4)}`);
+});
+
+test("MAX_ACTIVE_WAVES cap guard fades waves individually — no abrupt cull, ridden wall kept", () => {
+  // Dense schedule so candidate count exceeds the 8-wave GPU cap.
+  const dense = { ...P, periodS: 5, wavesPerSetMin: 8, wavesPerSetMax: 8, waveGapMin: 2, waveGapMax: 3, lullMin: 2, lullMax: 3 };
+  const field = new WaveField(dense, "dense-cap");
+  let prev = null;
+  let maxWeightStep = 0;
+  let reentryWeight = 0;
+  const seen = new Set();
+  let capFaded = false;
+  const maxLeaveContribution = { height: 0, foam: 0, face: 0 };
+  for (let i = 0; i < 60 * 50; i++) {
+    const t = 20 + i / 60;
+    const active = field.activeWavesAt(t);
+    assert.ok(active.length <= MAX_ACTIVE_WAVES, `${active.length} active waves over cap`);
+    const map = new Map(active.map((w) => [w.id, { w, f: w.capFade ?? 1 }]));
+    if (prev) {
+      for (const [id, o] of map) {
+        const p = prev.get(id);
+        if (p) maxWeightStep = Math.max(maxWeightStep, Math.abs(o.f - p.f));
+        else if (seen.has(id)) reentryWeight = Math.max(reentryWeight, o.f);
+      }
+      for (const [id, p] of prev) {
+        if (map.has(id)) continue;
+        // A wave can drop out naturally at its band/lifecycle edge (already
+        // zero contribution), or under cap pressure after fading to zero.
+        if (p.f > 0.02) {
+          const cz = waveCrestZ(p.w, t - 1 / 60);
+          const s = sampleWave(p.w, p.w.peakX, cz, t - 1 / 60);
+          maxLeaveContribution.height = Math.max(maxLeaveContribution.height, Math.abs(s.height));
+          maxLeaveContribution.foam = Math.max(maxLeaveContribution.foam, s.foam);
+          maxLeaveContribution.face = Math.max(maxLeaveContribution.face, s.face);
+        }
+      }
+    }
+    for (const id of map.keys()) seen.add(id);
+    for (const o of map.values()) if (o.f < 0.999) capFaded = true;
+    prev = map;
+  }
+  assert.ok(capFaded, "dense schedule never exercised the cap fade path");
+  const fadeStep = 1 / 60 / WAVE_CAP.fadeOutSeconds + 1e-6;
+  assert.ok(maxWeightStep <= fadeStep + 0.002, `cap weight stepped ${maxWeightStep.toFixed(4)} in one frame`);
+  assert.ok(reentryWeight <= 0.01, `culled wave re-entered at weight ${reentryWeight.toFixed(3)}`);
+  assert.ok(
+    maxLeaveContribution.height <= 0.01 &&
+      maxLeaveContribution.foam <= 0.01 &&
+      maxLeaveContribution.face <= 0.01,
+    `a visible wave popped on leave (h ${maxLeaveContribution.height.toFixed(3)}, ` +
+      `foam ${maxLeaveContribution.foam.toFixed(3)}, face ${maxLeaveContribution.face.toFixed(3)})`,
+  );
+
+  // The fresh wall nearest the lineup (where the rider is) keeps full weight
+  // through the overflow, and an explicitly pinned ridden wave never drops.
+  let wallFrames = 0;
+  const probe = new WaveField(dense, "dense-cap");
+  for (let i = 0; i < 60 * 30; i++) {
+    const t = 20 + i / 60;
+    const active = probe.activeWavesAt(t).filter((w) => t < w.closeEnd);
+    if (!active.length) continue;
+    const near = [...active].sort(
+      (a, b) => Math.abs(waveCrestZ(a, t)) - Math.abs(waveCrestZ(b, t)),
+    )[0];
+    if (Math.abs(waveCrestZ(near, t)) >= 30) continue;
+    wallFrames++;
+    assert.equal(near.capFade ?? 1, 1, `near-lineup wall faded under cap at t=${t.toFixed(2)}`);
+  }
+  assert.ok(wallFrames > 60, `only ${wallFrames} near-lineup wall frames surveyed`);
+
+  const pinnedField = new WaveField(dense, "dense-cap");
+  const t0 = 25;
+  const candidates = pinnedField.activeWavesAt(t0);
+  const target = candidates.find((w) => t0 < w.closeEnd) ?? candidates[0];
+  pinnedField.protectWave(target.id);
+  let listed = 0;
+  let checked = 0;
+  // Pinned wave must stay listed while inside the visible band; past
+  // shoreEdge its visibility is 0 by design (closeout lane owns extension).
+  for (let t = t0 + 1 / 60; t < target.endTime && waveCrestZ(target, t) <= 80; t += 1 / 60) {
+    const w = pinnedField.activeWavesAt(t).find((x) => x.id === target.id);
+    checked++;
+    if (w) {
+      listed++;
+      assert.equal(w.capFade ?? 1, 1, `pinned ridden wave faded at t=${t.toFixed(2)}`);
+    }
+  }
+  assert.ok(checked > 60, "pinned wave window too short");
+  assert.equal(listed, checked, "pinned ridden wave was culled mid-life");
 });

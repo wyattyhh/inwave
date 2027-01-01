@@ -1,19 +1,25 @@
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import {
   HEADLAND_BEARING,
   ISLAND_BEARING,
+  ISLAND_PROFILE,
+  ISLAND_RIDGE,
   LANDMARK_BASE,
+  LH_SCALE,
   LIGHTHOUSE_BEACON_COLOR,
   SHORE_CENTRE_CLEAR_X,
   WINDOW_WARM_SOFT,
+  islandCrestHeight,
   landmarkBearing,
   landmarkColor,
   landmarkHazeAmount,
   landmarkNight,
   landmarkPlacements,
   landmarkRelativeBearing,
+  lighthouseLayout,
   shoreBuildingLayout,
   shoreNightLights,
 } from "../src/landmarks.ts";
@@ -225,4 +231,102 @@ test("night silhouettes read as distant buildings and palms without brightening 
   assert.ok(Math.max(...buildings.map((b) => b.h)) <= 6 * P.shoreSize, "buildings remain small");
   const lights = shoreNightLights(sd, P.shoreSize);
   assert.ok(lights.length >= 5 && lights.length <= 10, "night lights stay sparse");
+});
+
+// --- Lighthouse grounding (Wyatt 2027-01-01 harsh FAIL: white stick floating) ---
+
+test("lighthouse stretch stays in sync with scene.ts island readability scale", () => {
+  const src = readFileSync(new URL("../src/scene.ts", import.meta.url), "utf8");
+  const m = src.match(/ISLAND_READABILITY_SCALE\s*=\s*new THREE\.Vector3\(([^)]*)\)/);
+  assert.ok(
+    m,
+    "scene.ts must define ISLAND_READABILITY_SCALE as Vector3(x, y, z) — update landmarks.ts LH_SCALE together with it",
+  );
+  const v = m[1].split(",").map(Number);
+  assert.deepEqual(
+    v,
+    [LH_SCALE.x, LH_SCALE.y, LH_SCALE.z],
+    "scene.ts ISLAND_READABILITY_SCALE drifted from landmarks.ts LH_SCALE — lighthouse world-metre proportions are specified against it",
+  );
+});
+
+test("island crest helper matches the ridge profile exactly", () => {
+  assert.equal(islandCrestHeight(-0.5, P.islandSize), ISLAND_PROFILE[0] * 11 * P.islandSize);
+  assert.ok(Math.abs(islandCrestHeight(0.5, P.islandSize) - ISLAND_PROFILE[14] * 11 * P.islandSize) < 1e-9);
+  assert.ok(islandCrestHeight(0, P.islandSize) > islandCrestHeight(-0.2, P.islandSize), "peaks near u=0");
+  assert.ok(islandCrestHeight(0, P.islandSize) > islandCrestHeight(0.2, P.islandSize));
+  assert.ok(Math.abs(islandCrestHeight(-0.06, P.islandSize) - 0.9748 * 11 * P.islandSize) < 1e-9);
+});
+
+test("lighthouse is grounded: interlocked plinth fused into the ridge, tower on the footing", () => {
+  const lh = lighthouseLayout(P.islandSize);
+  assert.deepEqual(lighthouseLayout(P.islandSize), lh, "deterministic layout");
+
+  // Steps interlock: each base sits below the step below's top (no seams, no gaps).
+  const [s1, s2, s3] = lh.plinth;
+  assert.ok(s2.cy < s1.cy + s1.h, "mid step overlaps the buried apron");
+  assert.ok(s3.cy < s2.cy + s2.h, "footing collar overlaps the mid step");
+  assert.ok(Math.abs(lh.body[0].cy - (s3.cy + s3.h)) < 1e-9, "tower footing sits exactly on the top plinth step");
+  assert.ok(s1.cy + s1.h > lh.crestY, "apron crowns the crest line (visible summit rock)");
+
+  // The apron's bottom face is buried below the ridge's front-slope surface
+  // across the whole footprint (worst case: lowest crest at the x edges).
+  const sz = P.islandSize;
+  const W = 86 * sz;
+  const frontZ = ISLAND_RIDGE.frontZFactor * sz;
+  const halfD = s1.d / 2;
+  for (const u of [(lh.lx - halfD) / W, lh.lx / W, (lh.lx + halfD) / W]) {
+    const crest = islandCrestHeight(u, sz);
+    const terrainFront = crest - ((crest - ISLAND_RIDGE.baseY) / frontZ) * halfD;
+    assert.ok(
+      s1.cy < terrainFront,
+      `apron base ${s1.cy.toFixed(2)} buried below the front-slope surface ${terrainFront.toFixed(2)} at u=${u.toFixed(3)}`,
+    );
+  }
+  // ...and below the back-slope surface too.
+  const backZ = Math.abs(ISLAND_RIDGE.backZFactor) * sz;
+  const terrainBack = lh.crestY - ((lh.crestY - ISLAND_RIDGE.baseY) / backZ) * halfD;
+  assert.ok(s1.cy < terrainBack, "apron base buried below the back slope as well");
+
+  // The lighthouse stays on the summit mass: footing only a few metres above the crest.
+  assert.ok(lh.world.footingY - lh.world.crestY >= 0 && lh.world.footingY - lh.world.crestY <= 6);
+});
+
+test("lighthouse reads as a building, not a stick: believable post-stretch proportions", () => {
+  const lh = lighthouseLayout(P.islandSize);
+  const w = lh.world;
+  assert.ok(w.baseW >= 4.5 && w.baseW <= 9, `tower base ${w.baseW} m wide (the old stretched stick was 2.27 m)`);
+  assert.ok(w.totalH >= 12 && w.totalH <= 20, `tower ${w.totalH} m tall above its footing`);
+  const aspect = w.totalH / w.baseW;
+  assert.ok(aspect > 2 && aspect < 4, `height/width aspect ${aspect.toFixed(2)} reads as a building, not a needle`);
+  assert.ok(w.towerTopY > 45 && w.towerTopY < 60, `tower top ${w.towerTopY.toFixed(1)} m still clears the swell horizon (old ~54.7)`);
+  assert.ok(w.plinthBaseW > w.baseW, "rock plinth is wider than the tower base");
+  assert.ok(w.plinthTopW >= w.baseW - 1, "footing collar meets the tower base");
+  for (let i = 1; i < lh.body.length; i++) {
+    assert.ok(lh.body[i].w < lh.body[i - 1].w, "tower tapers upward like a real lighthouse");
+  }
+  // Caps: gallery wider than the body top, lantern room inside it.
+  assert.ok(lh.cap[0].w > lh.body[2].w, "gallery deck overhangs the tower top");
+  assert.ok(lh.cap[1].w < lh.cap[0].w, "lantern room inside the gallery");
+  // ?tune scaling keeps the assembly anchored to the ridge.
+  const big = lighthouseLayout(1.4);
+  assert.ok(big.crestY > lh.crestY && big.lx < 0, "layout follows islandSize");
+});
+
+test("beacon is a lantern-sized warm pane inside the lantern room, never blown white", () => {
+  const lh = lighthouseLayout(P.islandSize);
+  const bw = lh.beacon.w * LH_SCALE.x;
+  const bh = lh.beacon.h * LH_SCALE.y;
+  assert.ok(bw >= 1 && bw <= 3, `beacon width ${bw.toFixed(2)} m (old y-stretched pane was 3.21 m tall)`);
+  assert.ok(bh >= 0.8 && bh <= 3, `beacon height ${bh.toFixed(2)} m`);
+  const lantern = lh.cap[1];
+  assert.ok(lh.beacon.y >= lantern.cy && lh.beacon.y + lh.beacon.h <= lantern.cy + lantern.h, "pane inside the lantern room");
+  assert.ok(lh.beacon.z > lantern.cz + lantern.d / 2, "pane on the seaward face");
+
+  const c = LIGHTHOUSE_BEACON_COLOR;
+  const luma = (x) => 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2];
+  assert.ok(luma(c) < 0.75, `beacon luminance ${luma(c).toFixed(2)} stays warm, not blown white`);
+  assert.ok(c[0] > c[1] && c[1] > c[2], "warm amber ordering");
+  assert.ok(c[2] / c[0] < 0.45, "blue channel pulled down (old 0.42 read pale/white)");
+  assert.ok(c.every((v) => v <= 1), "no channel clips");
 });

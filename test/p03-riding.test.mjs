@@ -93,7 +93,8 @@ test("riding look drag: head gaze glides with the drag while body and board stay
   let auto = b.state;
   let tLook = a.t;
   let tAuto = b.t;
-  for (let i = 0; i < 24; i++) {
+  // Brief 0.3 s look, inside steerLookOnly 0.35 s: camera-only.
+  for (let i = 0; i < 18; i++) {
     look = stepSurfer(look, right(), DT, tLook, a.field, DEFAULT_PARAMS).state;
     auto = stepSurfer(auto, idle(), DT, tAuto, b.field, DEFAULT_PARAMS).state;
     tLook += DT;
@@ -539,7 +540,10 @@ function simulateRide(wave, dragFrame, maxSeconds = 30) {
     speedSum += state.locomotion.speed;
     maxSpeed = Math.max(maxSpeed, state.locomotion.speed);
     n++;
-    state = stepSurfer(state, dragFrame, DT, t, field, DEFAULT_PARAMS).state;
+    // A function supplies a per-frame policy (live steering); a fixed frame
+    // keeps the original constant-gesture path for the other tests.
+    const frame = typeof dragFrame === "function" ? dragFrame(state, i * DT) : dragFrame;
+    state = stepSurfer(state, frame, DT, t, field, DEFAULT_PARAMS).state;
     t += DT;
   }
   return { state, duration: n * DT, avgSpeed: n ? speedSum / n : 0, maxSpeed, ended: state.mode !== "RIDING" };
@@ -551,12 +555,30 @@ test("simulated rides across all wave classes end gently with bounded durations 
   const byClass = Object.fromEntries(classes.map((q) => [q, waves.filter((w) => w.quality === q).slice(0, 3)]));
   for (const q of classes) assert.ok(byClass[q].length >= 2, `enough ${q} waves generated`);
   const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
-  const shoulder = buildDragFrame(true, 200, 0, 180, VIEW);
+  // Live steering (owner supplement): holding a lateral look continuously is
+  // a deliberate over-turn kick-out, not a shoulder-line hold. A constant
+  // right hold now crosses the exit angle in ~3.2 s on every class (measured:
+  // 14/15 rides kick out at 3.23 s, 195 frames = 3.25 s quantised), so it
+  // masks the wave-class difference. Trace the shoulder line the way the live
+  // control does: brief right corrections when the heading is short of the
+  // shoulder angle, release (camera-only/idle) otherwise; the board then
+  // either runs out of shoulder or rides to wave-done per wave class.
+  const shoulderOffset = yawToward(
+    DEFAULT_PARAMS.peelDir * RIDE.shoulderLateral,
+    RIDE.shoulderShore,
+  );
+  const shoulderLine = (state) => {
+    const wave = state.rideWave;
+    const target = wave
+      ? yawToward(wave.peelDir * RIDE.shoulderLateral, RIDE.shoulderShore)
+      : shoulderOffset;
+    return wrapAngle(target - state.locomotion.yaw) > 0.15 ? right() : idle();
+  };
   const trimUp = buildDragFrame(true, 0, -200, 180, VIEW);
   const trimDown = buildDragFrame(true, 0, 200, 180, VIEW);
   const results = {};
   for (const q of classes) {
-    const rides = byClass[q].map((w) => simulateRide(w, shoulder));
+    const rides = byClass[q].map((w) => simulateRide(w, shoulderLine));
     for (const r of rides) {
       assert.ok(r.ended, `${q} ride should end within 30 s`);
       assert.equal(r.state.mode, "PADDLE");
@@ -812,9 +834,9 @@ test("brief looks and vertical drags leave the automatic ride exit unchanged; a 
     }
     return { state, duration: n * DT, avgSpeed: n ? speedSum / n : 0, maxSpeed, sawKick };
   }
-  // A brief lateral look stays inside the camera-only window: identical ride.
+  // A brief lateral look (0.3 s) stays inside the camera-only window: identical ride.
   for (const [name, frame] of [["brief-right", right()], ["brief-left", left()]]) {
-    const sim = rideWithHold(frame, 0.45);
+    const sim = rideWithHold(frame, 0.3);
     assert.equal(sim.sawKick, false, `${name} never reaches the exit angle`);
     assert.ok(
       Math.abs(sim.duration - base.duration) < 1e-9,

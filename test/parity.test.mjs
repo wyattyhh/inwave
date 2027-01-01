@@ -29,7 +29,7 @@ function compileField(field, t) {
     misc.push({ x: packed.misc[o], y: packed.misc[o + 1], z: packed.misc[o + 2], w: packed.misc[o + 3] });
   }
   const glsl = waveFieldGlsl() + "\n" + seaHeightGlsl();
-  return compileGlsl(glsl, { core, peel, misc, count: packed.count });
+  return compileGlsl(glsl, { core, peel, misc, cap: Array.from(packed.cap), count: packed.count });
 }
 
 test("CPU surface queries match the generated GPU GLSL numerically", () => {

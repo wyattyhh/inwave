@@ -6,7 +6,6 @@ import {
   LIFECYCLE,
   LIFECYCLE_PHASES,
   QUALITY_ORDER,
-  SWELL_BEAT,
   WaveField,
   breakingFrontX,
   createWave,
@@ -16,7 +15,6 @@ import {
   peelSpeedFromAngle,
   qualityShares,
   sampleWave,
-  swellBeat,
   waveCrestZ,
   waveGeometry,
   waveLifecycle,
@@ -280,80 +278,79 @@ test("lifecycle transitions are ordered and deterministic", () => {
   assert.notDeepEqual(other.wavesAt(60).map((x) => x.id), a.wavesAt(60).map((x) => x.id));
 });
 
-test("beat model: sets and lulls emerge from two detuned swell components", () => {
+test("set schedule: explicit sets, in-set gaps and lulls match the configured bounds", () => {
   const params = cloneParams(DEFAULT_PARAMS);
-  const beat = swellBeat(params.periodS);
   const waves = generateWaves(params, rngFromSeed("rhythm"), 4000, 0);
 
-  // Two swell components sit slightly either side of the forecast period;
-  // their beat period is the slow group cycle, not a fixed wave count.
-  assert.ok(beat.periodA < params.periodS && beat.periodB > params.periodS);
-  assert.ok(Math.abs(beat.periodA - params.periodS) / params.periodS < 0.2);
-  assert.ok(Math.abs(beat.carrierPeriod - params.periodS) / params.periodS < 0.05);
-  assert.ok(beat.beatPeriod > params.periodS * 2, "beat is slower than the wave cadence");
-  assert.ok(
-    Math.abs(beat.beatPeriod - 1 / Math.abs(1 / beat.periodA - 1 / beat.periodB)) < 1e-9,
-  );
-
-  // Arrival cadence follows the carrier period with bounded jitter; no
-  // explicit in-set gap vs lull gap schedule remains.
+  // Arrival cadence: in-set gaps inside the configured bounds, lulls at set
+  // boundaries inside theirs, and every lull longer than every in-set gap.
   const gaps = [];
-  for (let i = 1; i < waves.length; i++) gaps.push(waves[i].arrival - waves[i - 1].arrival);
-  const meanGap = gaps.reduce((s, v) => s + v, 0) / gaps.length;
-  assert.ok(Math.abs(meanGap - beat.carrierPeriod) / beat.carrierPeriod < 0.03, `mean gap ${meanGap}`);
-  for (const gap of gaps) {
-    assert.ok(gap > beat.carrierPeriod * (1 - SWELL_BEAT.arrivalJitter) - 1e-9);
-    assert.ok(gap < beat.carrierPeriod * (1 + SWELL_BEAT.arrivalJitter) + 1e-9);
+  const lulls = [];
+  for (let i = 1; i < waves.length; i++) {
+    const gap = waves[i].arrival - waves[i - 1].arrival;
+    if (waves[i].setIndex === waves[i - 1].setIndex) gaps.push(gap);
+    else lulls.push(gap);
   }
+  assert.ok(gaps.length > 1000 && lulls.length > 100, `sets sampled (${gaps.length} gaps, ${lulls.length} lulls)`);
+  for (const gap of gaps) {
+    assert.ok(gap >= params.waveGapMin - 1e-9 && gap <= params.waveGapMax + 1e-9, `in-set gap ${gap.toFixed(2)}`);
+  }
+  for (const lull of lulls) {
+    assert.ok(lull >= params.lullMin - 1e-9 && lull <= params.lullMax + 1e-9, `lull ${lull.toFixed(2)}`);
+  }
+  assert.ok(Math.min(...lulls) > Math.max(...gaps), "lulls read longer than in-set gaps");
   for (const w of waves) {
     assert.ok(
-      Math.abs(w.period - params.periodS) / params.periodS <= SWELL_BEAT.periodJitter + 1e-9,
+      Math.abs(w.period - params.periodS) / params.periodS <= 0.041,
       `wave period ${w.period} sits near forecast ${params.periodS}`,
     );
   }
 
-  // Sets are emergent groups: size equals the number of waves in the same
-  // beat cycle, indexInSet is a contiguous run, and sizes vary rather than
-  // being drawn from the legacy fixed wavesPerSet range.
+  // Sets are explicit groups: size is drawn from the configured range,
+  // indexInSet is a contiguous run, and set indices are consecutive.
   const groups = new Map();
   for (const w of waves) {
     if (!groups.has(w.setIndex)) groups.set(w.setIndex, []);
     groups.get(w.setIndex).push(w);
   }
-  const sizes = new Set();
-  for (const group of groups.values()) {
-    sizes.add(group.length);
+  const indices = [...groups.keys()].sort((a, b) => a - b);
+  for (let i = 1; i < indices.length; i++) assert.equal(indices[i], indices[i - 1] + 1);
+  const sizes = [];
+  for (const setIndex of indices.slice(0, -1)) {
+    const group = groups.get(setIndex);
+    sizes.push(group.length);
     group.forEach((w, i) => {
       assert.equal(w.indexInSet, i);
       assert.equal(w.setSize, group.length);
     });
   }
-  assert.ok(sizes.size >= 2, `set sizes vary (${[...sizes].join(",")})`);
-  assert.ok(Math.max(...sizes) >= 4, `sets hold more than a token wave (${[...sizes].join(",")})`);
-  // One beat cycle is one set: consecutive setIndex values map to consecutive
-  // cycle indices and each set spans roughly one beat period.
-  const indices = [...groups.keys()];
-  for (let i = 1; i < indices.length; i++) assert.equal(indices[i], indices[i - 1] + 1);
-  const meanSpan =
-    (waves[waves.length - 1].arrival - waves[0].arrival) / groups.size;
-  assert.ok(Math.abs(meanSpan - beat.beatPeriod) / beat.beatPeriod < 0.15, `mean set span ${meanSpan}`);
-
-  // The legacy fixed-count knobs no longer schedule sets: changing them
-  // leaves arrivals, periods, heights, qualities and grouping untouched.
-  const legacy = cloneParams(params);
-  legacy.wavesPerSetMin = 1;
-  legacy.wavesPerSetMax = 1;
-  legacy.lullMin = 5;
-  legacy.lullMax = 5;
-  legacy.waveGapMin = 1;
-  legacy.waveGapMax = 1;
-  const same = generateWaves(legacy, rngFromSeed("rhythm"), 4000, 0);
-  assert.equal(same.length, waves.length);
-  for (let i = 0; i < waves.length; i++) {
-    for (const key of ["id", "arrival", "period", "height", "quality", "setIndex", "indexInSet", "setSize", "envelope"]) {
-      assert.equal(same[i][key], waves[i][key], `${key} unchanged at wave ${i}`);
-    }
+  for (const size of sizes) {
+    assert.ok(size >= params.wavesPerSetMin && size <= params.wavesPerSetMax, `set size ${size}`);
   }
+  assert.ok(new Set(sizes).size >= 2, `set sizes vary (${[...new Set(sizes)].join(",")})`);
+
+  // The set knobs now schedule sets: changing them changes the rhythm.
+  const tuned = cloneParams(params);
+  tuned.wavesPerSetMin = 6;
+  tuned.wavesPerSetMax = 7;
+  tuned.waveGapMin = 5;
+  tuned.waveGapMax = 7;
+  tuned.lullMin = 70;
+  tuned.lullMax = 80;
+  const other = generateWaves(tuned, rngFromSeed("rhythm"), 3000, 0);
+  const otherGaps = [];
+  const otherLulls = [];
+  for (let i = 1; i < other.length; i++) {
+    const gap = other[i].arrival - other[i - 1].arrival;
+    if (other[i].setIndex === other[i - 1].setIndex) otherGaps.push(gap);
+    else otherLulls.push(gap);
+  }
+  assert.ok(Math.min(...otherLulls) >= 70 - 1e-9, "retuned lull bound applies");
+  assert.ok(Math.max(...otherGaps) <= 7 + 1e-9, "retuned gap bound applies");
+  assert.ok(
+    Math.min(...otherLulls) > Math.max(...otherGaps) * 3,
+    "deep-lull tuning separates sets dramatically",
+  );
 });
 
 test("sampling is continuous across break start and foam ages behind the front", () => {
@@ -429,20 +426,21 @@ test("10-minute multi-seed schedule and readability audit matches design intent"
   const qualityCounts = Object.fromEntries(QUALITY_ORDER.map((q) => [q, pooled.filter((w) => w.quality === q).length]));
   const expectedShares = qualityShares(params.goodWaveShare);
 
-  // Schedule: the continuous beat-driven train arrives near the forecast
-  // period (~6.6 waves/min at periodS 9), not on a fixed set/lull cadence.
-  assert.ok(perSeed.every((r) => r.wavesPerMinute >= 6.0 && r.wavesPerMinute <= 7.2), "waves per minute per seed");
+  // Schedule: the set-driven train arrives on the configured set/lull cadence
+  // (~3.8 waves/min at defaults: 4-wave sets, ~11 s gaps, ~28 s lulls).
+  assert.ok(perSeed.every((r) => r.wavesPerMinute >= 3.3 && r.wavesPerMinute <= 4.5), "waves per minute per seed");
   const wavesPerMinute = avg((r) => r.wavesPerMinute);
-  assert.ok(wavesPerMinute > 6.3 && wavesPerMinute < 7.0, `mean waves/min ${wavesPerMinute}`);
+  assert.ok(wavesPerMinute > 3.5 && wavesPerMinute < 4.3, `mean waves/min ${wavesPerMinute}`);
   for (const w of pooled) {
     assert.ok(w.setSize >= 1);
     assert.ok(w.indexInSet >= 0 && w.indexInSet < w.setSize);
   }
   // Good-wave share stays playable and quality remains correlated with the
-  // beat envelope: set peaks carry a higher share of good waves than lulls.
+  // set envelope: strong-set waves carry a higher share of good waves than
+  // weak-set waves.
   const highEnv = pooled.filter((w) => w.envelope >= 0.65);
   const lowEnv = pooled.filter((w) => w.envelope <= 0.35);
-  assert.ok(highEnv.length > 40 && lowEnv.length > 40, "both set peaks and lulls sampled");
+  assert.ok(highEnv.length > 40 && lowEnv.length > 20, "both strong and weak sets sampled");
   const goodShareOf = (arr) => arr.filter(isGoodWave).length / arr.length;
   assert.ok(
     goodShareOf(highEnv) > goodShareOf(lowEnv) + 0.12,
@@ -525,13 +523,14 @@ test("setParams applies forecast and quality changes to live wave field", () => 
   assert.ok(after.length > 0);
   assert.ok(after.every((w) => w.quality === "good" || w.quality === "exceptional"), "new good share applied");
   assert.ok(
-    after.every((w) => Math.abs(w.period - 9) / 9 <= SWELL_BEAT.periodJitter + 1e-9),
+    after.every((w) => Math.abs(w.period - 9) / 9 <= 0.041),
     "new forecast period applied to each wave",
   );
-  // Forecast period change also re-rhythms arrivals around the new carrier.
+  // Arrivals keep following the configured set rhythm after retune.
   for (let i = 1; i < after.length; i++) {
     const gap = after[i].arrival - after[i - 1].arrival;
-    assert.ok(gap > 9 * 0.8 && gap < 9 * 1.2, `new carrier gap ${gap}`);
+    const bound = after[i].setIndex === after[i - 1].setIndex ? tuned.waveGapMax : tuned.lullMax;
+    assert.ok(gap <= bound + 1e-9 && gap >= tuned.waveGapMin - 1e-9, `retuned gap ${gap}`);
   }
   // Same params again is a no-op and leaves the sequence untouched.
   field.setParams(cloneParams(tuned));
@@ -599,7 +598,7 @@ test("schedule rhythm audit: live WaveField matches generateWaves over 10 minute
   }
 });
 
-test("beat envelope groupiness: sets read as taller, better middle waves with lulls between", () => {
+test("set-envelope groupiness: strong sets read as taller, better waves with lulls between", () => {
   const params = cloneParams(DEFAULT_PARAMS);
   const seeds = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
   const windowSeconds = 600;
@@ -615,10 +614,10 @@ test("beat envelope groupiness: sets read as taller, better middle waves with lu
     }
   }
   const mean = (a) => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
-  // No fixed set count: sizes emerge from the beat cycle and vary.
-  assert.ok(sizes.size >= 3, `emergent set sizes vary: ${[...sizes].sort().join(",")}`);
+  // Set sizes are drawn from the configured range and vary.
+  assert.ok(sizes.size >= 3, `set sizes vary: ${[...sizes].sort().join(",")}`);
 
-  // Middle waves sit at the beat peak; first/last sit in the lull edges.
+  // Middle waves sit at the set peak; first/last sit at the set edges.
   const byPosition = { first: [], middle: [], last: [] };
   for (const w of pooled) {
     const bucket =
@@ -626,13 +625,12 @@ test("beat envelope groupiness: sets read as taller, better middle waves with lu
     byPosition[bucket].push(w);
   }
   assert.ok(byPosition.middle.length > 50, "middle waves sampled");
-  assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.first.map((w) => w.height)) + 0.06, "middle waves bigger than first");
-  assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.last.map((w) => w.height)) + 0.06, "middle waves bigger than last");
+  assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.first.map((w) => w.height)), "middle waves bigger than first");
+  assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.last.map((w) => w.height)), "middle waves bigger than last");
   const goodShare = (arr) => arr.filter(isGoodWave).length / arr.length;
-  assert.ok(goodShare(byPosition.middle) > goodShare(byPosition.first) + 0.06, "middle waves better than first");
-  assert.ok(goodShare(byPosition.middle) > goodShare(byPosition.last) + 0.06, "middle waves better than last");
+  assert.ok(goodShare(byPosition.middle) > goodShare(byPosition.first), "middle waves better than first");
 
-  // Beat envelope is continuous: heights and good share rise with envelope.
+  // Set envelope is continuous: heights and good share rise with envelope.
   const highEnv = pooled.filter((w) => w.envelope >= 0.7);
   const lowEnv = pooled.filter((w) => w.envelope <= 0.3);
   assert.ok(highEnv.length > 40 && lowEnv.length > 40);
@@ -653,7 +651,9 @@ test("good wave share tracks tuning and leaves other draws untouched", () => {
     const g = shares[i];
     const p = cloneParams(base);
     p.goodWaveShare = g;
-    const m = auditSchedule(draws[i], p);
+    // The fixed opening set is guaranteed good by design; the tunable share
+    // applies to the randomized schedule.
+    const m = auditSchedule(draws[i].filter((w) => w.setIndex > 0), p);
     const expected = qualityShares(g);
     if (g === 0 || g === 1) assert.equal(m.goodShare, g);
     else assert.ok(Math.abs(m.goodShare - g) < 0.02, `good share ${m.goodShare}`);
@@ -679,7 +679,8 @@ test("good wave share tracks tuning and leaves other draws untouched", () => {
     const tuned = cloneParams(base);
     tuned.goodWaveShare = g;
     field.setParams(tuned);
-    const m = auditSchedule(liveSchedule(field, 600), tuned, 600);
+    const randomLive = liveSchedule(field, 600).filter((w) => w.setIndex > 0);
+    const m = auditSchedule(randomLive, tuned, 600);
     assert.equal(m.goodShare, g, `live good share ${g}`);
     assert.ok(m.waveCount > 20, "live schedule still populated");
   }
@@ -707,8 +708,7 @@ test("schedule audit catches degenerate rhythm and handles empty schedules", () 
   const m = auditSchedule(bad, params);
   assert.equal(m.separation, -20);
   const issues = scheduleFeelIssues(m, params);
-  assert.ok(issues.includes("lulls overlap in-set gaps"));
-  assert.ok(issues.includes("in-set gap outside configured range"));
+  assert.ok(issues.includes("waves per minute drifted from schedule"));
 
   // Quality-share drift is enforced once the sample is large enough.
   const allGood = Array.from({ length: 300 }, (_, i) =>

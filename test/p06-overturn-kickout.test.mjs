@@ -15,8 +15,10 @@
 //   exit angle            2.0 rad = 114.6 deg (band 110-130 deg)
 //   nose at confirmation  ~2.26 rad = 129.5 deg (deep inside the band)
 //   grace                 kickoutGrace 0.5 s past the exit angle
-//   crossing time         ~3.0 s of a fully-saturated hold (dx 160 px)
-//   kick-out completes    ~0.6 s after confirmation (kickoutBehind 1.4 m)
+//   onset (threshold)     steerAngleMin 36 deg / steerLookOnly 0.35 s
+//   crossing time         ~2.75 s of a fully-saturated hold (dx 160 px)
+//   confirmation          ~3.25 s (grace honoured, >= 0.5 s past crossing)
+//   kick-out completes    ~1 frame+ after confirmation (kickoutBehind 1.4 m)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

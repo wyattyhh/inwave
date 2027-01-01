@@ -44,6 +44,13 @@
     --iw-select-bg-hover: rgba(14, 122, 138, 0.72);
     --iw-btn-bg: rgba(14, 122, 138, 0.55);
     --iw-gradient: linear-gradient(100deg, var(--iw-blue), var(--iw-pink));
+    /* Corner identity: one quiet Night-mist pill under a single foam layer.
+       At 0.68 alpha over pure white foam the composite still clears AA
+       (foam 0.92 text = 5.2:1; wordmark foam = 5.8:1), so noon glitter,
+       sunset ember and night water all read the same. */
+    --iw-corner-bg: rgba(4, 26, 36, 0.68);
+    --iw-corner-edge: rgba(242, 248, 245, 0.16);
+    --iw-corner-text: rgba(242, 248, 245, 0.92);
     /* Pre-paint splash tokens (loading gradient before the WebGL first
        frame): the head script re-themes them by local time of day to match
        the scene's palette anchors (src/time-color.ts). No JS = night default. */
@@ -61,27 +68,28 @@
     -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
   #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;
     outline: none; -webkit-user-drag: none; }
-  #corner { position: fixed; left: max(14px, env(safe-area-inset-left, 0px));
-    bottom: max(11px, env(safe-area-inset-bottom, 0px)); z-index: 20;
-    color: var(--iw-foam-dim); font: 300 11px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-    letter-spacing: 0.11em; white-space: nowrap; pointer-events: none;
-    text-shadow: 0 1px 2px var(--iw-shadow), 0 0 6px var(--iw-shadow-soft);
-    /* Subtle scrim: keeps the corner identity legible when bright foam or
-       glitter fills the lower-left corner (negative margins keep the text at
-       exactly the same position as before). */
-    padding: 5px 12px 7px; margin: -5px -12px -7px; border-radius: 14px;
-    background: radial-gradient(140% 190% at 16% 100%,
-      rgba(2, 18, 28, 0.40) 0%, rgba(2, 18, 28, 0.18) 52%, rgba(2, 18, 28, 0) 76%); }
+  /* Corner identity (brand.md §6): inwave wordmark + GitHub + Wyatt, read as
+     one inline lockup. A single flat Night-mist pill (no blur, no radial fade,
+     no drop-shadow copy) sits behind one crisp foam layer, so the mark reads
+     cleanly over bright noon foam, sunset ember and night water alike — no
+     ghosting, no double layer. */
+  #corner { position: fixed; left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: max(10px, env(safe-area-inset-bottom, 0px)); z-index: 20;
+    display: inline-flex; align-items: center; gap: 0.42em;
+    box-sizing: border-box; padding: 3px 11px 4px;
+    border-radius: 999px; border: 1px solid var(--iw-corner-edge);
+    background: var(--iw-corner-bg);
+    color: var(--iw-corner-text); font: 400 11px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    letter-spacing: 0.08em; white-space: nowrap; pointer-events: none; }
   /* Wordmark: the real Zilla Slab SemiBold letterforms with the wave-curl
-     i-dot, as inline SVG vector paths (generated from the OFL font; no
-     webfont is loaded — see docs/brand.md §1). One clean foam colour at
-     rest: no offset ghost layers, legible over bright foam and dark water
-     alike (the scrim + drop-shadow carry the contrast). */
-  #corner .wordmark { display: inline-block; line-height: 0;
-    filter: drop-shadow(0 1px 2px var(--iw-shadow)) drop-shadow(0 0 6px var(--iw-shadow-soft)); }
-  #corner .wordmark svg { display: block; width: clamp(92px, 20vw, 120px); height: auto; aspect-ratio: 3166 / 818; }
+     i-dot, as one inline SVG vector layer (generated from the OFL font; no
+     webfont is loaded — see docs/brand.md §1). One clean foam fill at rest:
+     no filter, no offset or blurred ghost copy. */
+  #corner .wordmark { display: block; flex: 0 0 auto; line-height: 0; }
+  #corner .wordmark svg { display: block; width: clamp(88px, 18vw, 108px); height: auto; aspect-ratio: 3166 / 818; }
   #corner a { color: inherit; text-decoration: none; pointer-events: auto; touch-action: manipulation; }
   #corner a:hover, #corner a:focus-visible { color: var(--iw-foam-bright); outline: none; }
+  #corner a:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
   #hint { position: fixed; left: 50%; bottom: calc(54px + env(safe-area-inset-bottom, 0px)); z-index: 15;
     transform: translate(-50%, 4px); opacity: 0; box-sizing: border-box;
     width: max-content; max-width: calc(100vw - 28px);
@@ -111,8 +119,15 @@
   #sound-toggle[data-sound="on"] .sound-off { display: none; }
   #sound-toggle[data-sound="on"] { color: var(--iw-foam-soft); border-color: var(--iw-hairline-strong); }
   @media (max-width: 520px) {
-    #corner { font-size: 10px; letter-spacing: 0.09em; }
+    #corner { font-size: 10.5px; letter-spacing: 0.06em; padding: 4px 10px 5px; }
+    #corner .wordmark svg { width: clamp(80px, 22vw, 96px); }
     #hint { font-size: 12px; letter-spacing: 0.05em; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  }
+  /* Short landscape phones: the hint pill sits at 46px from the bottom, so the
+     corner tightens to stay fully below it (and clear of the sound toggle). */
+  @media (max-height: 460px) and (orientation: landscape) {
+    #corner { bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 3px 10px 4px; }
+    #corner .wordmark svg { width: clamp(72px, 13vw, 84px); }
   }
   @media (prefers-reduced-motion: reduce) {
     #hint, #sound-toggle { transition: none; }

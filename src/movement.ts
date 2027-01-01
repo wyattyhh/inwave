@@ -76,8 +76,6 @@ export interface LocomotionStepInput {
   turnBack?: boolean;
   /** Committed turn: keeps the full turn rate even after the pointer is released. */
   turnCommitted?: boolean;
-  /** Speed scale for calm seated shuffles (manual paddle while facing the sea). */
-  speedScale?: number;
 }
 
 export const ACCEL_TAU = 1.25; // s, progressive paddle acceleration
@@ -152,7 +150,7 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   const dt = Math.max(0, input.dt);
   if (dt <= 0) return { ...prev, turnCompleted: false };
   const { intent, mode, params, waveDrive, assist } = input;
-  const paddleSpeed = Math.max(0.1, params.paddleSpeed) * Math.max(0.05, input.speedScale ?? 1);
+  const paddleSpeed = Math.max(0.1, params.paddleSpeed);
   const maxTurn = Math.max(0.05, params.turnRate);
   let targetYawRate = 0;
   let targetSpeed = 0;

@@ -1,17 +1,25 @@
 // p05 — sustained-look turn (owner control supplement, riding.ts stepRide
 // live-steering path driven through the full stepSurfer pipeline).
 //
-// A brief lateral look (held < steerLookOnly) is CAMERA-ONLY: the board keeps
-// its automatic ride line and never carves. A sustained look past the same
-// threshold (~37 deg drag look held > steerLookOnly 0.6 s) starts a GENTLE
-// carve: the carve command slews (steerSlew cap), the body turns first and
-// the board follows by inertia, the heading rate stays inside the ride turn
-// cap. Re-centring (input back to centre) stops the turn: the command slews
-// back to 0 and the heading settles without a snap.
+// A brief lateral look (held < steerLookOnly or softer than steerAngleMin) is
+// CAMERA-ONLY: the board keeps its automatic ride line and never carves. A
+// sustained look past the threshold (~37 deg drag look held > 0.35 s) starts
+// a GENTLE carve: the carve command slews (steerSlew cap), the body turns
+// first and the board follows by inertia, the heading rate stays inside the
+// ride turn cap. Re-centring (input back to centre) stops the turn: the
+// command slews back to 0 and the heading settles without a snap.
 //
+// Owner spec (2027-01-01): onset ~0.35 s of sustained look past ~35-40 deg.
 // Measured numbers reported below (probe + assertions):
-//   camera-only hold threshold  steerLookOnly 0.6 s   (brief = 0.3 s)
-//   carve onset                 ~0.58 s after the hold starts
+//   threshold look angle        steerAngleMin 36 deg = 0.628 rad
+//                               (probe look dx 90 @ 320 px = 37.0 deg; dx 85
+//                               = 34.7 deg stays camera-only even held 1 s)
+//   camera-only hold threshold  steerLookOnly 0.35 s  (brief = 0.3 s)
+//   carve onset (measured)      0.367 s at 60 Hz (first frame past 0.35 s;
+//                               zero carve command through 0.35 s)
+//   heading first departs       ~0.53 s after the hold starts
+//   full-carve ramp             turnRamp 1.2 s -> full command at ~1.55 s
+//                               (same envelope as before: 0.6 + 0.95)
 //   command slew cap            steerSlew 2.2 rad/s  (0.0367 rad/frame)
 //   heading rate cap            turnRate * maxYawRateScale = 1.4 rad/s
 //                              (measured max 1.26 rad/s during the kick-out
@@ -108,16 +116,54 @@ test("p05: brief look (37 deg, 0.3 s) is camera-only — zero carve command, hea
   assert.ok(dragged.state.riding !== null && dragged.state.pose.popUp >= RIDE.popupThreshold - 1e-6);
 });
 
+test("p05: onset is 0.35 s past the 36 deg threshold; soft or brief looks stay camera-only", () => {
+  // Threshold angle: a 34.7 deg look (dx 85) held 1.0 s stays camera-only.
+  const [softControl, soft] = paired(1.5, () => look(85), 1.0);
+  const softTurn = Math.max(...soft.turnOffsets.map(Math.abs));
+  assert.equal(softTurn, 0, `a look below 36 deg carved (${softTurn.toFixed(4)} rad)`);
+  let softDev = 0;
+  for (let i = 0; i < soft.headings.length; i++) {
+    softDev = Math.max(softDev, Math.abs(wrapAngle(soft.headings[i] - softControl.headings[i])));
+  }
+  assert.ok(softDev <= 0.1, `soft look moved the board off the idle line (${softDev.toFixed(3)} rad)`);
+
+  // Sustained look above the angle threshold: the carve command is exactly 0
+  // through 0.35 s and first becomes nonzero at the next 60 Hz frame (0.367 s).
+  const wave = makeWave();
+  let { state, t, field } = startRiding(wave);
+  let firstAt = -1;
+  let firstHold = 0;
+  const frames = Math.round(0.6 / DT);
+  for (let i = 0; i < frames; i++) {
+    state = stepSurfer(state, look(90), DT, t, field, P).state;
+    t += DT;
+    const cmd = Math.abs(state.riding.turnOffset);
+    if (i * DT + DT <= 0.35 + 1e-9) {
+      assert.equal(cmd, 0, `carve command moved inside 0.35 s (${cmd.toFixed(4)} rad at ${(i * DT + DT).toFixed(3)} s)`);
+    }
+    if (firstAt < 0 && cmd > 0) {
+      firstAt = i * DT + DT;
+      firstHold = state.riding.steerHold;
+    }
+  }
+  assert.ok(firstAt > 0, "sustained look above 36 deg never started the carve");
+  assert.ok(
+    firstAt >= 0.35 - 1e-9 && firstAt <= 0.4 + 1e-9,
+    `measured carve onset ${firstAt.toFixed(3)} s outside ~0.35 s (steerLookOnly ${RIDE.steerLookOnly})`,
+  );
+  assert.ok(firstHold >= RIDE.steerLookOnly - 1e-9, `hold at onset ${firstHold.toFixed(3)} s below threshold`);
+});
+
 test("p05: sustained look (37 deg held) carves gently after the camera-only hold", () => {
   const HOLD = 1.8;
   const [control, dragged] = paired(2.0, () => look(90), HOLD);
   assert.equal(dragged.exited, false, "a sustained look below the exit angle keeps riding");
-  // Carve onset is delayed by the camera-only hold: still zero at 0.55 s,
-  // engaged shortly after steerLookOnly.
+  // Carve onset is delayed by the camera-only hold: still zero through the
+  // 0.35 s hold threshold, engaged shortly after.
   const at = (s) => Math.round(s / DT);
-  const before = Math.max(...dragged.turnOffsets.slice(0, at(0.55)).map(Math.abs));
-  const after = Math.max(...dragged.turnOffsets.slice(at(0.75), at(1.0)).map(Math.abs));
-  assert.equal(before, 0, `carve command moved early: ${before.toFixed(4)} rad at 0.55 s hold`);
+  const before = Math.max(...dragged.turnOffsets.slice(0, at(0.35)).map(Math.abs));
+  const after = Math.max(...dragged.turnOffsets.slice(at(0.5), at(0.8)).map(Math.abs));
+  assert.equal(before, 0, `carve command moved early: ${before.toFixed(4)} rad at 0.35 s hold`);
   assert.ok(after > 0.05, `carve did not engage after steerLookOnly (reached ${after.toFixed(3)} rad)`);
   // Gentle: the command slews (no snap) and the heading rate stays in cap.
   let maxJump = 0;

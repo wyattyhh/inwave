@@ -48,7 +48,7 @@
 
 import { seaHeightWithForecast, type ForecastInput } from "./forecast.ts";
 import { DEFAULT_PARAMS, type Params } from "./params.ts";
-import { range, rngFromSeed, rayleigh, rayleighWaveHeight, type Rng } from "./rng.ts";
+import { range, rngFromSeed, rayleigh, rayleighWaveHeight, intRange, type Rng } from "./rng.ts";
 
 export { DEFAULT_PARAMS };
 export type { Params };
@@ -75,13 +75,15 @@ export const WAVE_SHAPE = {
   // Broad-reef-wall crest envelope: the wave reads as one long, wide wall
   // with a gentle head and tail, not a mound peaked at the peak or a chain
   // of separate mounds. Ahead of the peak the wall holds full height over
-  // wallHoldAhead of the shoulder, then eases down to wallTailLevel by the
-  // shoulder end and fades to zero over shoulderEndFade — that fade is the
-  // tail. Behind the peak the broken whitewater wall holds height over
-  // wallBackHold of the back extent, eases to wallBackLevel by shoulderBack
-  // and fades over shoulderBackFade. A gentle, broad gaussian rise at the
-  // head (headRise over headWidth metres) marks the peak as a landmark
-  // without separating it from the rest of the wall.
+  // the wave's explicit rideable width core (coreWidth), then eases down to
+  // wallTailLevel by the shoulder end and fades to zero over shoulderEndFade
+  // — that fade is the tail. wallHoldAhead is the default core-width ratio
+  // for hand-built waves that do not set coreWidth explicitly. Behind the
+  // peak the broken whitewater wall holds height over wallBackHold of the
+  // back extent, eases to wallBackLevel by shoulderBack and fades over
+  // shoulderBackFade. A gentle, broad gaussian rise at the head (headRise
+  // over headWidth metres) marks the peak as a landmark without separating
+  // it from the rest of the wall.
   wallHoldAhead: 0.74,
   wallTailLevel: 0.68,
   wallBackHold: 0.58,
@@ -199,6 +201,12 @@ export const WAVE_SHAPE = {
   sprayNear: 2.2,
   sprayBehind0: 0.15,
   sprayBehind: 2.2,
+  // Distance truncation from the crest line, in wavelengths. The old hard
+  // gate at 0.55 lambda stepped every channel to zero on one frame; the
+  // contribution now fades smoothly to zero across [truncFadeRatio,
+  // truncRatio] and is exactly zero beyond.
+  truncRatio: 0.55,
+  truncFadeRatio: 0.45,
 } as const;
 
 export const LIFECYCLE = {
@@ -228,88 +236,114 @@ export const WAVE_VISIBILITY = {
   shoreEdge: 80,
   /** Metres of gradual decay before each edge (fade spans [edge - fadeWidth, edge]). */
   fadeWidth: 20,
+  /** Board lengths of guaranteed full-visibility whitewater run after closeEnd (spec >= 5). */
+  closeoutRunBoards: 5,
+  /** Board length metres, mirrors BOARD_DIMS.length (parity-tested). */
+  boardLength: 2.34,
 } as const;
 
-/** Gradual 0..1 visibility ramp at the band edges; 1 everywhere in between. */
-export function waveVisibilityFade(crestZ: number): number {
+/** Per-wave shoreward fade end: never closer than closeoutRunBoards past closeEnd. */
+export function waveShoreFadeEnd(w: Wave): number {
   const v = WAVE_VISIBILITY;
+  const breakEnd = w.breakStart + Math.max(w.shoulderLength, 1) / Math.max(w.peelSpeed, 0.05);
+  const closeEndCrestZ = waveSpeed(w) * (breakEnd + LIFECYCLE.closeDuration - w.arrival);
+  const run = v.closeoutRunBoards * v.boardLength;
+  return Math.max(v.shoreEdge, closeEndCrestZ + run + v.fadeWidth);
+}
+
+/** Gradual 0..1 visibility ramp at the band edges; 1 everywhere in between. */
+export function waveVisibilityFade(crestZ: number, wave?: Wave): number {
+  const v = WAVE_VISIBILITY;
+  const shoreEnd = wave ? waveShoreFadeEnd(wave) : v.shoreEdge;
   return (
     smoothstep(v.seawardEdge, v.seawardEdge + v.fadeWidth, crestZ) *
-    (1 - smoothstep(v.shoreEdge - v.fadeWidth, v.shoreEdge, crestZ))
+    (1 - smoothstep(shoreEnd - v.fadeWidth, shoreEnd, crestZ))
   );
+}
+
+/**
+ * Smooth 0..1 truncation window in the cross-crest (d) direction: 1 inside
+ * `truncFadeRatio` wavelengths of the crest, easing to exactly 0 at
+ * `truncRatio` wavelengths instead of stepping off a hard cutoff.
+ */
+export function waveTruncationFade(d: number, wavelength: number): number {
+  const s = WAVE_SHAPE;
+  const hi = wavelength * s.truncRatio;
+  const dAbs = Math.abs(d);
+  if (dAbs >= hi) return 0;
+  return 1 - smoothstep(wavelength * s.truncFadeRatio, hi, dAbs);
 }
 
 /** Maximum number of waves uploaded to the GPU / sampled by CPU at once. */
 export const MAX_ACTIVE_WAVES = 8;
 
-// ---------------------------------------------------------------------------
-// Forecast swell + two-component beat envelope (research model)
-// ---------------------------------------------------------------------------
-//
-// Individual wave heights in a narrow-banded sea follow a Rayleigh
-// distribution. With Hs the significant wave height (mean of the tallest
-// third), the Rayleigh scale is sigma = Hs / 2:
-//   p(H) = (H / sigma^2) * exp(-H^2 / (2 sigma^2))
-// so E[H] = 0.6267 Hs and P(H > Hs) = exp(-2) ~= 0.135.
-//
-// Sets and lulls are not scheduled with a fixed wave count. Two swell trains
-// with slightly different periods (periodS * (1 -/+ periodSpread)) superpose;
-// their beat envelope cos^2(pi * beatFrequency * t + phase) slowly raises and
-// lowers every arriving wave's height and quality while leaving the long-run
-// mean and good-wave share at their configured targets. One beat cycle is
-// one set: its first/last waves sit in the low envelope (lull edges), the
-// middle of the set sits at the envelope peak. Set size is therefore an
-// emergent result of beat period / arrival cadence, never a fixed count.
-
-export const SWELL_BEAT = {
-  /** Fraction by which the two swell periods differ from forecast periodS. */
-  periodSpread: 0.14,
-  /** Uniform jitter on each wave's arrival interval (fraction of carrier period). */
-  arrivalJitter: 0.12,
-  /** Uniform jitter on each wave's own period (fraction of forecast period). */
-  periodJitter: 0.04,
-  /** Peak height modulation depth: envelope high = 1+depth, low = 1-depth. */
-  heightDepth: 0.25,
-  /** Tilt of the conditional good-wave share across the envelope. */
-  qualityTilt: 0.8,
+// Cap-cull guard (owner rule: no wave, especially the ridden wave, may pop
+// out of existence when the field holds more candidates than the 8-wave GPU
+// budget). Selection is by a continuous importance score: visibility fade x
+// lifecycle activity x a gentle near-lineup bonus (the ridden wall and the
+// fresh breaking waves stay longest). Waves that are admitted or evicted
+// carry a smooth per-wave fade (`capFade`, packed into the spare fourth
+// uniform channel), ramped against the best excluded wave's score, so a wave
+// can only appear/disappear while its contribution is already zero.
+export const WAVE_CAP = {
+  /** Bonus for waves near the lineup (protects the ridden wall under pressure). */
+  lineupBonus: 0.06,
+  lineupScale: 25,
+  /** Explicit pin boost when the caller passes the ridden/protected wave. */
+  protectedBoost: 4,
+  /** Seconds for a displaced wave to fade out before its slot is reused. */
+  fadeOutSeconds: 2.5,
+  /** Seconds for a waiting wave to fade into its slot. */
+  fadeInSeconds: 2.5,
 } as const;
 
-export interface SwellBeat {
-  periodA: number;
-  periodB: number;
-  carrierPeriod: number;
-  beatFrequency: number;
-  beatPeriod: number;
-}
+// ---------------------------------------------------------------------------
+// Two-level set randomness (research model)
+// ---------------------------------------------------------------------------
+//
+// Waves are generated in sets by a two-level random model (see the
+// WaveSetScheduler below):
+//   Level 1 (per set)  — set size, set energy (a 0..1 draw that bands the
+//                        set's heights and tilts its good-wave share), and the
+//                        in-set gap bounds are drawn once per set.
+//   Level 2 (per wave) — each wave then jitters around the set values
+//                        (Rayleigh height around the set factor, per-wave
+//                        geometry inside its quality band, per-wave gap
+//                        inside the set's bounds).
+// Between sets the scheduler inserts a lull: a calm spell with no waves,
+// whose duration is drawn inside the configured [lullMin, lullMax] bounds.
+// The very first set after start/reset is fixed and deterministic: it is
+// guaranteed good (rideable, pleasant heights) and consumes no randomness at
+// all, so the opening experience is identical for every seed.
 
-/** The two slightly detuned swell components behind the forecast period. */
-export function swellBeat(periodS: number): SwellBeat {
-  const t = Math.max(periodS, 0.1);
-  const spread = SWELL_BEAT.periodSpread;
-  const periodA = t * (1 - spread);
-  const periodB = t * (1 + spread);
-  const fA = 1 / periodA;
-  const fB = 1 / periodB;
-  const carrierPeriod = 2 / (fA + fB);
-  const beatFrequency = Math.abs(fA - fB);
-  const beatPeriod = beatFrequency > 0 ? 1 / beatFrequency : t;
-  return { periodA, periodB, carrierPeriod, beatFrequency, beatPeriod };
-}
-
-/** Normalised beat envelope 0..1 (time mean 0.5); 1 at set peak, 0 at lull centre. */
-export function beatEnvelope(t: number, beat: SwellBeat, phase = 0): number {
-  return 0.5 * (1 + Math.cos(2 * Math.PI * beat.beatFrequency * t + phase));
-}
+export const SET_RANDOMNESS = {
+  /** Peak height modulation depth: set envelope high = 1+depth, low = 1-depth. */
+  heightDepth: 0.25,
+  /** Tilt of the conditional good-wave share across the set envelope. */
+  qualityTilt: 0.8,
+  /** Uniform jitter on each wave's own period (fraction of forecast period). */
+  periodJitter: 0.04,
+  /**
+   * Within-set position hump: envelope = setEnergy + humpBoost * (hump - 0.5).
+   * Mean-preserving (E[hump] = 0.5), so the long-run height statistics stay
+   * on the Rayleigh targets while the middle of a set reads bigger and better
+   * than its edges.
+   */
+  humpBoost: 0.3,
+  /** Level-2 height jitter span around the set factor (fraction, scaled by perWaveVariance). */
+  perWaveHeightJitter: 0.18,
+} as const;
 
 /**
- * Conditional good-wave share at a point in the beat envelope. The tilt
+ * Conditional good-wave share at a point in the set envelope. The tilt
  * vanishes at goodWaveShare 0 and 1 and averages to the configured share over
- * a full beat cycle (envelope mean 0.5), so tuning stays linear and bounded.
+ * the envelope distribution (mean envelope 0.5), so tuning stays linear and
+ * bounded.
  */
 export function localGoodShare(goodWaveShare: number, envelope: number): number {
   const g = clamp(goodWaveShare, 0, 1);
   const e = clamp(envelope, 0, 1);
-  return clamp(g + SWELL_BEAT.qualityTilt * g * (1 - g) * (2 * e - 1), 0, 1);
+  return clamp(SET_RANDOMNESS.qualityTilt * g * (1 - g) * (2 * e - 1) + g, 0, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -349,8 +383,17 @@ export interface Wave {
   steepness: number; // 0..1 face steepness
   shoulderLength: number; // metres of unbroken rideable wall from the peak
   consistency: number; // 0..1 along-crest regularity
-  /** Beat envelope 0..1 at arrival: 1 at a set peak, 0 at a lull centre. */
+  /** Beat/set envelope 0..1: 1 at a strong set peak, 0 at a weak set. */
   envelope: number;
+  /** Level-1 set energy draw this wave's set was generated from (0..1). */
+  setEnergy: number;
+  /**
+   * Rideable width core (metres): the along-strip distance past the peak over
+   * which the face holds full rideable quality before easing into the
+   * shoulder tail. Distinct from the total/shoulder width (shoulderLength);
+   * the wall envelope tapers across [coreWidth, shoulderLength].
+   */
+  coreWidth: number;
   /** World-fixed peak and peel direction. */
   peakX: number;
   peakZ: number;
@@ -365,6 +408,11 @@ export interface Wave {
   setIndex: number;
   indexInSet: number;
   setSize: number;
+  /**
+   * Transient render weight 0..1 written by WaveField.activeWavesAt(t) as the
+   * cap-cull guard; default 1 when absent. Mirrored to GLSL misc.w.
+   */
+  capFade?: number;
 }
 
 export interface WaveSpec {
@@ -385,8 +433,16 @@ export interface WaveSpec {
   setIndex: number;
   indexInSet: number;
   setSize: number;
-  /** Optional beat envelope metadata; defaults to 0.5 for hand-built waves. */
+  /** Optional beat/set envelope metadata; defaults to 0.5 for hand-built waves. */
   envelope?: number;
+  /** Optional set energy metadata; defaults to 0.5 for hand-built waves. */
+  setEnergy?: number;
+  /**
+   * Optional explicit rideable core width (metres past the peak). Defaults to
+   * the legacy wall hold (shoulderLength * WAVE_SHAPE.wallHoldAhead) so
+   * hand-built waves render exactly as before the core became explicit.
+   */
+  coreWidth?: number;
 }
 
 export interface WaveSample {
@@ -398,6 +454,7 @@ export interface WaveSample {
   foamAge: number; // seconds since the breaking front passed this point
   behindFront: number; // metres behind the breaking front (>0 broken side)
   envelope: number; // along-crest wall envelope (1 = full wall height, up to 1 + headRise at the head)
+  core: number; // 0..1 rideable width-core taper at this along-strip position
   broken: number; // 0..1 broken fraction
 }
 
@@ -413,6 +470,14 @@ export interface WaveGeometry {
   peak: WorldPoint;
   breakingFront: WorldPoint;
   crestZ: number;
+  /** Peel-point progression along the strip (0..1 of the shoulder length). */
+  peelProgress: number;
+  /** Open rideable core ahead of the breaking front (world x span + width). */
+  core: {
+    startX: number;
+    endX: number;
+    width: number;
+  };
   shoulder: {
     startX: number;
     endX: number;
@@ -459,6 +524,9 @@ export function createWave(spec: WaveSpec): Wave {
     ? Math.max(spec.peelSpeed as number, 0.05)
     : Math.max(peelSpeedFromAngle(spec.peelAngle), 0.05);
   const shoulderLength = Math.max(spec.shoulderLength, 1);
+  const coreWidth = Number.isFinite(spec.coreWidth)
+    ? clamp(spec.coreWidth as number, 1, shoulderLength)
+    : Math.min(shoulderLength, Math.max(1, shoulderLength * WAVE_SHAPE.wallHoldAhead));
   const breakStart = spec.arrival - LIFECYCLE.breakLead;
   const breakEnd = breakStart + shoulderLength / peelSpeed;
   const closeEnd = breakEnd + LIFECYCLE.closeDuration;
@@ -467,9 +535,11 @@ export function createWave(spec: WaveSpec): Wave {
   return {
     ...spec,
     envelope: spec.envelope ?? 0.5,
+    setEnergy: spec.setEnergy ?? 0.5,
     peelDir,
     peelSpeed,
     shoulderLength,
+    coreWidth,
     breakStart,
     breakEnd,
     closeEnd,
@@ -551,6 +621,54 @@ export function breakingFrontX(w: Wave, t: number): number {
   return w.peakX + w.peelDir * travelled;
 }
 
+// ---------------------------------------------------------------------------
+// Long-strip wave entity: peel point + rideable width core
+// ---------------------------------------------------------------------------
+//
+// A wave is one persistent strip anchored in the world: its shape, energy and
+// core are fixed state at creation and every derived quantity is a pure
+// function of time, so nothing is regenerated per frame and nothing jumps.
+// The peel point advances along the strip at the wave's peelSpeed (a
+// controlled, tunable speed; direction from peelDir) and divides the strip
+// into the broken whitewater behind it and the open face ahead of it. The
+// width core is the along-strip distance past the peak over which the face
+// holds full rideable quality, tapering smoothly into the shoulder tail.
+
+/** Peel point state at time t: pure in t, so progression is frame-rate independent. */
+export interface PeelPoint {
+  /** Along-strip distance from the peak (metres, clamped to the shoulder). */
+  along: number;
+  /** World position of the peel point on the crest line. */
+  x: number;
+  z: number;
+  /** 0..1 fraction of the strip the peel has traversed. */
+  progress: number;
+}
+
+export function peelPoint(w: Wave, t: number): PeelPoint {
+  const along = clamp((t - w.breakStart) * w.peelSpeed, 0, w.shoulderLength);
+  return {
+    along,
+    x: w.peakX + w.peelDir * along,
+    z: waveCrestZ(w, t),
+    progress: clamp(along / Math.max(w.shoulderLength, 1e-6), 0, 1),
+  };
+}
+
+/**
+ * Rideable-core taper factor along the strip (1 = full-quality core, easing
+ * smoothly to wallTailLevel by the shoulder end). Pure in `along`; the wall
+ * envelope multiplies this so a shorter core shortens the full-height wall.
+ */
+export function coreTaperAt(
+  w: Pick<Wave, "coreWidth" | "shoulderLength">,
+  along: number,
+): number {
+  const shoulderLen = Math.max(w.shoulderLength, 1);
+  const hold = clamp(w.coreWidth, 1, shoulderLen);
+  return 1 - (1 - WAVE_SHAPE.wallTailLevel) * smoothstep(hold, shoulderLen, along);
+}
+
 export function wavePeak(w: Wave): WorldPoint {
   return { x: w.peakX, z: w.peakZ };
 }
@@ -558,8 +676,14 @@ export function wavePeak(w: Wave): WorldPoint {
 export function waveGeometry(w: Wave, t: number): WaveGeometry {
   const crestZ = waveCrestZ(w, t);
   const frontX = breakingFrontX(w, t);
+  const peel = peelPoint(w, t);
   const shoulderEndX = w.peakX + w.peelDir * w.shoulderLength;
   const remaining = Math.max(0, w.peelDir * (shoulderEndX - frontX));
+  // Open core: from the peel point to the end of the width core. Before the
+  // peel reaches the core end the whole core is open ahead of the front;
+  // afterwards the core end is world-fixed and the front eats into it.
+  const coreEndAlong = Math.max(peel.along, w.coreWidth);
+  const coreEndX = w.peakX + w.peelDir * Math.min(coreEndAlong, w.shoulderLength);
   const whiteBackX = w.peakX - w.peelDir * WAVE_SHAPE.shoulderBack;
   const brokenLength = t < w.breakStart ? 0 : Math.max(0, w.peelDir * (frontX - whiteBackX));
   return {
@@ -569,6 +693,12 @@ export function waveGeometry(w: Wave, t: number): WaveGeometry {
     peak: { x: w.peakX, z: w.peakZ },
     breakingFront: { x: frontX, z: crestZ },
     crestZ,
+    peelProgress: peel.progress,
+    core: {
+      startX: frontX,
+      endX: coreEndX,
+      width: Math.max(0, w.peelDir * (coreEndX - frontX)),
+    },
     shoulder: {
       startX: frontX,
       endX: shoulderEndX,
@@ -692,6 +822,7 @@ function zeroSample(): WaveSample {
     foamAge: 0,
     behindFront: 0,
     envelope: 0,
+    core: 0,
     broken: 0,
   };
 }
@@ -703,7 +834,8 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   const wavelength = c * w.period;
   const crestZ = c * (t - w.arrival);
   const d = z - crestZ;
-  if (Math.abs(d) > wavelength * 0.55) return zeroSample();
+  const dAbs = Math.abs(d);
+  if (dAbs >= wavelength * s.truncRatio) return zeroSample();
 
   const formStart = w.breakStart - LIFECYCLE.formLead;
   const lifeStart = formStart - LIFECYCLE.approachLead;
@@ -718,13 +850,13 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   // Broad-reef-wall envelope (see WAVE_SHAPE): one long wall along the crest
   // line with a readable head (the peak, where breaking starts) and tail
   // (where the shoulder fades) — never a mound that peaks at the peak and
-  // decays both ways. The far-field swell row beyond both fades is handled
-  // separately by the swellShare term below.
+  // decays both ways. The full-height hold is the wave's explicit rideable
+  // width core (coreWidth): the wall holds full height across the core, then
+  // eases across the remaining strip via the core taper. The far-field swell
+  // row beyond both fades is handled separately by the swellShare term below.
   const headBump =
     1 + s.headRise * Math.exp(-(along * along) / (s.headWidth * s.headWidth));
-  const tailHold = shoulderLen * s.wallHoldAhead;
-  const tailEase =
-    1 - (1 - s.wallTailLevel) * smoothstep(tailHold, shoulderLen, along);
+  const tailEase = coreTaperAt(w, along);
   const envAhead =
     tailEase *
     (1 - smoothstep(shoulderLen, shoulderLen + s.shoulderEndFade, along));
@@ -783,24 +915,6 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   const swell =
     w.height * s.heightScale * s.swellShare * shoal * profileSwell * rowMod * lump * lifeHeight * dissipate;
 
-  if (envelope <= 0.005) {
-    // Outside the breaking/rideable section the crest line still carries the
-    // unbroken swell row (see swellShare) — the swell line continues along
-    // the whole crest with the same rhythm; no foam, no face, no whitewater.
-    const passTime = w.breakStart + Math.max(along, 0) / peelSpeed;
-    return {
-      height: swell * waveVisibilityFade(crestZ),
-      steepness: 0,
-      foam: 0,
-      face: 0,
-      crest: 0,
-      foamAge: Math.max(0, t - passTime),
-      behindFront,
-      envelope: 0,
-      broken: 0,
-    };
-  }
-
   const faceBand =
     smoothstep(s.faceStart, s.faceFull, d) *
     (1 - smoothstep(widthFace * s.faceBandStart, widthFace * s.faceBandEnd, d));
@@ -812,7 +926,10 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   const approachGate =
     s.faceApproachLo +
     s.faceApproachGain * smoothstep(s.faceApproachStart, s.faceApproachEnd, -crestZ);
-  const face = clamp(faceBand * envelope * unbroken * faceBack * approachGate * closingFade, 0, 1);
+  // Life onset: face/steepness ease in over the approach ramp instead of
+  // stepping in at the wave's first visible frame.
+  const lifeRise = smoothstep(lifeStart, formStart, t);
+  const face = clamp(faceBand * envelope * unbroken * faceBack * approachGate * closingFade * lifeRise, 0, 1);
 
   const steepBand = Math.exp(-(d * d) / (widthFace * widthFace * s.steepBandWidth));
   const steepness = clamp(
@@ -822,7 +939,8 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
       faceBack *
       (s.steepFloor + s.steepRange * w.steepness) *
       (s.steepLifeBase + s.steepLifeGain * smoothstep(formStart, w.breakStart, t)) *
-      closingFade,
+      closingFade *
+      lifeRise,
     0,
     1,
   );
@@ -910,7 +1028,8 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   // gradually to 0 at the active-band edges, so the wave never pops out of
   // existence when the field stops listing it. Gate inputs (behindFront,
   // envelope, broken, foamAge) are unchanged.
-  const visibility = waveVisibilityFade(crestZ);
+  const visibility =
+    waveVisibilityFade(crestZ, w) * waveTruncationFade(d, wavelength) * (w.capFade ?? 1);
 
   return {
     height: (base + billow + swell + curl) * visibility,
@@ -921,6 +1040,7 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
     foamAge,
     behindFront,
     envelope,
+    core: coreTaperAt(w, along),
     broken,
   };
 }
@@ -933,6 +1053,8 @@ export interface FieldSample {
   crest: number;
   foamAge: number;
   behindFront: number;
+  /** Rideable width-core taper of the strongest contributing wave (0..1). */
+  core: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1018,108 +1140,304 @@ function drawBand(
   return range(rng, lo, hi);
 }
 
-function drawWave(
-  params: Params,
-  rng: Rng,
-  id: string,
-  seedLabel: string,
-  arrival: number,
-  peakOrigin: number,
-  peakJitter: number,
-  peelDir: number,
-  beat: SwellBeat,
-  beatPhase: number,
-): Wave {
-  const envelope = beatEnvelope(arrival, beat, beatPhase);
-  const quality = drawQuality(rng, localGoodShare(params.goodWaveShare, envelope));
-  const band = QUALITY_BANDS[quality];
-  const period = Math.max(
-    0.1,
-    params.periodS * (1 + (rng() * 2 - 1) * SWELL_BEAT.periodJitter),
-  );
-  // Rayleigh height around forecast Hs, modulated by the beat envelope and
-  // capped at the tallest-wave bound so no rogue outlier escapes the model.
-  const rayleighHeight = rayleighWaveHeight(rng, params.swellHeightM);
-  const heightFactor = 1 + SWELL_BEAT.heightDepth * (2 * envelope - 1);
-  const heightCap = Math.max(params.heightMax, 0.05) * 1.15;
-  const height = Math.min(heightCap, Math.max(1e-4, rayleighHeight * heightFactor));
-  const peelAngle = drawBand(rng, band.peelAngle, params.peelAngleMin, params.peelAngleMax);
-  // Peel speed is not an independent draw: it is derived from the reef
-  // contour angle (peelAngle). The legacy RNG draw is still consumed so the
-  // rest of the seeded sequence (sets, arrivals, heights, ...) stays stable.
-  range(rng, params.peelSpeedMin, params.peelSpeedMax);
-  const peelSpeed = peelSpeedFromAngle(peelAngle, params);
-  const steepness = drawBand(rng, band.steepness, params.steepnessMin, params.steepnessMax);
-  const shoulderLength = drawBand(
-    rng,
-    band.shoulderLength,
-    params.shoulderLengthMin,
-    params.shoulderLengthMax,
-  );
-  const consistency = drawBand(
-    rng,
-    band.consistency,
-    params.consistencyMin,
-    params.consistencyMax,
-  );
-  const peakX = peakOrigin + range(rng, -peakJitter, peakJitter);
-  return createWave({
-    id,
-    seed: seedLabel,
-    arrival,
-    height,
-    period,
-    peelAngle,
-    peelSpeed,
-    steepness,
-    shoulderLength,
-    consistency,
-    envelope,
-    peakX,
-    peelDir,
-    quality,
-    setIndex: 0,
-    indexInSet: 0,
-    setSize: 1,
-  });
+/**
+ * Per-quality scale on the drawn core width: closeouts have a short rideable
+ * core, exceptional walls hold the full drawn width. The core stays capped at
+ * the wave's shoulder length.
+ */
+const CORE_QUALITY_FACTOR: Record<WaveQuality, number> = {
+  closeout: 0.35,
+  weak: 0.6,
+  average: 0.85,
+  good: 1,
+  exceptional: 1.05,
+};
+
+/** Fixed (RNG-free) fraction draws for the guaranteed opening set. */
+const FIRST_SET_FRACTIONS = {
+  peelAngle: 0.6,
+  steepness: 0.6,
+  shoulderLength: 0.85,
+  consistency: 0.9,
+  coreWidth: 0.8,
+  /** Heights sit between 55% and 90% of the day's height band. */
+  heightLo: 0.55,
+  heightSpan: 0.35,
+} as const;
+
+/** Quality pattern of the fixed opening set (always good or exceptional). */
+const FIRST_SET_QUALITY: readonly WaveQuality[] = [
+  "exceptional",
+  "good",
+  "good",
+  "exceptional",
+];
+
+function bandFraction(
+  band: readonly [number, number],
+  min: number,
+  max: number,
+  fraction: number,
+): number {
+  const f = clamp(fraction, 0, 1);
+  return min + (max - min) * (band[0] + (band[1] - band[0]) * f);
 }
 
 /**
- * Group waves into emergent sets: one beat cycle is one set, bounded at the
- * envelope minima (lull centres). The first/last waves sit in the low
- * envelope, the middle sits at the set peak; set size is however many waves
- * the arrival cadence placed in that cycle, never a fixed draw.
+ * Within-set envelope hump: first/last waves of a set sit lower, the middle
+ * sits at the set peak. A single-wave set reads as a full peak.
  */
-function assignSets(waves: Wave[], beat: SwellBeat, beatPhase: number): void {
-  if (!waves.length) return;
-  // Envelope minima occur where 2*pi*beatFrequency*t + phase = pi + 2*pi*k.
-  const tMin0 = (0.5 - beatPhase / (2 * Math.PI)) * beat.beatPeriod;
-  const groups = new Map<number, Wave[]>();
-  for (const w of waves) {
-    const cycle = Math.floor((w.arrival - tMin0) / beat.beatPeriod + 1e-9);
-    let group = groups.get(cycle);
-    if (!group) {
-      group = [];
-      groups.set(cycle, group);
-    }
-    group.push(w);
+function setHump(positionInSet: number, setSize: number): number {
+  return setSize > 1
+    ? 0.5 - 0.5 * Math.cos((2 * Math.PI * positionInSet) / setSize)
+    : 1;
+}
+
+/**
+ * Two-level set generator (level 1 = the set, level 2 = each wave inside it).
+ *
+ * A single stateful scheduler drives both the pure `generateWaves` helper and
+ * the live `WaveField`, so both always produce the identical schedule for a
+ * seed. State advances one wave per `next()` call; arrivals move forward
+ * monotonically through in-set gaps and inter-set lulls.
+ *
+ * The first set it emits is the fixed opening set: deterministic (consumes no
+ * randomness), guaranteed good, arriving without a preceding lull, so the
+ * opening experience is reliable on every seed. Every later set draws its
+ * level-1 properties (size, energy), inserts a randomized lull first, then
+ * draws each wave at level 2 around the set values.
+ */
+export class WaveSetScheduler {
+  private readonly params: Params;
+  private readonly rng: Rng;
+  private readonly seedLabel: string;
+  private nextIndex: number;
+  private nextArrival: number;
+  private setIndex = 0;
+  private positionInSet = 0;
+  private setSize = 1;
+  private setEnergy = 0.5;
+  private wavesLeft = 0;
+  private readonly peakOrigin: number;
+  private readonly peakJitter: number;
+  private readonly peelDir: number;
+
+  constructor(
+    params: Params,
+    rng: Rng,
+    seedLabel = "inwave",
+    startTime = 20,
+    startIndex = 0,
+  ) {
+    this.params = params;
+    this.rng = rng;
+    this.seedLabel = seedLabel;
+    this.nextIndex = startIndex;
+    this.nextArrival = startTime;
+    this.peelDir = params.peelDir >= 0 ? 1 : -1;
+    this.peakOrigin = -this.peelDir * (22 + (params.peakJitter * 4) / 18);
+    this.peakJitter = (params.peakJitter * 3.2) / 18;
   }
-  const cycles = [...groups.keys()].sort((a, b) => a - b);
-  cycles.forEach((cycle, setIndex) => {
-    const group = groups.get(cycle)!;
-    group.forEach((w, indexInSet) => {
-      w.setIndex = setIndex;
-      w.indexInSet = indexInSet;
-      w.setSize = group.length;
+
+  /** Arrival time the next `next()` call will emit (drives look-ahead buffering). */
+  get nextWaveArrival(): number {
+    return this.nextArrival;
+  }
+
+  private beginSet(): void {
+    if (this.setIndex > 0) {
+      // Lull before every set after the opening one: a calm spell inside the
+      // configured bounds, then the level-1 draws for the new set.
+      this.nextArrival += range(
+        this.rng,
+        Math.min(this.params.lullMin, this.params.lullMax),
+        Math.max(this.params.lullMin, this.params.lullMax),
+      );
+      this.setSize = intRange(
+        this.rng,
+        Math.min(this.params.wavesPerSetMin, this.params.wavesPerSetMax),
+        Math.max(this.params.wavesPerSetMin, this.params.wavesPerSetMax),
+      );
+      this.setEnergy = range(
+        this.rng,
+        Math.min(this.params.setEnergyMin, this.params.setEnergyMax),
+        Math.max(this.params.setEnergyMin, this.params.setEnergyMax),
+      );
+    } else {
+      // Fixed opening set: no lull, no randomness, guaranteed good.
+      this.setSize = Math.max(1, Math.round(this.params.firstSetSize));
+      this.setEnergy = clamp(this.params.firstSetEnergy, 0, 1);
+    }
+    this.positionInSet = 0;
+    this.wavesLeft = this.setSize;
+  }
+
+  /** Draw one wave of the fixed, deterministic opening set (no RNG calls). */
+  private drawFirstSetWave(): Wave {
+    const p = this.params;
+    const i = this.positionInSet;
+    const quality = FIRST_SET_QUALITY[i % FIRST_SET_QUALITY.length]!;
+    const band = QUALITY_BANDS[quality];
+    const f = FIRST_SET_FRACTIONS;
+    const envelope = clamp(
+      this.setEnergy + SET_RANDOMNESS.humpBoost * (setHump(i, this.setSize) - 0.5),
+      0,
+      1,
+    );
+    const shoulderLength = bandFraction(
+      band.shoulderLength,
+      p.shoulderLengthMin,
+      p.shoulderLengthMax,
+      f.shoulderLength,
+    );
+    // Pleasant opening heights: a mid-band height that rises with the set
+    // energy and the within-set hump, always inside the day's height band.
+    const height = clamp(
+      p.heightMin +
+        (p.heightMax - p.heightMin) *
+          clamp(
+            (f.heightLo + f.heightSpan * setHump(i, this.setSize)) *
+              (0.5 + this.setEnergy * 0.7),
+            0.1,
+            1,
+          ),
+      0.2,
+      Math.max(p.heightMax, 0.05) * 1.15,
+    );
+    return createWave({
+      id: `${this.seedLabel}-${this.nextIndex++}`,
+      seed: this.seedLabel,
+      arrival: this.nextArrival,
+      height,
+      period: p.periodS,
+      peelAngle: bandFraction(band.peelAngle, p.peelAngleMin, p.peelAngleMax, f.peelAngle),
+      // Peel speed derives from the reef contour angle under the LIVE tuning
+      // ranges (createWave's default derivation would use DEFAULT_PARAMS).
+      peelSpeed: Math.max(
+        peelSpeedFromAngle(
+          bandFraction(band.peelAngle, p.peelAngleMin, p.peelAngleMax, f.peelAngle),
+          p,
+        ),
+        0.05,
+      ),
+      steepness: bandFraction(band.steepness, p.steepnessMin, p.steepnessMax, f.steepness),
+      shoulderLength,
+      consistency: bandFraction(
+        band.consistency,
+        p.consistencyMin,
+        p.consistencyMax,
+        f.consistency,
+      ),
+      coreWidth: Math.max(1, Math.min(shoulderLength * f.coreWidth, shoulderLength)),
+      envelope,
+      setEnergy: this.setEnergy,
+      peakX: this.peakOrigin,
+      peelDir: this.peelDir,
+      quality,
+      setIndex: this.setIndex,
+      indexInSet: i,
+      setSize: this.setSize,
     });
-  });
+  }
+
+  /** Draw one randomized (level-2) wave around the current set's values. */
+  private drawRandomWave(): Wave {
+    const p = this.params;
+    const rng = this.rng;
+    const envelope = clamp(
+      this.setEnergy +
+        SET_RANDOMNESS.humpBoost * (setHump(this.positionInSet, this.setSize) - 0.5),
+      0,
+      1,
+    );
+    const quality = drawQuality(rng, localGoodShare(p.goodWaveShare, envelope));
+    const band = QUALITY_BANDS[quality];
+    const period = Math.max(
+      0.1,
+      p.periodS * (1 + (rng() * 2 - 1) * SET_RANDOMNESS.periodJitter),
+    );
+    // Rayleigh height around forecast Hs, modulated by the set envelope plus
+    // a level-2 per-wave jitter, capped at the tallest-wave bound so no rogue
+    // outlier escapes the model.
+    const rayleighHeight = rayleighWaveHeight(rng, p.swellHeightM);
+    const jitter = clamp(p.perWaveVariance, 0, 1);
+    const heightFactor =
+      1 +
+      SET_RANDOMNESS.heightDepth * (2 * envelope - 1) +
+      SET_RANDOMNESS.perWaveHeightJitter * jitter * (rng() * 2 - 1);
+    const heightCap = Math.max(p.heightMax, 0.05) * 1.15;
+    const height = Math.min(heightCap, Math.max(1e-4, rayleighHeight * heightFactor));
+    const peelAngle = drawBand(rng, band.peelAngle, p.peelAngleMin, p.peelAngleMax);
+    // Peel speed is not an independent draw: it is derived from the reef
+    // contour angle (peelAngle). The legacy RNG draw is still consumed so the
+    // rest of the seeded sequence (sets, arrivals, heights, ...) stays stable.
+    range(rng, p.peelSpeedMin, p.peelSpeedMax);
+    const peelSpeed = peelSpeedFromAngle(peelAngle, p);
+    const steepness = drawBand(rng, band.steepness, p.steepnessMin, p.steepnessMax);
+    const shoulderLength = drawBand(
+      rng,
+      band.shoulderLength,
+      p.shoulderLengthMin,
+      p.shoulderLengthMax,
+    );
+    const consistency = drawBand(rng, band.consistency, p.consistencyMin, p.consistencyMax);
+    const coreWidth = Math.max(
+      1,
+      Math.min(
+        range(rng, Math.min(p.coreWidthMin, p.coreWidthMax), Math.max(p.coreWidthMin, p.coreWidthMax)) *
+          CORE_QUALITY_FACTOR[quality],
+        shoulderLength,
+      ),
+    );
+    const peakX = this.peakOrigin + range(rng, -this.peakJitter, this.peakJitter);
+    return createWave({
+      id: `${this.seedLabel}-${this.nextIndex++}`,
+      seed: this.seedLabel,
+      arrival: this.nextArrival,
+      height,
+      period,
+      peelAngle,
+      peelSpeed,
+      steepness,
+      shoulderLength,
+      consistency,
+      coreWidth,
+      envelope,
+      setEnergy: this.setEnergy,
+      peakX,
+      peelDir: this.peelDir,
+      quality,
+      setIndex: this.setIndex,
+      indexInSet: this.positionInSet,
+      setSize: this.setSize,
+    });
+  }
+
+  /** Emit the next wave in the schedule, advancing set state and arrivals. */
+  next(): Wave {
+    if (this.wavesLeft <= 0) this.beginSet();
+    const wave = this.setIndex === 0 ? this.drawFirstSetWave() : this.drawRandomWave();
+    this.positionInSet++;
+    this.wavesLeft--;
+    if (this.wavesLeft <= 0) {
+      this.setIndex++;
+    } else if (this.setIndex === 0) {
+      // Fixed in-set gap for the opening set: deterministic, never a draw.
+      const gapLo = Math.min(this.params.waveGapMin, this.params.waveGapMax);
+      const gapHi = Math.max(this.params.waveGapMin, this.params.waveGapMax);
+      this.nextArrival += clamp((gapLo + gapHi) / 2, 1, 30);
+    } else {
+      // Level-2 arrival jitter: each in-set gap is drawn inside the bounds
+      // the set-level model fixed for this set.
+      const gapLo = Math.min(this.params.waveGapMin, this.params.waveGapMax);
+      const gapHi = Math.max(this.params.waveGapMin, this.params.waveGapMax);
+      this.nextArrival += range(this.rng, gapLo, gapHi);
+    }
+    return wave;
+  }
 }
 
-function nextArrivalInterval(rng: Rng, beat: SwellBeat): number {
-  return beat.carrierPeriod * (1 + (rng() * 2 - 1) * SWELL_BEAT.arrivalJitter);
-}
-
-/** Generate `count` waves of the beat-driven train starting at `startTime`. Pure. */
+/** Generate `count` waves of the set-driven schedule starting at `startTime`. Pure. */
 export function generateWaves(
   params: Params,
   rng: Rng,
@@ -1128,23 +1446,9 @@ export function generateWaves(
   seedLabel = "inwave",
   startIndex = 0,
 ): Wave[] {
+  const scheduler = new WaveSetScheduler(params, rng, seedLabel, startTime, startIndex);
   const waves: Wave[] = [];
-  const peelDir = params.peelDir >= 0 ? 1 : -1;
-  const peakOrigin = -peelDir * (22 + (params.peakJitter * 4) / 18);
-  const peakJitter = (params.peakJitter * 3.2) / 18;
-  const beat = swellBeat(params.periodS);
-  const beatPhase = rng() * Math.PI * 2;
-  let t = startTime;
-  let globalIndex = startIndex;
-  while (waves.length < count) {
-    const id = `${seedLabel}-${globalIndex}`;
-    waves.push(
-      drawWave(params, rng, id, seedLabel, t, peakOrigin, peakJitter, peelDir, beat, beatPhase),
-    );
-    globalIndex++;
-    t += nextArrivalInterval(rng, beat);
-  }
-  assignSets(waves, beat, beatPhase);
+  for (let i = 0; i < count; i++) waves.push(scheduler.next());
   return waves;
 }
 
@@ -1167,6 +1471,13 @@ const WAVE_GEN_KEYS: readonly (keyof Params)[] = [
   "waveGapMax",
   "lullMin",
   "lullMax",
+  "setEnergyMin",
+  "setEnergyMax",
+  "perWaveVariance",
+  "coreWidthMin",
+  "coreWidthMax",
+  "firstSetSize",
+  "firstSetEnergy",
   "goodWaveShare",
   "swellHeightM",
   "periodS",
@@ -1194,42 +1505,36 @@ function waveGenParamsChanged(a: Params, b: Params): boolean {
 
 export class WaveField {
   private params: Params;
-  private rng: Rng;
   private readonly seedLabel: string;
   private readonly seedInput: string | number;
+  private scheduler: WaveSetScheduler = new WaveSetScheduler(DEFAULT_PARAMS, rngFromSeed("inwave"));
   private waves: Wave[] = [];
-  private nextArrival = 20;
-  private nextIndex = 0;
   private horizon = 0;
-  private peakOrigin = 0;
-  private peakJitter = 0;
-  private peelDir = -1;
-  private beat: SwellBeat = swellBeat(DEFAULT_PARAMS.periodS);
-  private beatPhase = 0;
+  private protectedWaveId: string | null = null;
+  /** Cap-cull fade state: wave id -> current render weight (listed waves only). */
+  private capWeights = new Map<string, number>();
+  /** Candidate ids from the previous activeWavesAt tick (detects overflow waiters). */
+  private capPrevCandidates = new Set<string>();
+  private capLastT: number | null = null;
 
   constructor(params: Params, seed: string | number = "inwave") {
     this.params = { ...params };
     this.seedInput = seed;
     this.seedLabel = String(seed);
-    this.rng = rngFromSeed(seed);
     this.resetStream();
     this.ensureUntil(1800);
   }
 
-  private applyDerivedParams(): void {
-    this.peelDir = this.params.peelDir >= 0 ? 1 : -1;
-    this.peakOrigin = -this.peelDir * (22 + (this.params.peakJitter * 4) / 18);
-    this.peakJitter = (this.params.peakJitter * 3.2) / 18;
-  }
-
   private resetStream(): void {
-    this.rng = rngFromSeed(this.seedInput);
-    this.applyDerivedParams();
-    this.beat = swellBeat(this.params.periodS);
-    this.beatPhase = this.rng() * Math.PI * 2;
+    // One stateful scheduler owns the whole set/wave schedule; the field only
+    // buffers the waves it has emitted. Same seed + params = same schedule.
+    this.scheduler = new WaveSetScheduler(
+      this.params,
+      rngFromSeed(this.seedInput),
+      this.seedLabel,
+      20,
+    );
     this.waves = [];
-    this.nextArrival = 20;
-    this.nextIndex = 0;
   }
 
   setParams(p: Params): void {
@@ -1238,36 +1543,17 @@ export class WaveField {
     this.params = next;
     if (!changed) return;
     // Regenerate deterministically from the seed so live ?tune edits to the
-    // forecast swell, good-wave share and geometry ranges apply immediately.
+    // set rhythm, forecast swell, good-wave share and geometry ranges apply
+    // immediately.
     this.resetStream();
     this.ensureUntil(this.horizon);
   }
 
   private ensureUntil(limit: number): void {
     if (limit > this.horizon) this.horizon = limit;
-    const p = this.params;
-    let added = false;
-    while (this.nextArrival < limit) {
-      const id = `${this.seedLabel}-${this.nextIndex}`;
-      this.waves.push(
-        drawWave(
-          p,
-          this.rng,
-          id,
-          this.seedLabel,
-          this.nextArrival,
-          this.peakOrigin,
-          this.peakJitter,
-          this.peelDir,
-          this.beat,
-          this.beatPhase,
-        ),
-      );
-      this.nextIndex++;
-      this.nextArrival += nextArrivalInterval(this.rng, this.beat);
-      added = true;
+    while (this.scheduler.nextWaveArrival < limit) {
+      this.waves.push(this.scheduler.next());
     }
-    if (added) assignSets(this.waves, this.beat, this.beatPhase);
   }
 
   /** Waves whose lifecycle overlaps [t - 4, t + 90], ordered by arrival. */
@@ -1282,26 +1568,118 @@ export class WaveField {
     return out;
   }
 
+  /** Pin a wave (the ridden wall) so the cap guard always keeps it listed. */
+  protectWave(wave: Wave | string | null): void {
+    this.protectedWaveId = typeof wave === "string" ? wave : wave ? wave.id : null;
+  }
+
   /**
    * Waves that can contribute to the visible world band (crest z within
    * WAVE_VISIBILITY edges) at time t, nearest to the lineup first, capped at
    * MAX_ACTIVE_WAVES. Both CPU sampling and GPU uniform upload read this same
    * list so surface queries match the rendered surface.
    */
-  activeWavesAt(t: number): readonly Wave[] {
+  activeWavesAt(t: number, protectedWave?: Wave | string | null): readonly Wave[] {
     this.ensureUntil(t + 120);
-    const active: { w: Wave; dist: number; idx: number }[] = [];
+    for (const w of this.waves) w.capFade = 1;
+    const active: { w: Wave; dist: number; idx: number; score: number }[] = [];
+    const activeIds = new Set<string>();
     const seawardEdge = WAVE_VISIBILITY.seawardEdge;
-    const shoreEdge = WAVE_VISIBILITY.shoreEdge;
+    const protectedId =
+      typeof protectedWave === "string"
+        ? protectedWave
+        : protectedWave
+          ? protectedWave.id
+          : this.protectedWaveId;
+    const cap = WAVE_CAP;
     for (let i = 0; i < this.waves.length; i++) {
       const w = this.waves[i]!;
       if (t < waveStartTime(w) || t > w.endTime) continue;
       const crestZ = waveCrestZ(w, t);
-      if (crestZ < seawardEdge || crestZ > shoreEdge) continue;
-      active.push({ w, dist: Math.abs(crestZ), idx: i });
+      if (crestZ < seawardEdge || crestZ > waveShoreFadeEnd(w)) continue;
+      // Continuous importance score. Every factor eases to 0 when the wave
+      // enters/leaves the band or its lifecycle; near-lineup waves (the wall
+      // being ridden / freshest break) outrank far swell under cap pressure.
+      const vis = waveVisibilityFade(crestZ, w);
+      const formStart = w.breakStart - LIFECYCLE.formLead;
+      const lifeStart = formStart - LIFECYCLE.approachLead;
+      const lifeGate =
+        smoothstep(lifeStart, formStart, t) * (1 - smoothstep(w.closeEnd, w.endTime, t));
+      const lineupBonus = cap.lineupBonus / (1 + Math.abs(crestZ) / cap.lineupScale);
+      const pin = protectedId !== null && w.id === protectedId ? cap.protectedBoost : 0;
+      const score = vis * lifeGate * (1 + lineupBonus) + pin;
+      active.push({ w, dist: Math.abs(crestZ), idx: i, score });
+      activeIds.add(w.id);
     }
-    active.sort((a, b) => a.dist - b.dist || a.idx - b.idx);
-    return active.slice(0, MAX_ACTIVE_WAVES).map((entry) => entry.w);
+    const byScore = [...active].sort((a, b) => b.score - a.score || a.idx - b.idx);
+    const desired = byScore.slice(0, MAX_ACTIVE_WAVES);
+    const desiredSet = new Set(desired.map((c) => c.w.id));
+
+    const dt = this.capLastT === null ? null : t - this.capLastT;
+    // First query or a non-monotonic/jumped clock: initialise at steady
+    // state (top MAX at full weight) instead of animating from an arbitrary
+    // history, so history-free queries stay deterministic.
+    if (dt === null || dt < -1e-9 || dt > 2) {
+      this.capWeights.clear();
+      for (const c of desired) this.capWeights.set(c.w.id, 1);
+    } else if (dt > 0) {
+      const step = Math.min(dt, 0.25);
+      // Drop listed waves whose lifecycle/band contribution has ended.
+      for (const id of [...this.capWeights.keys()]) {
+        if (!activeIds.has(id)) this.capWeights.delete(id);
+      }
+      // Ramp listed waves toward their target (keep = 1, displaced = 0).
+      let freed = false;
+      for (const [id, wt] of [...this.capWeights.entries()]) {
+        if (desiredSet.has(id)) {
+          const next = Math.min(1, wt + step / cap.fadeInSeconds);
+          if (next !== wt) this.capWeights.set(id, next);
+        } else {
+          const next = Math.max(0, wt - step / cap.fadeOutSeconds);
+          if (next <= 0) {
+            this.capWeights.delete(id);
+            freed = true;
+          } else if (next !== wt) {
+            this.capWeights.set(id, next);
+          }
+        }
+      }
+      // Fill any free slots with the best waiting desired waves. A wave that
+      // was already a candidate last tick (i.e. waited behind the cap) fades
+      // in from 0; a naturally entering wave is already faded by its own
+      // visibility/lifecycle ramp and enters at full weight.
+      void freed;
+      for (const c of desired) {
+        if (this.capWeights.size >= MAX_ACTIVE_WAVES) break;
+        const id = c.w.id;
+        if (this.capWeights.has(id)) continue;
+        const waited = this.capPrevCandidates.has(id);
+        this.capWeights.set(id, waited ? 0 : 1);
+      }
+    }
+
+    this.capPrevCandidates = activeIds;
+    this.capLastT = t;
+
+    // Publish the fade onto the canonical wave objects: listed waves carry
+    // their weight, capped-out candidates carry 0, others stay 1.
+    const listed: Wave[] = [];
+    for (const w of this.waves) {
+      if (activeIds.has(w.id)) w.capFade = 0;
+    }
+    for (const id of this.capWeights.keys()) {
+      const entry = byScore.find((c) => c.w.id === id);
+      if (entry) {
+        entry.w.capFade = this.capWeights.get(id) ?? 0;
+        listed.push(entry.w);
+      }
+    }
+    listed.sort((a, b) => {
+      const da = Math.abs(waveCrestZ(a, t));
+      const db = Math.abs(waveCrestZ(b, t));
+      return da - db || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
+    return listed;
   }
 
   /** Aggregate surface sample over the active wave list. */
@@ -1312,6 +1690,7 @@ export class WaveField {
     let foam = 0;
     let face = 0;
     let crest = 0;
+    let core = 0;
     let foamAge = 0;
     let behindFront = 0;
     for (const w of active) {
@@ -1320,13 +1699,14 @@ export class WaveField {
       if (s.steepness > steepness) steepness = s.steepness;
       if (s.face > face) face = s.face;
       if (s.crest > crest) crest = s.crest;
+      if (s.core > core) core = s.core;
       if (s.foam > foam) {
         foam = s.foam;
         foamAge = s.foamAge;
         behindFront = s.behindFront;
       }
     }
-    return { height, steepness, foam, face, crest, foamAge, behindFront };
+    return { height, steepness, foam, face, crest, foamAge, behindFront, core };
   }
 
   /** World-fixed geometry snapshots for every active wave at time t. */

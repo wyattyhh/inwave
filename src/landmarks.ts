@@ -72,6 +72,9 @@ export const LANDMARK_BASE = {
   headland: [0.12, 0.16, 0.17] as Rgb,
   island: [0.11, 0.17, 0.16] as Rgb,
   lighthouse: [0.80, 0.78, 0.72] as Rgb,
+  // Dark slate gallery deck / lantern room / roof: a lighthouse is a lantern
+  // in a dark cap on a white tower, not one white stick.
+  lighthouseCap: [0.27, 0.31, 0.33] as Rgb,
   // Weathered timber pier: dark grey-brown wood, slightly warmer than the
   // headland rock, so it reads as a built structure on the water at dusk.
   pier: [0.30, 0.25, 0.20] as Rgb,
@@ -86,8 +89,10 @@ export const LANDMARK_BASE = {
 
 /** Soft warm end of the night-light colour range (the amber end is LANDMARK_BASE.window). */
 export const WINDOW_WARM_SOFT: Rgb = [1.0, 0.82, 0.54];
-/** Single pale-gold lighthouse lantern, distinct from the shore's scattered amber windows. */
-export const LIGHTHOUSE_BEACON_COLOR: Rgb = [1.0, 0.76, 0.42];
+/** Single pale-gold lighthouse lantern, distinct from the shore's scattered amber windows.
+ * Warmer and dimmer than before (luminance ~0.72): reads as a lit lamp behind
+ * glass in a dark lantern room, never a blown white dot. */
+export const LIGHTHOUSE_BEACON_COLOR: Rgb = [1.0, 0.68, 0.24];
 
 /** Centre horizon stays clear: no shore buildings or lit windows inside this band. */
 export const SHORE_CENTRE_CLEAR_X = 70;
@@ -280,8 +285,146 @@ export function pierLayout(shoreDistance: number, shoreSize: number): PierSpec {
   };
 }
 
-function smoothstep(a: number, b: number, x: number): number {
-  const t = clamp01((x - a) / Math.max(1e-6, b - a));
+// --- Island ridge + lighthouse ----------------------------------------------
+// Pure layout shared by the mesh builder and tests (same pattern as pierLayout).
+
+/** Main island ridge crest profile, bottom-up stations across the ridge width. */
+export const ISLAND_PROFILE = [
+  0.05, 0.16, 0.34, 0.55, 0.74, 0.88, 0.97, 1.0, 0.92, 0.78, 0.6, 0.42, 0.26, 0.12, 0.04,
+] as const;
+
+/** Main island ridge slope geometry in island-size (sz) units, as built by buildIsland. */
+export const ISLAND_RIDGE = { frontZFactor: 15, backZFactor: -18, baseY: -4 } as const;
+
+/** Crest height (island-local y, before the scene's island group stretch) at u ∈ [-0.5, 0.5] of the main ridge width. */
+export function islandCrestHeight(u: number, islandSize: number): number {
+  const n = ISLAND_PROFILE.length;
+  const t = Math.min(1, Math.max(0, u + 0.5)) * (n - 1);
+  const i = Math.min(n - 2, Math.floor(t));
+  const f = t - i;
+  const h = ISLAND_PROFILE[i]! + (ISLAND_PROFILE[i + 1]! - ISLAND_PROFILE[i]!) * f;
+  return h * 11 * islandSize;
+}
+
+// scene.ts stretches the island group by ISLAND_READABILITY_SCALE (1.4, 3.4, 1.4)
+// so the low ridge clears the swell and reads on the horizon. Under that
+// stretch the old tower became a 2.27 m wide, 23 m tall white needle emerging
+// bare from the cone tip — the "white stick hovering above the water" FAIL.
+// The lighthouse assembly is therefore specified in post-stretch WORLD metres
+// (what the player actually sees) and converted back to island-local units
+// here. Keep LH_SCALE in sync with ISLAND_READABILITY_SCALE in scene.ts —
+// enforced by test/landmarks.test.mjs.
+export const LH_SCALE = { x: 1.4, y: 3.4, z: 1.4 } as const;
+
+export interface LighthouseBox {
+  /** Island-local centre/base (box base at y = cy) and size; world = local * LH_SCALE. */
+  cx: number;
+  cy: number;
+  cz: number;
+  w: number;
+  h: number;
+  d: number;
+}
+
+export interface LighthouseSpec {
+  /** Island-local position of the lighthouse centre. */
+  lx: number;
+  lz: number;
+  /** Island-local crest height of the main ridge at lx. */
+  crestY: number;
+  /** Rock plinth steps, bottom-up: island material, fused into the ridge. */
+  plinth: LighthouseBox[];
+  /** White tower sections, bottom-up; the base sits exactly on the top plinth step. */
+  body: LighthouseBox[];
+  /** Dark gallery deck, lantern room and roof, bottom-up. */
+  cap: LighthouseBox[];
+  /** Lantern pane quad on the seaward (+z) face of the lantern room. */
+  beacon: { x: number; y: number; z: number; w: number; h: number };
+  /** Post-stretch world metres (player-visible) for tests and reports. */
+  world: {
+    crestY: number;
+    footingY: number;
+    towerTopY: number;
+    baseW: number;
+    topW: number;
+    totalH: number;
+    plinthBaseW: number;
+    plinthTopW: number;
+    buriedBelowCrest: number;
+  };
+}
+
+const LH_U = -0.06; // lighthouse x as a fraction of the island width (near the crest peak)
+
+/**
+ * Grounded lighthouse assembly on the island crest. All sizes are given in
+ * post-stretch world metres: a 6 m base, 17.1 m tapered white tower on a
+ * three-step rock plinth (10/7/5 m wide) whose bottom apron is buried well
+ * below the ridge's front-slope surface, so the tower visibly grows out of
+ * the island rock instead of floating off its tip.
+ */
+export function lighthouseLayout(islandSize: number): LighthouseSpec {
+  const sz = Math.max(0.2, islandSize);
+  const lx = LH_U * 86 * sz;
+  const lz = 0;
+  const crestY = islandCrestHeight(LH_U, sz);
+  const wx = (m: number): number => m / LH_SCALE.x;
+  const wy = (m: number): number => m / LH_SCALE.y;
+  // Heights/widths are world metres relative to the crest line; cy values are
+  // island-local (world offset divided by the y stretch, added to the crest).
+  const step = (topWorld: number, baseWorld: number, wWorld: number): LighthouseBox => ({
+    cx: lx,
+    cy: crestY + wy(baseWorld),
+    cz: lz,
+    w: wx(wWorld),
+    h: wy(topWorld - baseWorld),
+    d: wx(wWorld),
+  });
+  const plinth = [
+    step(0.2, -16.0, 10.0), // buried apron: bottom face sits below the front-slope surface
+    step(1.7, -1.5, 7.0), // mid rock step
+    step(2.9, 0.8, 5.0), // footing collar
+  ];
+  let y = crestY + wy(2.9);
+  const seg = (hWorld: number, wWorld: number): LighthouseBox => {
+    const box: LighthouseBox = { cx: lx, cy: y, cz: lz, w: wx(wWorld), h: wy(hWorld), d: wx(wWorld) };
+    y += wy(hWorld);
+    return box;
+  };
+  const body = [seg(5.0, 6.0), seg(4.2, 5.1), seg(3.8, 4.3)];
+  const cap = [seg(0.9, 5.4), seg(2.0, 3.2), seg(1.2, 4.0)];
+  // Lantern pane centred on the lantern room's seaward (+z) face: the lantern
+  // room spans crest+16.8 to crest+18.8 world, the pane crest+17.1 to +18.5.
+  const beacon = {
+    x: lx,
+    y: crestY + wy(17.1),
+    z: lz + wx(3.2) / 2 + wx(0.15),
+    w: wx(2.0),
+    h: wy(1.4),
+  };
+  return {
+    lx,
+    lz,
+    crestY,
+    plinth,
+    body,
+    cap,
+    beacon,
+    world: {
+      crestY: crestY * LH_SCALE.y,
+      footingY: crestY * LH_SCALE.y + 2.9,
+      towerTopY: crestY * LH_SCALE.y + 20.0,
+      baseW: 6.0,
+      topW: 4.3,
+      totalH: 17.1,
+      plinthBaseW: 10.0,
+      plinthTopW: 5.0,
+      buriedBelowCrest: 16.0,
+    },
+  };
+}
+
+function smoothstep(a: number, b: number, x: number): number {  const t = clamp01((x - a) / Math.max(1e-6, b - a));
   return t * t * (3 - 2 * t);
 }
 

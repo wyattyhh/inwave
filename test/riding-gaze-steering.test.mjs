@@ -149,9 +149,9 @@ test("releasing a brief look drag eases the camera back forward without steering
   const wave = makeWave({ shoulderLength: 80 });
   const a = startRiding(wave, Math.PI);
   const twin = startRiding(wave, Math.PI);
-  // 0.45 s look: inside RIDE.steerLookOnly, so camera-only.
-  const look = run(a.state, a.t, a.field, right(), 0.45);
-  const auto = run(twin.state, twin.t, twin.field, idle(), 0.45);
+  // 0.3 s look: inside RIDE.steerLookOnly (0.35 s), so camera-only.
+  const look = run(a.state, a.t, a.field, right(), 0.3);
+  const auto = run(twin.state, twin.t, twin.field, idle(), 0.3);
   let state = look.state;
   let t = look.t;
   assert.equal(state.mode, "RIDING");
@@ -186,8 +186,8 @@ test("brief looks right then left only move the head glance; the board never car
   let tAuto = twin.t;
   let sawCutback = false;
   let sawShoulder = false;
-  // 0.4 s right then 0.4 s left: both inside the camera-only window.
-  for (let i = 0; i < 24; i++) {
+  // 0.3 s right then 0.3 s left: both inside the camera-only window (0.35 s).
+  for (let i = 0; i < 18; i++) {
     state = stepSurfer(state, right(), DT, t, a.field, DEFAULT_PARAMS).state;
     auto = stepSurfer(auto, idle(), DT, tAuto, twin.field, DEFAULT_PARAMS).state;
     t += DT;
@@ -196,7 +196,7 @@ test("brief looks right then left only move the head glance; the board never car
   }
   assert.equal(state.mode, "RIDING");
   assert.ok(wrapAngle(state.pose.gazeYaw - Math.PI) > 0.3, "camera looks right");
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 18; i++) {
     state = stepSurfer(state, left(), DT, t, a.field, DEFAULT_PARAMS).state;
     auto = stepSurfer(auto, idle(), DT, tAuto, twin.field, DEFAULT_PARAMS).state;
     t += DT;

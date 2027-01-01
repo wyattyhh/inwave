@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { DEFAULT_PARAMS } from "../src/params.ts";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DEFAULT_PARAMS, cloneParams } from "../src/params.ts";
 import {
   HINT_FADE_IN_DELAY_MS,
   HINT_FADE_IN_MS,
@@ -31,7 +32,7 @@ import {
 import { TUNE_CONTROLS, TUNE_GROUPS, missingTuneKeys } from "../src/tune.ts";
 import { luminance, paletteAtHour } from "../src/time-color.ts";
 import { SURFER_STATES, resolveState } from "../src/state-machine.ts";
-import { createWave, waveStartTime } from "../src/wave.ts";
+import { WaveField, createWave, waveStartTime } from "../src/wave.ts";
 
 test("hint lifecycle: first visit only, fades permanently after first paddle", () => {
   assert.equal(HINT_KEY.length > 0, true);
@@ -232,6 +233,73 @@ test("tune panel exposes every Params key with valid live ranges and stays lazy"
   assert.match(main, /field\.setParams\(params\)/, "tune changes update the wave field");
   assert.match(main, /import\("\.\/audio\.ts"\)/, "audio is lazily imported only after a click");
   assert.doesNotMatch(main, /import\s+(?!type\b)[^\n]*from "\.\/audio\.ts"/, "audio is not value-imported statically");
+});
+
+test("every tune control maps to a live parameter in gameplay source", async () => {
+  // Structural proof against re-adding dead panel knobs: for each exposed
+  // control, its Params key must be consumed by at least one module other
+  // than params.ts / tune.ts, and not merely listed in WaveField's
+  // invalidation key list (which only resets the stream).
+  async function collectTs(dir) {
+    const out = [];
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...(await collectTs(full)));
+      else if (entry.name.endsWith(".ts")) out.push(full);
+    }
+    return out;
+  }
+  const files = (await collectTs("src")).filter(
+    (f) => !f.endsWith("src/params.ts") && !f.endsWith("src/tune.ts"),
+  );
+  const strip = (text) =>
+    text
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:])\/\/.*$/gm, "$1")
+      .replace(/const WAVE_GEN_KEYS[\s\S]*?\];/, "");
+  const sources = await Promise.all(
+    files.map(async (file) => strip(await readFile(file, "utf8"))),
+  );
+  const liveRefCount = (key) => {
+    const re = new RegExp(`\\b${key}\\b`, "g");
+    let count = 0;
+    for (const text of sources) count += (text.match(re) ?? []).length;
+    return count;
+  };
+
+  const dead = TUNE_CONTROLS.map((c) => c.key).filter((key) => liveRefCount(key) === 0);
+  assert.deepEqual(dead, [], "no tune control may be dead");
+
+  // sitShuffleScale stays retired. The set-rhythm keys were dead, were
+  // removed, then Route1's two-level set scheduler made them live again
+  // (owner wave-module spec) — they are asserted live by the dead scan above.
+  for (const legacy of ["sitShuffleScale"]) {
+    assert.equal(legacy in DEFAULT_PARAMS, false, `${legacy} removed from Params`);
+    assert.equal(
+      TUNE_CONTROLS.some((c) => c.key === legacy),
+      false,
+      `${legacy} removed from the tune panel`,
+    );
+    if (!legacy.startsWith("lull")) {
+      // lullMin/lullMax survive only as descriptive ScheduleMetrics field
+      // names, never as Params inputs.
+      assert.equal(liveRefCount(legacy), 0, `${legacy} fully retired from live code`);
+    }
+  }
+
+  // The surviving rhythm control drives the live field: changing it retunes
+  // the schedule's quality draw immediately.
+  const base = cloneParams(DEFAULT_PARAMS);
+  const field = new WaveField(base, "tune-live");
+  const tuned = cloneParams(DEFAULT_PARAMS);
+  tuned.goodWaveShare = 1;
+  field.setParams(tuned);
+  const waves = field.wavesAt(0);
+  assert.ok(waves.length > 0, "field still generates waves after live retune");
+  assert.ok(
+    waves.every((w) => w.quality === "good" || w.quality === "exceptional"),
+    "Share of good waves drives the live WaveField quality draw",
+  );
 });
 
 test("time-of-day readability: night floor, dark shoulder, warm sunset, foam ceiling", () => {

@@ -90,87 +90,170 @@ function getAsset(): DecodedAsset {
 
 function buildGeometry(side: number): THREE.BufferGeometry {
   const asset = getAsset();
-  const geo = new THREE.BufferGeometry();
-  if (side > 0) {
-    geo.setAttribute("position", new THREE.BufferAttribute(asset.positions.slice(), 3));
-    geo.setIndex(new THREE.BufferAttribute(asset.indices.slice(), 1));
-  } else {
-    // Mirror canonical right arm to board -x with reversed winding (proper outward faces).
-    const mirrored = new Float32Array(asset.positions.length);
-    for (let i = 0; i < asset.positions.length; i += 3) {
-      mirrored[i] = -asset.positions[i]!;
-      mirrored[i + 1] = asset.positions[i + 1]!;
-      mirrored[i + 2] = asset.positions[i + 2]!;
+  const n = ARM_VERTEX_COUNT;
+  const positions: number[] = new Array(n * 3);
+  const skinIdx: number[] = new Array(n * 4);
+  const skinWt: number[] = new Array(n * 4);
+  const srcPos = asset.positions;
+  for (let v = 0; v < n; v++) {
+    const o = v * 3;
+    // Mirror canonical right arm to board -x (winding reversed below).
+    positions[o] = side > 0 ? srcPos[o]! : -srcPos[o]!;
+    positions[o + 1] = srcPos[o + 1]!;
+    positions[o + 2] = srcPos[o + 2]!;
+    for (let k = 0; k < 4; k++) {
+      skinIdx[v * 4 + k] = asset.skinIndices[v * 4 + k]!;
+      skinWt[v * 4 + k] = asset.skinWeights[v * 4 + k]!;
     }
-    const indices = new Uint16Array(asset.indices.length);
-    for (let i = 0; i < asset.indices.length; i += 3) {
-      indices[i] = asset.indices[i]!;
-      indices[i + 1] = asset.indices[i + 2]!;
-      indices[i + 2] = asset.indices[i + 1]!;
-    }
-    geo.setAttribute("position", new THREE.BufferAttribute(mirrored, 3));
-    geo.setIndex(new THREE.BufferAttribute(indices, 1));
   }
-  // Each geometry owns its typed-array views so left/right never alias mutably.
-  const si = asset.skinIndices.slice();
-  const sw = asset.skinWeights.slice();
-  geo.setAttribute("skinIndex", new THREE.BufferAttribute(si, 4));
-  const swAttr = new THREE.BufferAttribute(sw, 4);
-  swAttr.normalized = true;
-  geo.setAttribute("skinWeight", swAttr);
-  geo.computeVertexNormals();
-  const pos = geo.attributes.position!.array as Float32Array;
 
-  // Split triangles into a long-sleeve rashguard group (whole forearm incl.
-  // the wrist crease) and a bare hand group (hand only). The cuff therefore
-  // covers the wrist completely and the hand emerges from a clean sleeve
-  // line - the old cut 10% above the wrist left a bare skin band with a
-  // diagonal cut edge that read as a severed stump in the first-person view.
-  // The 2% overlap tucks the cuff a few mm over the hand root like a fitted
-  // glove, so no sliver of wrist skin can show.
-  const index = geo.getIndex()!;
-  const idx = index.array as Uint16Array;
-  const triCount = idx.length / 3;
-  const sleeveTris: number[] = [];
-  const skinTris: number[] = [];
-  const elbowRest = REST_HEADS[1]!;
-  const foreDir = REST_HEADS[2]!.clone().sub(elbowRest);
+  // Sculpt a subtle anatomical palmar arch + thenar mound on the hand rest
+  // mesh. The decimated MakeHuman hand reads as a flat tan slab from the
+  // steep first-person camera; a 5-7 mm dorsal arch across the metacarpals
+  // (fading to zero before the knuckles and wrist so bone binding stays
+  // exact) gives the toon bands real curvature to shade.
+  const handX = HAND_X;
+  const handY = HAND_Y;
+  const handZ = HAND_Z;
+  const wristRest = W0_REST;
+  for (let v = 0; v < n; v++) {
+    const o = v * 3;
+    const dx = positions[o]! - wristRest.x;
+    const dy = positions[o + 1]! - wristRest.y;
+    const dz = positions[o + 2]! - wristRest.z;
+    const lx = dx * handX.x + dy * handX.y + dz * handX.z;
+    const ly = dx * handY.x + dy * handY.y + dz * handY.z;
+    const lz = dx * handZ.x + dy * handZ.y + dz * handZ.z;
+    if (ly < -0.005 || ly > 0.115) continue;
+    // Smooth envelope: 0 at wrist and knuckle line, 1 across the palm body.
+    const env = Math.sin(Math.PI * THREE.MathUtils.clamp((ly + 0.005) / 0.12, 0, 1));
+    const across = THREE.MathUtils.clamp(lx / 0.058, -1, 1);
+    const arch = (0.0065 * (1 - across * across) + 0.004 * Math.exp(-Math.pow((lx + 0.032) / 0.022, 2) - Math.pow((ly - 0.035) / 0.032, 2))) * env;
+    // Push dorsal side out, concave palmar side in => thicker, curved palm.
+    const lift = lz >= 0 ? arch : -arch * 0.35;
+    positions[o] = positions[o]! + lift * handZ.x;
+    positions[o + 1] = positions[o + 1]! + lift * handZ.y;
+    positions[o + 2] = positions[o + 2]! + lift * handZ.z;
+  }
+
+  // Exact planar cuff split at the wrist. The old whole-triangle centroid
+  // test classified coarse decimated triangles one by one, so the dark
+  // sleeve / tan skin boundary zigzagged 6.2 cm along the forearm and read
+  // as a jagged black sawtooth (torn geometry) in the first-person view.
+  // Clipping every crossing triangle against the plane at 1.02 * forearm
+  // length yields one clean elliptical cuff ring; shared intersection
+  // vertices keep sleeve and skin watertight with continuous normals.
+  const elbowRef = REST_HEADS[1]!.clone();
+  const foreDir = REST_HEADS[2]!.clone().sub(elbowRef);
   const foreLen = foreDir.length();
   foreDir.normalize();
-  const elbowRef = elbowRest.clone();
   if (side < 0) {
-    foreDir.x *= -1; // mirrored left geometry
+    foreDir.x *= -1;
     elbowRef.x *= -1;
   }
   const wristCut = foreLen * 1.02;
-  const proj = new THREE.Vector3();
-  for (let t = 0; t < triCount; t++) {
-    const a = idx[t * 3]!;
-    const b = idx[t * 3 + 1]!;
-    const c = idx[t * 3 + 2]!;
-    // Whole-triangle centroid test: a triangle belongs to the sleeve or the
-    // skin as one piece, never splits. The old max-vertex test pushed any
-    // triangle with a single vertex past the cut into the skin group, so
-    // skin shards speared up into the sleeve and clipped through the cuff
-    // in the prone rest pose; the centroid keeps both sides watertight.
-    proj.set(
-      (pos[a * 3]! + pos[b * 3]! + pos[c * 3]!) / 3 - elbowRef.x,
-      (pos[a * 3 + 1]! + pos[b * 3 + 1]! + pos[c * 3 + 1]!) / 3 - elbowRef.y,
-      (pos[a * 3 + 2]! + pos[b * 3 + 2]! + pos[c * 3 + 2]!) / 3 - elbowRef.z,
+  const d = new Float32Array(n);
+  for (let v = 0; v < n; v++) {
+    const o = v * 3;
+    d[v] = (positions[o]! - elbowRef.x) * foreDir.x
+      + (positions[o + 1]! - elbowRef.y) * foreDir.y
+      + (positions[o + 2]! - elbowRef.z) * foreDir.z - wristCut;
+  }
+  const edgeVertex = new Map<number, number>();
+  const addCutVertex = (a: number, b: number): number => {
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    const key = lo * n + hi;
+    const existing = edgeVertex.get(key);
+    if (existing !== undefined) return existing;
+    const t = THREE.MathUtils.clamp(d[a]! / (d[a]! - d[b]!), 0, 1);
+    const idx = positions.length / 3;
+    const ao = a * 3;
+    const bo = b * 3;
+    positions.push(
+      positions[ao]! + (positions[bo]! - positions[ao]!) * t,
+      positions[ao + 1]! + (positions[bo + 1]! - positions[ao + 1]!) * t,
+      positions[ao + 2]! + (positions[bo + 2]! - positions[ao + 2]!) * t,
     );
-    if (proj.dot(foreDir) < wristCut) {
-      sleeveTris.push(a, b, c);
+    // Merge both endpoints' bone weights into at most four dominant bones so
+    // the skinned cuff ring deforms identically to the original surface.
+    const merged = new Map<number, number>();
+    for (let k = 0; k < 4; k++) {
+      const bi = skinIdx[a * 4 + k]!;
+      merged.set(bi, (merged.get(bi) ?? 0) + skinWt[a * 4 + k]! * (1 - t));
+      const bj = skinIdx[b * 4 + k]!;
+      merged.set(bj, (merged.get(bj) ?? 0) + skinWt[b * 4 + k]! * t);
+    }
+    const top = [...merged.entries()].sort((p, q) => q[1] - p[1]).slice(0, 4);
+    let sum = 0;
+    for (const [, w] of top) sum += w;
+    for (let k = 0; k < 4; k++) {
+      skinIdx.push(top[k]?.[0] ?? 0);
+      skinWt.push(sum > 0 ? Math.round(((top[k]?.[1] ?? 0) / sum) * 255) : (k === 0 ? 255 : 0));
+    }
+    edgeVertex.set(key, idx);
+    return idx;
+  };
+  // Sutherland-Hodgman half-plane clip; keep = d <= 0 (sleeve) or d >= 0 (skin).
+  const clipPoly = (tri: readonly number[], keepNegative: boolean): number[] => {
+    const s = keepNegative ? 1 : -1;
+    const out: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const p = tri[i]!;
+      const q = tri[(i + 1) % 3]!;
+      const dp = d[p]! * s;
+      const dq = d[q]! * s;
+      if (dp <= 0) out.push(p);
+      if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) out.push(addCutVertex(p, q));
+    }
+    return out;
+  };
+  const sleeveTris: number[] = [];
+  const skinTris: number[] = [];
+  const idx = asset.indices;
+  for (let t = 0; t < idx.length; t += 3) {
+    const tri = [idx[t]!, idx[t + 1]!, idx[t + 2]!] as const;
+    const d0 = d[tri[0]]!;
+    const d1 = d[tri[1]]!;
+    const d2 = d[tri[2]]!;
+    if (d0 <= 0 && d1 <= 0 && d2 <= 0) {
+      sleeveTris.push(tri[0], tri[1], tri[2]);
+    } else if (d0 >= 0 && d1 >= 0 && d2 >= 0) {
+      skinTris.push(tri[0], tri[1], tri[2]);
     } else {
-      skinTris.push(a, b, c);
+      const sleevePoly = clipPoly(tri, true);
+      const skinPoly = clipPoly(tri, false);
+      for (let j = 1; j + 1 < sleevePoly.length; j++) sleeveTris.push(sleevePoly[0]!, sleevePoly[j]!, sleevePoly[j + 1]!);
+      for (let j = 1; j + 1 < skinPoly.length; j++) skinTris.push(skinPoly[0]!, skinPoly[j]!, skinPoly[j + 1]!);
     }
   }
-  const ordered = new Uint16Array(idx.length);
-  ordered.set(sleeveTris, 0);
-  ordered.set(skinTris, sleeveTris.length);
+  // Left mirror needs reversed winding on every emitted triangle.
+  const emit = (tris: number[]): number[] => {
+    if (side > 0) return tris;
+    const out = new Array<number>(tris.length);
+    for (let i = 0; i < tris.length; i += 3) {
+      out[i] = tris[i]!;
+      out[i + 1] = tris[i + 2]!;
+      out[i + 2] = tris[i + 1]!;
+    }
+    return out;
+  };
+  const sleeve = emit(sleeveTris);
+  const skin = emit(skinTris);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("skinIndex", new THREE.Uint8BufferAttribute(skinIdx, 4));
+  const swAttr = new THREE.Uint8BufferAttribute(skinWt, 4);
+  swAttr.normalized = true;
+  geo.setAttribute("skinWeight", swAttr);
+  const ordered = new Uint16Array(sleeve.length + skin.length);
+  ordered.set(sleeve, 0);
+  ordered.set(skin, sleeve.length);
   geo.setIndex(new THREE.BufferAttribute(ordered, 1));
   geo.clearGroups();
-  if (sleeveTris.length > 0) geo.addGroup(0, sleeveTris.length, 0);
-  if (skinTris.length > 0) geo.addGroup(sleeveTris.length, skinTris.length, 1);
+  if (sleeve.length > 0) geo.addGroup(0, sleeve.length, 0);
+  if (skin.length > 0) geo.addGroup(sleeve.length, skin.length, 1);
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -212,10 +295,11 @@ const FINGER_AXES = Array.from({ length: 5 }, (_, f) => {
   return axisLocal.applyMatrix4(PALM_BASIS).normalize();
 });
 // Rotation around local dorsal Z (+angle moves fingertip toward -X local = index/thumb side).
-// Wider fan than before: adjacent fingers used to visually merge into a
-// mitten silhouette at first-person distances; this spread keeps every
-// finger silhouette readable.
-const FINGER_SPLAY = [0, 0.11, 0.03, -0.075, -0.16] as const;
+// A natural relaxed open-hand fan: index/middle ease toward the thumb side,
+// ring/pinky away, so every finger has a clear gap in the first-person view
+// without reading as a stiff star. Applied here in the rig (not by a
+// display-only post-pass) so finger foam tracks the rendered fingers exactly.
+const FINGER_SPLAY = [0, 0.16, 0.03, -0.135, -0.28] as const;
 const qThumbAdd = new THREE.Quaternion();
 const qThumbTilt = new THREE.Quaternion();
 const AXIS_X_LOCAL = new THREE.Vector3(1, 0, 0);
@@ -275,10 +359,10 @@ const ARM_KEYS: readonly (readonly number[])[] = [
   [0.435, -0.50, 0.084, 52.0, -20.0, 0.92, 0.14, 0.0, 0.05, 0.08], // 1 early pull: open hand buried to the knuckles
   [0.44, -0.45, 0.088, 56.0, -20.0, 0.88, 0.12, 0.02, 0.05, 0.08], // 2 mid pull: hand drives back underwater
   [0.44, -0.40, 0.105, 60.0, -8.0, 0.62, 0.08, 0.01, 0.07, 0.13], // 3 release: wrist trails, fingertips exit last
-  [0.43, -0.42, 0.30, 64.0, 26.0, 0.10, -0.10, -0.12, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
-  [0.41, -0.45, 0.33, 55.0, 23.0, 0.08, -0.14, -0.15, 0.04, 0.08], // 5 aerial swing forward, relaxed trailing hand
-  [0.40, -0.50, 0.27, 52.0, 13.0, 0.12, -0.07, -0.08, 0.05, 0.09], // 6 reach forward relaxed above surface
-  [0.41, -0.52, 0.17, 50.0, -2.0, 0.38, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
+  [0.43, -0.42, 0.30, 64.0, 26.0, -0.06, -0.10, -0.32, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
+  [0.41, -0.45, 0.33, 55.0, 23.0, -0.10, -0.14, -0.36, 0.04, 0.08], // 5 aerial swing forward, relaxed trailing hand
+  [0.40, -0.50, 0.27, 52.0, 13.0, -0.06, -0.07, -0.30, 0.05, 0.09], // 6 reach forward relaxed above surface
+  [0.41, -0.52, 0.17, 50.0, -2.0, 0.26, -0.02, -0.16, 0.06, 0.1], // 7 approach catch above surface
 ];
 
 // Prone rest: hands rest just proud of the surface and OUTSIDE the rail
@@ -291,14 +375,19 @@ const ARM_KEYS: readonly (readonly number[])[] = [
 // the whole hand stays inside the prone frame — a graceful open paddle
 // resting on the sea, never curled claws hovering in mid-air and never
 // wrists cropped by the frame edge.
-const REST_VALUES = [0.295, -0.60, 0.118, 42.0, -2.0, -0.02, 0.10, 0.0, 0.015, 0.03];
+// Wrist pitch is a slight extension (-0.10 rad) and the palm rolls inward
+// (-0.38 rad) so the dorsal surface and the splayed finger gaps face the
+// first-person camera instead of being seen edge-on (which made the fingers
+// collapse into stubby merged nubs). The wrist stays at the meniscus so the
+// heel of the palm and the relaxed fingertips graze the water.
+const REST_VALUES = [0.295, -0.60, 0.065, 42.0, -2.0, -0.25, 0.06, -0.42, 0.015, 0.03];
 
 // Seated hands resting on the rails just ahead of the knees: wrists lifted
 // to sit ON TOP of the rail (rail top ~0.10 above deck) so the palm drapes
 // over it instead of sinking through the deck surface; elbows drop below
 // the frame so the forearms enter from the bottom corners, wrists never
-// cropped.
-const SIT_ARM_VALUES = [0.27, -0.50, 0.125, -55.0, -75.0, 0.30, 0.16, 0.0, 0.12, 0.18];
+// cropped. Gentle curl, never a claw.
+const SIT_ARM_VALUES = [0.27, -0.50, 0.125, -55.0, -75.0, -0.15, 0.05, -0.55, 0.03, 0.06];
 
 export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
   const n = ARM_KEYS.length;
@@ -484,19 +573,17 @@ function computeCanonicalBoneMatrices(
   const pipScale = [0.75, 1.0, 1.05, 1.15, 1.1];
   // Per-finger DIP follow-through tapers naturally (pinky and ring coil the most).
   const dipScale = [0.48, 0.55, 0.6, 0.64, 0.58];
-  // Gentle per-finger rest cascade (index least, pinky most), kept very soft
-  // so a relaxed hand reads as an open, graceful paddle resting on the water
-  // instead of rigid fingers or a curled claw. Summed curl stays under ~9°
-  // even on the pinky, which from the first-person view reads as a straight,
-  // relaxed hand with the faintest natural relax.
+  // Gentle per-finger rest cascade (index least, pinky most): a soft 6-17°
+  // natural curve so the fingers read as relaxed human digits rather than
+  // rigid straight pegs or a curled claw.
   const restCurl = [
-    [0.012, 0.02, 0.01],
-    [0.02, 0.03, 0.015],
-    [0.028, 0.04, 0.02],
-    [0.036, 0.05, 0.025],
-    [0.045, 0.06, 0.03],
+    [0.03, 0.05, 0.03],
+    [0.045, 0.07, 0.04],
+    [0.06, 0.09, 0.05],
+    [0.075, 0.11, 0.06],
+    [0.09, 0.13, 0.07],
   ];
-  const splayFactor = (0.7 + mcp * 1.4) * (1 - 0.25 * relax);
+  const splayFactor = (0.75 + mcp * 1.1) * (1 - 0.08 * relax);
   for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
   for (let f = 0; f < 5; f++) {
     const bi0 = 3 + f * 3;
@@ -523,8 +610,8 @@ function computeCanonicalBoneMatrices(
         // open alongside the fingers as on a floating open paddle hand, never
         // a C-pincer; during the power pull the full tuck wraps the thumb
         // against the paddle hand.
-        qThumbTilt.setFromAxisAngle(AXIS_X_LOCAL, 0.22 - 0.1 * relax);
-        qThumbAdd.setFromAxisAngle(AXIS_Z_LOCAL, -0.38 - mcp * 0.2 + 0.36 * relax);
+        qThumbTilt.setFromAxisAngle(AXIS_X_LOCAL, 0.20 - 0.12 * relax);
+        qThumbAdd.setFromAxisAngle(AXIS_Z_LOCAL, -0.38 - mcp * 0.2 + 0.22 * relax);
         qThumbTilt.multiply(qThumbAdd);
         qLocalTotal.multiplyQuaternions(qThumbTilt, qCum);
       } else {

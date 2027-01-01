@@ -571,7 +571,12 @@ function stepRidingSurfer(
   const assist: AssistDrive = {
     targetSpeed: ride.targetSpeed,
     desiredYaw: ride.targetYaw,
-    maxYawRate: params.turnRate * RIDE.maxYawRateScale,
+    // Tail/whitewater grip loss reduces steering authority smoothly; the
+    // pocket keeps the full proven turn rate.
+    maxYawRate:
+      params.turnRate *
+      RIDE.maxYawRateScale *
+      clamp(Number.isFinite(ride.zoneControl) ? ride.zoneControl : 1, 0.35, 1),
     effort: 0.06,
     speedTauUp: RIDE.accelTau,
     // A deep over-turn carve scrubs speed hard (readable stall before the
@@ -587,7 +592,15 @@ function stepRidingSurfer(
     waveDrive: null,
     assist,
   });
-  const locomotion = applyEnvironment(rawLocomotion, forecast, t, step, prev.pose);
+  const environmentLocomotion = applyEnvironment(rawLocomotion, forecast, t, step, prev.pose);
+  // Apply the peel-relative binding correction along the peel axis (world x).
+  // It is computed in the wave frame, capped in speed and zero on cutback /
+  // kick-out, so turns and exits keep their exact trajectories.
+  const bindingDelta = Number.isFinite(ride.bindingDelta) ? ride.bindingDelta : 0;
+  const locomotion =
+    bindingDelta !== 0
+      ? { ...environmentLocomotion, x: environmentLocomotion.x + (wave.peelDir >= 0 ? 1 : -1) * bindingDelta }
+      : environmentLocomotion;
 
   const pose = stepPose(prev.pose, {
     dt: step,

@@ -7,6 +7,7 @@ import { createArm, bindArm, poseArmAndHand, sampleArmCycle } from "../src/arms.
 import {
   ARM_BONE_COUNT,
   ARM_HEADS,
+  ARM_HAND_Z,
   ARM_INDEX_COUNT,
   ARM_VERTEX_COUNT,
 } from "../src/arm-mesh-data.ts";
@@ -36,8 +37,12 @@ test("embedded MakeHuman arm asset is low-poly, valid, and well under 80KB gzip"
 
   const rig = createArm(1, new THREE.MeshBasicMaterial());
   assert.equal(rig.bones.length, ARM_BONE_COUNT);
-  assert.equal(rig.mesh.geometry.attributes.position.count, ARM_VERTEX_COUNT);
-  assert.equal(rig.mesh.geometry.index.count, ARM_INDEX_COUNT);
+  // Exact plane clipping adds ~38 shared cuff-ring vertices (<= 96) and
+  // splits crossing triangles (<= 256 extra indices).
+  const vc = rig.mesh.geometry.attributes.position.count;
+  const ic = rig.mesh.geometry.index.count;
+  assert.ok(vc >= ARM_VERTEX_COUNT && vc <= ARM_VERTEX_COUNT + 96, `clipped vertex count ${vc}`);
+  assert.ok(ic >= ARM_INDEX_COUNT && ic <= ARM_INDEX_COUNT + 256, `clipped index count ${ic}`);
   assert.equal(rig.mesh.isSkinnedMesh, true);
   const si = rig.mesh.geometry.attributes.skinIndex.array;
   const sw = rig.mesh.geometry.attributes.skinWeight.array;
@@ -162,5 +167,85 @@ test("hands enter water in pull phase with foam and stay dry in aerial recovery"
     assert.ok(right.fingerTipWorld[1].distanceTo(prevTip) < 0.03, "fingertip step discontinuity");
     prevW.copy(right.wristWorld);
     prevTip.copy(right.fingerTipWorld[1]);
+  }
+});
+
+test("sleeve/skin cuff is one exact planar ring, never a jagged sawtooth", () => {
+  const elbow = REST_HEAD(1);
+  const wrist = REST_HEAD(2);
+  const foreLen = elbow.distanceTo(wrist);
+  const cut = foreLen * 1.02;
+  for (const side of [-1, 1]) {
+    const rig = createArm(side, new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial());
+    const g = rig.mesh.geometry;
+    const pos = g.attributes.position;
+    const idx = g.index.array;
+    const dir = wrist.clone().sub(elbow).normalize();
+    const e = elbow.clone();
+    if (side < 0) { dir.x *= -1; e.x *= -1; }
+    const dist = (i) => {
+      const x = pos.getX(i) - e.x;
+      const y = pos.getY(i) - e.y;
+      const z = pos.getZ(i) - e.z;
+      return x * dir.x + y * dir.y + z * dir.z - cut;
+    };
+    const [sleeve, skin] = g.groups;
+    assert.equal(sleeve.materialIndex, 0);
+    assert.equal(skin.materialIndex, 1);
+    const sleeveVerts = new Set();
+    const skinVerts = new Set();
+    for (let i = sleeve.start; i < sleeve.start + sleeve.count; i++) sleeveVerts.add(idx[i]);
+    for (let i = skin.start; i < skin.start + skin.count; i++) skinVerts.add(idx[i]);
+    const boundary = [...sleeveVerts].filter((v) => skinVerts.has(v));
+    assert.ok(boundary.length >= 24, `cuff ring too coarse: ${boundary.length} shared verts`);
+    for (const v of boundary) {
+      assert.ok(Math.abs(dist(v)) < 1e-4, `cuff vertex ${v} off plane by ${dist(v)} m`);
+    }
+    // No triangle may straddle the cut: every emitted triangle lies wholly
+    // on one side, with boundary verts exactly on the plane (tolerance 1e-4).
+    for (let i = 0; i < idx.length; i += 3) {
+      const d = [dist(idx[i]), dist(idx[i + 1]), dist(idx[i + 2])];
+      assert.ok(Math.min(...d) >= -1e-4 || Math.max(...d) <= 1e-4, `triangle ${i / 3} straddles cuff`);
+    }
+  }
+});
+
+test("first-person rest hand presents separated, non-foreshortened fingers", () => {
+  const { boardGroup, right } = makeRigPair();
+  const params = new Array(10).fill(0);
+  sampleArmCycle(0, 0, params);
+  poseArmAndHand(right, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
+
+  const camera = new THREE.PerspectiveCamera(87.5, 16 / 9, 0.05, 100);
+  const pitch = 0.135;
+  camera.position.set(0, 0.42, -0.15);
+  camera.lookAt(0, 0.42 - Math.sin(pitch), -0.15 - Math.cos(pitch));
+  camera.updateMatrixWorld(true);
+  boardGroup.updateMatrixWorld(true);
+  const scr = (v) => {
+    const p = v.clone().project(camera);
+    return [(p.x * 0.5 + 0.5) * 1280, (-p.y * 0.5 + 0.5) * 720];
+  };
+  const q = new THREE.Quaternion();
+  right.bones[2].matrix.decompose(new THREE.Vector3(), q, new THREE.Vector3());
+  const dorsal = new THREE.Vector3(ARM_HAND_Z[0], ARM_HAND_Z[1], ARM_HAND_Z[2])
+    .applyQuaternion(q).normalize();
+  const toCam = camera.position.clone().sub(right.wristWorld).normalize();
+  const dorsalVis = dorsal.dot(toCam);
+  assert.ok(dorsalVis > 0.7, `dorsal hand barely faces camera (${dorsalVis.toFixed(3)})`);
+
+  const segs = [];
+  for (let f = 0; f < 4; f++) {
+    const bi = 6 + f * 3;
+    const a = scr(REST_HEAD(bi).applyMatrix4(right.bones[bi].matrix).applyMatrix4(boardGroup.matrixWorld));
+    const b = scr(right.fingerTipWorld[f]);
+    segs.push([a, b]);
+  }
+  const len = segs.reduce((s, [a, b]) => s + Math.hypot(b[0] - a[0], b[1] - a[1]), 0) / 4;
+  assert.ok(len > 25, `fingers still foreshortened to stubs (${len.toFixed(1)} px)`);
+  const mid = segs.map(([a, b]) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+  for (let f = 0; f < 3; f++) {
+    const gap = Math.hypot(mid[f + 1][0] - mid[f][0], mid[f + 1][1] - mid[f][1]) - 16;
+    assert.ok(gap > 5, `fingers ${f}/${f + 1} merge in first-person view (${gap.toFixed(1)} px gap)`);
   }
 });

@@ -31,6 +31,7 @@ import {
 } from "./render/wave-glsl.ts";
 import { createLandmarkField } from "./landmark-mesh.ts";
 import { RIDE_CAMERA } from "./params.ts";
+import { stepRideCamera, type RideCameraState } from "./ride-camera.ts";
 export { RIDE_CAMERA };
 import {
   WORDMARK_LETTERS_D,
@@ -131,6 +132,13 @@ function makeLimbGeometry(
   g.computeVertexNormals();
   return g;
 }
+
+// Finger separation is solved in src/arms.ts at the rig level (correct dorsal
+// splay axis + relaxed curl + wrist presentation), not by a display-only
+// post-pass. The old fanFingers() here rotated about fingerDir x dorsal (the
+// flexion axis, not the palm normal) and used (0,0,1) instead of the canonical
+// dorsal HAND_Z vector, so it bent fingers out of the palm plane in arbitrary
+// directions - producing the splayed claw/star silhouette.
 const WARM_LIGHT = new THREE.Color(1.0, 0.84, 0.66);
 const MOON_LIGHT = new THREE.Color(0.62, 0.76, 1.0);
 const MOON_AMBIENT = new THREE.Color(0.34, 0.48, 0.72);
@@ -241,8 +249,8 @@ void main() {
     vec4 core = uWaveCore[i];
     vec4 peel = uWavePeel[i];
     vec4 misc = uWaveMisc[i];
-    vec4 sw = sampleWaveGlsl(core, peel, misc, vWorld.xz, uTime);
-    vec4 inf = waveInfoGlsl(core, peel, misc, vWorld.xz, uTime);
+    vec4 sw = sampleWaveGlsl(core, peel, misc, uWaveCap[i], vWorld.xz, uTime);
+    vec4 inf = waveInfoGlsl(core, peel, misc, uWaveCap[i], vWorld.xz, uTime);
     surf.x += sw.x;
     surf.y = max(surf.y, sw.y);
     float score = sw.z * 1.4 + sw.w * 0.9 + sw.x * 0.08;
@@ -278,6 +286,14 @@ void main() {
 
   float sunHigh = smoothstep(0.06, 0.55, uSunDir.y);
   float goldWarmth = 1.0 - smoothstep(0.08, 0.45, uSunDir.y);
+  // Prone-view readability: the gameplay eye sits ~1 m over the water, so the
+  // sea is seen at a grazing angle and the trough-to-lip tonal separation
+  // collapses into one flat teal sheet. Detect the low eye from the camera
+  // height (display-only; standing/review highs fall back to the old look)
+  // and use proneAmt to restore wall/lip/curl/shoulder contrast. Night keeps
+  // 30% of the boost so the moonlit silhouette is not washed out.
+  float proneView = 1.0 - smoothstep(1.35, 2.6, cameraPosition.y);
+  float proneAmt = proneView * (1.0 - nightAmt * 0.7);
   // Time-of-day sea tint (display-only): the water body itself must take the
   // light - warm amber-rose under a low sunset sun, dark moonlit blue at
   // night - instead of keeping the noon mint/teal under every sky.
@@ -294,7 +310,7 @@ void main() {
   // reads across the whole face instead of saturating halfway up.
   float crestLift = smoothstep(-0.4, 3.4, vHeight);
   float facetLight = clamp(dot(n, lightVec), 0.0, 1.0);
-  float toneMix = clamp(crestLift * 0.22 + (facetLight - 0.68) * 0.95, 0.0, 0.46);
+  float toneMix = clamp(crestLift * (0.22 + 0.08 * proneAmt) + (facetLight - 0.68) * 0.95, 0.0, 0.46);
   vec3 col = mix(deepTone, shallowTone, toneMix);
 
   float fineNoise = noise2(vWorld.xz * 5.2 + vec2(uTime * 0.7, -uTime * 1.4));
@@ -303,11 +319,14 @@ void main() {
   // the analytic shoreward slope, height and facet light, so the wall reads as
   // a curving 3D surface instead of one flat dark stripe.
   float slopeFace = smoothstep(0.02, 0.42, nGeo.z);
-  float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace), 0.0, 1.0);
+  // Prone: widen the face mask so the unbroken shoulder also takes the wall
+  // tone instead of only the steepest approaching section.
+  float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace) * (1.0 + 0.22 * proneAmt), 0.0, 1.0);
   float faceBlend = smoothstep(0.06, 0.56, faceMask);
   float crestLiftFace = smoothstep(0.15, 4.0, vHeight);
-  float wallGrad = clamp(crestLiftFace * 0.40 + slopeFace * 0.32 + (facetLight - 0.55) * 0.50, 0.0, 1.0);
-  float faceLift = smoothstep(0.08, 0.92, wallGrad);
+  float wallGrad = clamp(crestLiftFace * 0.40 + slopeFace * 0.32 + (facetLight - 0.55) * 0.50
+    + proneAmt * 0.14 * clamp(slopeFace + crestLiftFace, 0.0, 1.0), 0.0, 1.0);
+  float faceLift = smoothstep(mix(0.08, 0.06, proneAmt), mix(0.92, 0.78, proneAmt), wallGrad);
   vec3 faceDarkBase = uFaceDark * mix(vec3(0.20, 0.16, 0.17), vec3(0.24, 0.20, 0.20), sunHigh) * (1.0 + lowSunAmt * 2.4) * seaTint;
   vec3 faceLipTint = uFaceDark * mix(vec3(0.54, 0.60, 0.62), vec3(0.62, 0.70, 0.67), sunHigh) * (1.0 + lowSunAmt * 1.1) * seaTint;
   // Lift the upper face toward the sunlit teal shoulder so the trough-to-lip
@@ -324,20 +343,20 @@ void main() {
   // shoulder as well as at the breaking front.
   float curlZone = crestField * (1.0 - foamField);
   float curlShadow = smoothstep(0.14, 0.62, curlZone) * smoothstep(0.08, 0.58, nGeo.z);
-  faceTone *= 1.0 - 0.34 * curlShadow;
+  faceTone *= 1.0 - (0.34 + 0.16 * proneAmt) * curlShadow;
   float lipRim = smoothstep(0.48, 0.88, curlZone) * smoothstep(0.32, 0.78, nGeo.y);
-  faceTone += uGlitter * vec3(0.14, 0.13, 0.10) * lipRim * (0.55 + 0.45 * sunHigh);
+  faceTone += uGlitter * vec3(0.14, 0.13, 0.10) * lipRim * (0.55 + 0.45 * sunHigh + 0.35 * proneAmt * sunHigh);
   // Peel-front seam: a soft shadow on the clean face just ahead of the
   // breaking lip makes the peel direction legible at a glance.
   float frontSeam = exp(-pow(foamBehind / 0.85, 2.0)) * clamp(faceField + crestField, 0.0, 1.0) * (1.0 - foamField);
-  faceTone *= 1.0 - 0.18 * frontSeam;
+  faceTone *= 1.0 - (0.18 + 0.10 * proneAmt) * frontSeam;
   // Shoulder/arm direction: a clear tonal gradient along the peel axis away
   // from the peak darkens the far shoulder, so the wave's travel direction
   // reads immediately (gated by wave presence so open water stays even).
   float alongMain = domPeelDir * (vWorld.x - domPeakX);
   float shoulderFade = smoothstep(1.5, 22.0, alongMain) * clamp(faceField + crestField, 0.0, 1.0);
-  faceTone *= 1.0 - 0.24 * shoulderFade;
-  col *= 1.0 - 0.14 * shoulderFade;
+  faceTone *= 1.0 - (0.24 + 0.10 * proneAmt) * shoulderFade;
+  col *= 1.0 - (0.14 + 0.08 * proneAmt) * shoulderFade;
   col = mix(col, faceTone, faceBlend * 0.95);
   float faceStreak = sin(vWorld.x * 1.65 + c0 * 4.0 + sin(vWorld.z * 0.35) * 1.4) * 0.5 + 0.5;
   col = mix(col, faceLipTint * 1.25, smoothstep(0.65, 1.0, faceStreak) * faceBlend * 0.05);
@@ -454,10 +473,13 @@ void main() {
 
     // Aerated density, never a solid white blanket: fresh churn is dense,
     // older whitewater thins into a lacy veil with breathing holes and
-    // intact filaments, so the water beneath always reads through.
+    // intact filaments, so the water beneath always reads through. From the
+    // prone view the lace contrast is raised (filaments up, holes deeper)
+    // while the mean stays put, so the foam reads as torn lace rather than
+    // a snow blanket or patchwork blobs.
     float density = body * (
-      mix(0.42, 0.84, fresh) + 0.30 * web + 0.22 * (frothCell - 0.5)
-      - mix(0.30, 0.62, ageT) * openHole - 0.26 * midOpen * ageT
+      mix(0.42, 0.84, fresh) + (0.30 + 0.10 * proneAmt) * web + 0.22 * (frothCell - 0.5)
+      - mix(0.30, 0.62, ageT) * openHole * (1.0 + 0.28 * proneAmt) - 0.26 * midOpen * ageT
     );
     density = max(density, body * web * mix(0.36, 0.62, ageT));
 
@@ -474,14 +496,15 @@ void main() {
     // Sculpted froth shading: bright filament ridges and fresh churn, cool
     // recessed troughs and older veil. Directional slope from the froth
     // noise keeps the light/dark layers organic rather than flat bands.
+    // Prone view deepens the recesses slightly so the lace separates.
     float litBase = noise2(vec2(wc.x * 2.2, wc.y * 1.7));
     float gx = noise2(vec2(wc.x * 2.2 + 0.18, wc.y * 1.7)) - litBase;
     float gz = noise2(vec2(wc.x * 2.2, wc.y * 1.7 + 0.16)) - litBase;
     float litRaw = clamp(0.52 + 0.26 * (web - 0.4) + 0.22 * (frothCell - 0.5)
-      - gx * 1.9 + gz * 1.4 + 0.16 * fresh - 0.16 * openHole, 0.0, 1.0);
+      - gx * 1.9 + gz * 1.4 + 0.16 * fresh - (0.16 + 0.10 * proneAmt) * openHole, 0.0, 1.0);
     float frothGrain = noise2(vec2(wc.x * 17.0 + 2.7, wc.y * 14.0 - 4.1)) * 0.62 +
       noise2(vec2(wc.x * 35.0 - 6.3, wc.y * 29.0 + 1.8)) * 0.38 * lodFle;
-    vec3 foamShadow = mix(uFoam * 0.66, shallowTone * 1.08, 0.42);
+    vec3 foamShadow = mix(uFoam * mix(0.66, 0.58, proneAmt), shallowTone * 1.08, 0.42 - 0.10 * proneAmt);
     vec3 foamMid = mix(uFoam * 0.88, shallowTone * 1.22, 0.16);
     float lit = mix(litRaw, floor(litRaw * 3.0 + 0.5) / 3.0, 0.22 * (1.0 - lodHi));
     vec3 foamToneLit = mix(foamShadow, foamMid, smoothstep(0.18, 0.58, lit));
@@ -514,7 +537,7 @@ void main() {
   float camFoam = 0.0;
   for (int cf = 0; cf < ${MAX_WAVES}; cf++) {
     if (cf >= uWaveCount) break;
-    vec4 swc = sampleWaveGlsl(uWaveCore[cf], uWavePeel[cf], uWaveMisc[cf], cameraPosition.xz, uTime);
+    vec4 swc = sampleWaveGlsl(uWaveCore[cf], uWavePeel[cf], uWaveMisc[cf], uWaveCap[cf], cameraPosition.xz, uTime);
     camFoam = max(camFoam, swc.z);
   }
   float camInFoam = smoothstep(0.25, 0.7, clamp(camFoam * uWaveFade, 0.0, 1.0)) *
@@ -537,8 +560,10 @@ void main() {
   float lipRaw = smoothstep(2.0, 0.4, foamBehind) * smoothstep(-0.35, 0.3, foamBehind) * smoothstep(0.03, 0.20, foamField);
   float envLip = lipRaw * smoothstep(0.34, 0.52, nGeo.y + (cf4 - 0.5) * 0.28 + (cf2 - 0.5) * 0.16);
   float holeCut = smoothstep(0.56, 0.66, noise2(vec2(vWorld.x * 1.25 + 7.3, vWorld.z * 1.65 - uTime * 0.18)));
-  float lipBand = smoothstep(0.14, 0.42, max(envCrest, envLip) + (cf2 - 0.5) * 0.12);
-  float crestWhite = smoothstep(0.56, 0.72, fleckSum * 0.85 + 0.30 * lipBand - 0.28 * holeCut);
+  // Prone: nudge the lip band gate down so the crest line stays continuous
+  // across the shoulder instead of breaking into scattered fragments.
+  float lipBand = smoothstep(0.14, 0.42, max(envCrest, envLip) + (cf2 - 0.5) * 0.12 + 0.08 * proneAmt);
+  float crestWhite = smoothstep(0.56 - 0.06 * proneAmt, 0.72 - 0.06 * proneAmt, fleckSum * 0.85 + 0.30 * lipBand - 0.28 * holeCut);
   float crestGateOn = smoothstep(0.05, 0.15, max(envCrest, envLip));
   float crestTotal = clamp(crestWhite * crestGateOn * (1.0 - foamAlpha * 0.75) * (1.0 - 0.55 * camInFoam), 0.0, mix(0.86, 0.76, lowSunAmt));
   float crestGrain = clamp(0.5 + (cf3 - 0.5) * 1.0 + (cf4 - 0.5) * 0.9, 0.0, 1.0);
@@ -901,13 +926,18 @@ function makeDeckTexture(): THREE.CanvasTexture {
   canvas.height = 2048;
   const ctx = canvas.getContext("2d");
   if (ctx) {
-    ctx.fillStyle = "#f7f5ef";
+    // Warm ivory base instead of near-white (#f7f5ef): under the noon sun +
+    // cyan hemisphere the old albedo left <0.4 linear headroom for the resin
+    // specular lobe, so the deck clipped to a blown-out white slab. The warm
+    // cream keeps its hue under cyan ambient light and reads as waxed fibreglass
+    // rather than grey at every hour.
+    ctx.fillStyle = "#eee0c2";
     ctx.fillRect(0, 0, 512, 2048);
-    // Thin centre stringer.
-    ctx.fillStyle = "#c9a877";
+    // Thin centre stringer (deepened so the wood line stays legible on cream).
+    ctx.fillStyle = "#aa8452";
     ctx.fillRect(252, 24, 6, 2000);
     // Pinline following the outline, inset from the rail.
-    ctx.strokeStyle = "rgba(40,44,48,0.55)";
+    ctx.strokeStyle = "rgba(40,44,48,0.58)";
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(256, 36);
@@ -917,84 +947,57 @@ function makeDeckTexture(): THREE.CanvasTexture {
     ctx.bezierCurveTo(102, 1840, 56, 1400, 52, 860);
     ctx.bezierCurveTo(48, 380, 102, 80, 256, 36);
     ctx.stroke();
-    // Faint wax speckle.
-    ctx.fillStyle = "rgba(90,100,105,0.07)";
+    // Faint warm wax speckle (slightly stronger than on near-white so it reads).
+    ctx.fillStyle = "rgba(96,88,74,0.10)";
     for (let i = 0; i < 3000; i++) ctx.fillRect(Math.random() * 512, Math.random() * 2048, 2, 2);
     // Gentle warm buff toward both rails: a soft lateral gradient that cues
     // the deck's curvature under the first-person light without breaking the
     // flat-colour style.
     const railBuff = ctx.createLinearGradient(0, 0, 512, 0);
-    railBuff.addColorStop(0, "rgba(196,172,134,0.34)");
-    railBuff.addColorStop(0.14, "rgba(196,172,134,0)");
-    railBuff.addColorStop(0.86, "rgba(196,172,134,0)");
-    railBuff.addColorStop(1, "rgba(196,172,134,0.34)");
+    railBuff.addColorStop(0, "rgba(178,148,104,0.40)");
+    railBuff.addColorStop(0.14, "rgba(178,148,104,0)");
+    railBuff.addColorStop(0.86, "rgba(178,148,104,0)");
+    railBuff.addColorStop(1, "rgba(178,148,104,0.40)");
     ctx.fillStyle = railBuff;
     ctx.fillRect(0, 0, 512, 2048);
     // Shaper badge on the forward deck (Degree-33-style small horizontal
     // badge): "inwave" in Zilla Slab SemiBold (vector outlines from
     // src/wordmark.ts, Google Fonts OFL) sits in the upper-LEFT deck quadrant
     // (fully left of the stringer, forward of a quarter length from the nose)
-    // reading across the board width with letter tops toward the nose and a
-    // slight arch. Retro-3D finish: solid blue letters with a tight stepped
-    // pink offset extrusion (2-4 px at deck scale, so the pink hugs the
-    // letterforms as one moulded block, never a detached ghost); the
-    // wave-curl i-dot keeps the same treatment. Canvas top is the nose, +x
-    // is the right rail, so the word is drawn upright (no rotation).
+    // reading across the board width with letter tops toward the nose.
+    // Single-layer solid deep blue: the previous three-layer pink stepped
+    // extrusion plus 1 px slice-blit arch produced red/blue chromatic fringe
+    // and a pink ghost outline under deck magnification/anisotropy. Canvas
+    // top is the nose, +x is the right rail, so the word is upright.
     const badge = document.createElement("canvas");
-    // Compact left-quadrant badge: the word is ~163 px wide (~0.175 m of deck
-    // - a small shaper sticker, not a centre decal) drawn at vector
-    // resolution so the letterforms stay crisp.
-    const badgeScale = 0.052; // font units -> badge px
-    badge.width = Math.ceil(WORDMARK_WIDTH * badgeScale) + 12; // ~175
-    badge.height = 48;
+    // Supersample the vector outlines at 2x, then downsample once onto the
+    // deck canvas for crisp antialiasing with no offset colour layers.
+    const badgeScale = 0.104; // font units -> supersampled badge px
+    badge.width = Math.ceil(WORDMARK_WIDTH * badgeScale) + 16; // ~341
+    badge.height = 96;
     const bctx = badge.getContext("2d");
     if (bctx) {
-      // Glyph baseline inside the badge canvas: letters + curl extend ~38 px
-      // above it, the extrusion steps ~5 px below it.
-      const badgeBaseline = 40;
-      const drawBadgeLayer = (dx: number, dy: number, fill: string): void => {
-        bctx.save();
-        bctx.translate(dx, dy + badgeBaseline);
-        bctx.scale(badgeScale, -badgeScale);
-        bctx.fillStyle = fill;
-        bctx.fill(new Path2D(WORDMARK_LETTERS_D));
-        bctx.strokeStyle = fill;
-        bctx.lineWidth = WORDMARK_CURL_WIDTH;
-        bctx.lineCap = "round";
-        bctx.lineJoin = "round";
-        bctx.stroke(new Path2D(WORDMARK_CURL_D));
-        bctx.restore();
-      };
-      // Extrusion steps, back to front: deep pink farthest, mid pink, blue
-      // face. Offsets stay tight (2-4 px) so the pink hugs the blue
-      // letterforms instead of reading as an offset ghost sticker.
-      drawBadgeLayer(4, 4, "#d97a95");
-      drawBadgeLayer(2, 2, "#ef9fb4");
-      drawBadgeLayer(0, 0, "#1b4f7e");
+      const badgeBaseline = 80;
+      bctx.save();
+      bctx.translate(0, badgeBaseline);
+      bctx.scale(badgeScale, -badgeScale);
+      bctx.fillStyle = "#164668";
+      bctx.fill(new Path2D(WORDMARK_LETTERS_D));
+      bctx.strokeStyle = "#164668";
+      bctx.lineWidth = WORDMARK_CURL_WIDTH;
+      bctx.lineCap = "round";
+      bctx.lineJoin = "round";
+      bctx.stroke(new Path2D(WORDMARK_CURL_D));
+      bctx.restore();
     }
-    // Blit the badge in narrow overlapping slices with a gentle arch (middle
-    // lifted) so it curves softly across the deck. Baseline lands at canvas
-    // y ~318 (board z ~ -0.73 m: forward of a quarter length from the nose,
-    // the upper-left deck quadrant in the prone/seated first-person view),
-    // letters spanning deck x ~ -0.21 m .. -0.03 m (fully left of the
-    // stringer at 256, comfortably inside the outline: the deck half-width
-    // at that station is ~0.26 m, so nothing of the wordmark clips at the
-    // nose taper). Each slice is drawn 3 px wide from a 2 px source with
-    // 1 px steps, so neighbouring slices overlap instead of leaving 1 px
-    // sampling seams that read as a pink ghost outline along the arch.
+    // One single drawImage call at the previous mid-arch baseline: letters
+    // span deck x ~56..231 (left of the stringer at 256, inside the nose
+    // taper). No slicing, no arch, no second colour pass = no ghosting.
     const bx = 56;
-    const by = 278;
-    const arch = 6;
+    const by = 275;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    for (let sx = 0; sx < badge.width - 2; sx += 1) {
-      const u = (sx + 1) / badge.width;
-      ctx.drawImage(
-        badge,
-        sx, 0, 2, badge.height,
-        bx + sx, by - arch * Math.sin(Math.PI * u), 3, badge.height,
-      );
-    }
+    ctx.drawImage(badge, bx, by, badge.width / 2, badge.height / 2);
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -1052,6 +1055,18 @@ export interface SurferViewState {
    */
   pivot: number;
   mode: SurferMovementMode;
+  /** Route 2: active ridden wave id + peel-relative binding/zone snapshot. */
+  rideWaveId?: string;
+  rideZone?: "pocket" | "shoulder" | "tail" | undefined;
+  peelOffset?: number | undefined;
+  peelOffsetNorm?: number | undefined;
+  peelProgress?: number | undefined;
+  faceHeightM?: number | undefined;
+  rideKickOut?: boolean | undefined;
+  zoneGrip?: number | undefined;
+  zoneScore?: number | undefined;
+  /** Head-only glance offset relative to the base gaze (rad). */
+  glanceYaw?: number | undefined;
 }
 
 /**
@@ -1172,6 +1187,7 @@ export function createScene(
     uWaveCore: { value: waveCore },
     uWavePeel: { value: wavePeel },
     uWaveMisc: { value: waveMisc },
+    uWaveCap: { value: new Float32Array(MAX_WAVES).fill(1) },
     uHeave: { value: params.seaHeave },
     uSeaDeep: { value: new THREE.Color(0x062a3a) },
     uSeaShallow: { value: new THREE.Color(0x0e7a8a) },
@@ -1376,32 +1392,44 @@ export function createScene(
     weldedBoard.addGroup(deckTris.length + bottomTris.length, wallTris.length, 2);
   }
 
-  // Glossy resin finishes: a subtle clearcoat gives the deck and bottom a wet
-  // fiberglass sheen (still flat-colour, just polished) instead of the matte
-  // plastic look. Roughness sits well above mirror territory and the
-  // clearcoat is mild, so the first-person deck never blows out to an
-  // overexposed white slab under the noon sun.
+  // Board exposure / tone: effective deck exposure is carried by the board
+  // material colour multiplier (renderer stays NoToneMapping so the sea, sky
+  // and night landmarks keep their hand-graded palettes).
+  // Before: day 0.87, nightDim 0.56 (night 0.383), emissiveNight 0.006/0.010/0.016.
+  // After:  day 0.76, nightDim 0.80 (night 0.152), emissiveNight 0.002/0.003/0.005.
+  const BOARD_TONE = {
+    dayExposure: 0.76,
+    nightDim: 0.80,
+    emissiveNight: [0.002, 0.003, 0.005] as const,
+    emissiveLowSun: [0.004, 0.003, 0.001] as const,
+  };
+  // Waxed resin finish: high roughness, minimal clearcoat and reduced
+  // specularIntensity keep the noon sun from blowing a white specular lobe
+  // across the first-person deck while retaining a soft fibreglass sheen.
   const boardMaterial = new THREE.MeshPhysicalMaterial({
     map: makeDeckTexture(),
-    roughness: 0.52,
+    roughness: 0.78,
     metalness: 0,
-    clearcoat: 0.32,
-    clearcoatRoughness: 0.45,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.72,
+    specularIntensity: 0.35,
     emissive: new THREE.Color(0, 0, 0),
   });
   const boardBottomMaterial = new THREE.MeshPhysicalMaterial({
-    color: 0xe6e3d5,
-    roughness: 0.48,
+    color: 0xded5c0,
+    roughness: 0.72,
     metalness: 0,
-    clearcoat: 0.45,
-    clearcoatRoughness: 0.4,
+    clearcoat: 0.12,
+    clearcoatRoughness: 0.65,
+    specularIntensity: 0.4,
   });
   const boardRailMaterial = new THREE.MeshPhysicalMaterial({
-    color: 0x27515c,
-    roughness: 0.5,
+    color: 0x1f4650,
+    roughness: 0.68,
     metalness: 0,
-    clearcoat: 0.3,
-    clearcoatRoughness: 0.4,
+    clearcoat: 0.1,
+    clearcoatRoughness: 0.7,
+    specularIntensity: 0.4,
   });
   const boardMesh = new THREE.Mesh(weldedBoard, [
     boardMaterial,
@@ -1480,16 +1508,33 @@ export function createScene(
   toonRamp.magFilter = THREE.NearestFilter;
   toonRamp.generateMipmaps = false;
   toonRamp.needsUpdate = true;
+  // Arms/hands get their own 5-band ramp with slightly deeper shadow steps so
+  // the sculpted palmar arch and curved fingers model in 3D under toon light
+  // instead of reading as one flat tan slab. A small warm/cool emissive floor
+  // keeps hands and the sleeve cuff legible at night (no black void at the
+  // wrist junction) without breaking the flat-colour look at noon.
+  const armToonRamp = new THREE.DataTexture(
+    new Uint8Array([88, 132, 178, 222, 255]),
+    5, 1, THREE.RedFormat,
+  );
+  armToonRamp.minFilter = THREE.NearestFilter;
+  armToonRamp.magFilter = THREE.NearestFilter;
+  armToonRamp.generateMipmaps = false;
+  armToonRamp.needsUpdate = true;
   const skinMaterial = new THREE.MeshToonMaterial({
-    color: 0xc98f6c,
-    gradientMap: toonRamp,
+    color: 0xd39c79,
+    gradientMap: armToonRamp,
+    emissive: 0x2d1a12,
+    emissiveIntensity: 0.22,
     transparent: true,
   });
   // Flat colour-block outfit: dark teal rashguard for torso and long sleeves,
   // charcoal-teal boardshorts for thighs, skin only hands / feet / lower legs.
   const rashMaterial = new THREE.MeshToonMaterial({
-    color: 0x1c4652,
-    gradientMap: toonRamp,
+    color: 0x2f6572,
+    gradientMap: armToonRamp,
+    emissive: 0x123038,
+    emissiveIntensity: 0.35,
     transparent: true,
   });
   const shortsMaterial = new THREE.MeshToonMaterial({
@@ -1824,6 +1869,8 @@ export function createScene(
   let rideBlend = 0;
   let rideLean = 0;
   let prevViewYaw: number | null = null;
+  // Route 2 wave-frame riding camera state (damped yaw/pitch/fov/orientation).
+  let rideCamState: RideCameraState | null = null;
 
   // Pop-up success feedback state. The moment TAKEOFF settles into standing
   // RIDING (surfer.ts crosses RIDE.popupThreshold, observed here as the
@@ -1933,6 +1980,7 @@ export function createScene(
         waveCore[i]!.set(packed.core[o]!, packed.core[o + 1]!, packed.core[o + 2]!, packed.core[o + 3]!);
         wavePeel[i]!.set(packed.peel[o]!, packed.peel[o + 1]!, packed.peel[o + 2]!, packed.peel[o + 3]!);
         waveMisc[i]!.set(packed.misc[o]!, packed.misc[o + 1]!, packed.misc[o + 2]!, packed.misc[o + 3]!);
+        seaUniforms.uWaveCap.value[i] = packed.cap[i]!;
       }
 
       // Keep the distant landmarks readable: at the default distances (island
@@ -2098,11 +2146,11 @@ export function createScene(
       const bodySit = sitSmooth * (1 - popUpS);
       const lookPitchEff = pitchOverride() ?? (view
         ? THREE.MathUtils.clamp(
-          view.gazePitch - rideEye.pitchLift + RIDE_CAMERA.rideLookDown * popUpS,
+          view.gazePitch - rideEye.pitchLift + RIDE_CAMERA.rideLookDown * popUpS + bodySit * 0.14,
           -0.25,
           1.2,
         )
-        : (sit > 0.5 ? 0.36 : 0.135));
+        : (sit > 0.5 ? 0.5 : 0.135));
       const bendW = Math.min(1, bodySit + popUpS);
       const spineBend = Math.max(0, lookPitchEff - 0.45) * 0.5 * bendW;
       const torsoBob = Math.sin(t * 0.7) * 0.004 * bodySit;
@@ -2114,10 +2162,21 @@ export function createScene(
       const torsoOpacity = bodySit * (1 - popUpS) * (monkeyMode ? 0 : 1);
       torsoMesh.visible = torsoOpacity > 0.02;
       torsoMaterial.opacity = torsoOpacity;
-      torsoMesh.scale.set(0.85, 0.8, 0.85);
+      // Seated chest below the eye line: the old seated capsule reached
+      // almost to the seated eye height (top ~0.70 vs eye 0.72 above the
+      // deck), so from the player view it read as one giant featureless
+      // dome that swallowed the board, knees and hands. The chest is now
+      // shorter and sits lower with a touch more forward lean, so its
+      // rounded top enters the frame clearly BELOW the sight line and the
+      // board, thighs, knees and hands stay visible beyond it.
+      torsoMesh.scale.set(
+        lerp(0.85, 0.8, bodySit),
+        lerp(0.8, 0.63, bodySit),
+        lerp(0.85, 0.8, bodySit),
+      );
       torsoMesh.position.set(
         0,
-        lerp(0.23, 0.46, bodySit) + torsoBob,
+        lerp(0.23, 0.3, bodySit) + torsoBob,
         lerp(0.18, -0.10, bodySit) + pivot * 0.10,
       );
       // Prone: chest flat on the deck (head end toward the nose). Sitting:
@@ -2367,11 +2426,55 @@ export function createScene(
       // deeper riding look-downs) stay in frame with the wave face/shoulder.
       const lookYaw = view ? view.gazeYaw : yaw;
       const lookPitch = lookPitchEff;
-      const breathYaw = lookYaw + Math.sin(t * 0.09) * 0.02;
-      const cp = Math.cos(lookPitch);
+      // --- Wave-frame riding camera (Route 2) -----------------------------
+      // While riding, the framing is computed in the wave frame (peel
+      // direction / face look-ahead / safe margins per orientation) and
+      // damped; it blends in over the same rideBlend as the standing eye so
+      // entering and leaving the ride never jumps. Kick-out / exit returns
+      // the camera to its normal non-riding look as rideBlend eases to 0.
+      let camYaw = lookYaw;
+      let camPitch = lookPitch;
+      let rideFov: number | null = null;
+      if (view && !monkeyMode && rideBlend > 0.001) {
+        const rideWave = view.rideWaveId
+          ? waves.find((w) => w.id === view.rideWaveId) ?? null
+          : null;
+        if (rideWave) {
+          const camInput = {
+            dt: animDt,
+            t,
+            aspect: camera.aspect,
+            rider: { x: camera.position.x, y: camera.position.y, z: camera.position.z, yaw },
+            wave: rideWave,
+            params: currentParams,
+            gazeYaw: view.gazeYaw,
+            glanceYaw: view.glanceYaw ?? 0,
+            lookPitchOffset:
+              viewMode === "RIDING"
+                ? lookPitchEff - (0.135 + 0.16 - 0.12 + 0.30)
+                : 0,
+            zone: view.rideZone,
+            peelOffset: view.peelOffset,
+            kickOut: view.rideKickOut === true,
+          };
+          rideCamState = rideBlend > 0.001
+            ? stepRideCamera(rideCamState, camInput)
+            : rideCamState;
+          if (rideCamState) {
+            const blendW = THREE.MathUtils.smoothstep(rideBlend, 0, 1);
+            camYaw = lookYaw + wrapPi(rideCamState.lookYaw - lookYaw) * blendW;
+            camPitch = THREE.MathUtils.lerp(lookPitch, rideCamState.lookPitch, blendW);
+            rideFov = rideCamState.fov;
+          }
+        }
+      }
+      const forcedPitch = pitchOverride();
+      if (forcedPitch !== null) camPitch = lookPitch;
+      const breathYaw = camYaw + Math.sin(t * 0.09) * 0.02;
+      const cp = Math.cos(camPitch);
       const lookDir = new THREE.Vector3(
         Math.sin(breathYaw) * cp,
-        -Math.sin(lookPitch),
+        -Math.sin(camPitch),
         -Math.cos(breathYaw) * cp,
       );
       camera.up.set(0, 1, 0);
@@ -2400,7 +2503,10 @@ export function createScene(
       // fills half the frame; the widening blends out as the rider sits up
       // or stands so the seated and standing framing are unchanged.
       const proneWiden = 3.5 * (1 - bodySit) * (1 - popUpS) * (camera.aspect < 1 ? 1.15 : 1);
-      camera.fov = (camera.aspect < 1 ? 84 : camera.userData.baseFov ?? camera.fov) + proneWiden;
+      const nonRideFov = (camera.aspect < 1 ? 84 : 68) + proneWiden;
+      camera.fov = rideFov === null
+        ? nonRideFov
+        : THREE.MathUtils.lerp(nonRideFov, rideFov, THREE.MathUtils.smoothstep(rideBlend, 0, 1));
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld(true);
       }
@@ -2443,6 +2549,7 @@ export function createScene(
         window.dispatchEvent(new CustomEvent("inwave:popup-success", { detail }));
       }
       wasRiding = ridingNow;
+      if (rideTarget === 0 && rideBlend < 0.01) rideCamState = null;
       if (animDt > 0) burstAge += animDt;
       burstEnv *= Math.exp(-Math.max(animDt, 0) / 1.15);
       if (burstEnv < 0.002) burstEnv = 0;
@@ -2493,8 +2600,11 @@ export function createScene(
       const waterAt = (x: number, z: number): number => heightAt(x, z, t);
       // Portrait pulls the hands clearly inside the frame edges (the old
       // 0.74 left the wrists clipped mid-hand at the sides, which read as
-      // severed stumps); landscape keeps the full-width stroke.
-      const widthScale = camera.aspect < 1 ? 0.55 : 1;
+      // severed stumps); landscape keeps the full-width stroke. While
+      // seated in portrait the hands must instead reach back OUT to the
+      // rails: at the prone 0.55 scale they sit inboard of the chest
+      // silhouette and vanish behind it from the player view.
+      const widthScale = camera.aspect < 1 ? lerp(0.55, 0.9, sitSmooth) : 1;
       const eNorm = THREE.MathUtils.clamp(mov.effort / 1.1, 0, 1.5);
       // Smooth periodic time-warp shifts pull/recovery duty continuously with
       // effort while keeping phase velocity positive and C1-continuous.
@@ -2630,15 +2740,16 @@ export function createScene(
       rashMaterial.color.setHex(0x1c4652).multiplyScalar(1 - 0.30 * bodyNight);
       torsoMaterial.color.setHex(0x1c4652).multiplyScalar(1 - 0.30 * bodyNight);
       shortsMaterial.color.setHex(0x12303b).multiplyScalar(1 - 0.22 * bodyNight);
-      boardMaterial.color.setScalar((1 - 0.56 * bodyNight) * 0.87);
-      boardBottomMaterial.color.setHex(0xe6e3d5).multiplyScalar((1 - 0.56 * bodyNight) * 0.88);
-      boardRailMaterial.color.setHex(0x27515c).multiplyScalar(1 - 0.56 * bodyNight);
+      const boardNight = 1 - BOARD_TONE.nightDim * bodyNight;
+      boardMaterial.color.setScalar(boardNight * BOARD_TONE.dayExposure);
+      boardBottomMaterial.color.setHex(0xded5c0).multiplyScalar(boardNight * 0.78);
+      boardRailMaterial.color.setHex(0x1f4650).multiplyScalar(boardNight);
       const finMat = finMesh.material as THREE.MeshPhysicalMaterial;
-      finMat.color.setHex(0x0e5a66).multiplyScalar(1 - 0.56 * bodyNight);
+      finMat.color.setHex(0x0e5a66).multiplyScalar(boardNight);
       boardMaterial.emissive.setRGB(
-        0.006 * nightAmt + 0.020 * lowSunAmt,
-        0.010 * nightAmt + 0.013 * lowSunAmt,
-        0.016 * nightAmt + 0.006 * lowSunAmt,
+        BOARD_TONE.emissiveNight[0] * nightAmt + BOARD_TONE.emissiveLowSun[0] * lowSunAmt,
+        BOARD_TONE.emissiveNight[1] * nightAmt + BOARD_TONE.emissiveLowSun[1] * lowSunAmt,
+        BOARD_TONE.emissiveNight[2] * nightAmt + BOARD_TONE.emissiveLowSun[2] * lowSunAmt,
       );
 
       if (!skipRender) {

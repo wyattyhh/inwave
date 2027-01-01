@@ -59,6 +59,7 @@ export function compileGlsl(glsl, uniforms) {
     "uWaveCore",
     "uWavePeel",
     "uWaveMisc",
+    "uWaveCap",
     "uWaveCount",
   ];
   const values = [
@@ -83,6 +84,7 @@ export function compileGlsl(glsl, uniforms) {
     uniforms.core,
     uniforms.peel,
     uniforms.misc,
+    uniforms.cap ?? Array(64).fill(1),
     uniforms.count,
   ];
   const code =

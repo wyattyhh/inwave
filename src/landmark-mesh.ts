@@ -8,11 +8,14 @@ import * as THREE from "three";
 import type { Params } from "./params.ts";
 import type { Palette, Rgb } from "./time-color.ts";
 import {
+  ISLAND_PROFILE,
+  ISLAND_RIDGE,
   LANDMARK_BASE,
   LIGHTHOUSE_BEACON_COLOR,
   landmarkColor,
   landmarkNight,
   landmarkPlacements,
+  lighthouseLayout,
   pierLayout,
   shoreBuildingLayout,
   shoreNightLights,
@@ -112,10 +115,6 @@ function addRidgeProfile(
 
 const HEADLAND_PROFILE = [
   0.03, 0.07, 0.14, 0.34, 0.74, 0.95, 1.0, 0.97, 0.88, 0.72, 0.5, 0.3, 0.16, 0.07, 0.02,
-] as const;
-
-const ISLAND_PROFILE = [
-  0.05, 0.16, 0.34, 0.55, 0.74, 0.88, 0.97, 1.0, 0.92, 0.78, 0.6, 0.42, 0.26, 0.12, 0.04,
 ] as const;
 
 interface Built {
@@ -416,38 +415,46 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   addRidgeProfile(back, W * 0.72, ISLAND_PROFILE, H * 0.5, 45 * sz, -50 * sz, -4, W * 0.18);
   const backMesh = new THREE.Mesh(back.build(), materials.islandBack);
   backMesh.frustumCulled = false;
-  addRidgeProfile(b, W, ISLAND_PROFILE, H, 15 * sz, -18 * sz, -4);
+  addRidgeProfile(b, W, ISLAND_PROFILE, H, ISLAND_RIDGE.frontZFactor * sz, ISLAND_RIDGE.backZFactor * sz, ISLAND_RIDGE.baseY);
   // Low shoulder on the right of the island.
   addRidgeProfile(b, 30 * sz, [0.1, 0.45, 0.8, 1.0, 0.75, 0.4, 0.1], 5 * sz, 7 * sz, -8 * sz, -4, W * 0.34);
 
-  // Tiny lighthouse on the crest: slim tower, dark gallery cap, one warm lantern.
-  const lx = -W * 0.06;
-  const lz = 0;
-  const towerBase = H * 0.86;
-  const towerH = 7.5 * sz;
-  const towerW = 1.8 * sz;
-  const light = new Builder();
-  light.box(lx, towerBase, lz, towerW, towerH, towerW);
-  light.box(lx, towerBase + towerH, lz, towerW * 1.5, 0.55 * sz, towerW * 1.5);
-  light.box(lx, towerBase + towerH + 0.55 * sz, lz, towerW * 1.25, 0.35 * sz, towerW * 1.25);
-  const beaconY = towerBase + towerH + 1.65 * sz;
-  const bw = 1.15 * sz;
-  const bh = 1.05 * sz;
-  const bz = lz + towerW * 0.5 + 0.08 * sz;
+  // Lighthouse: grounded assembly from the pure, tested lighthouseLayout —
+  // a three-step rock plinth fused into the ridge (island material, so it
+  // shares the ridge's haze/night colour and can never detach), a tapered
+  // white tower pre-compensated against the scene's island stretch so it
+  // reads as a building instead of a stretched stick, a dark gallery /
+  // lantern cap, and one warm beacon pane on the seaward face.
+  const lh = lighthouseLayout(sz);
+  const rock = new Builder();
+  for (const s of lh.plinth) rock.box(s.cx, s.cy, s.cz, s.w, s.h, s.d);
+  const rockMesh = new THREE.Mesh(rock.build(), materials.island);
+  rockMesh.frustumCulled = false;
+  const white = new Builder();
+  for (const s of lh.body) white.box(s.cx, s.cy, s.cz, s.w, s.h, s.d);
+  const whiteMesh = new THREE.Mesh(white.build(), materials.lighthouse);
+  whiteMesh.frustumCulled = false;
+  const cap = new Builder();
+  for (const s of lh.cap) cap.box(s.cx, s.cy, s.cz, s.w, s.h, s.d);
+  const capMesh = new THREE.Mesh(cap.build(), materials.lighthouseCap);
+  capMesh.frustumCulled = false;
+  const bw = lh.beacon.w;
+  const bh = lh.beacon.h;
+  const bx = lh.beacon.x;
+  const by = lh.beacon.y;
+  const bz = lh.beacon.z;
   lightsOut.quad(
-    [lx - bw / 2, beaconY - bh / 2, bz],
-    [lx + bw / 2, beaconY - bh / 2, bz],
-    [lx + bw / 2, beaconY + bh / 2, bz],
-    [lx - bw / 2, beaconY + bh / 2, bz],
+    [bx - bw / 2, by, bz],
+    [bx + bw / 2, by, bz],
+    [bx + bw / 2, by + bh, bz],
+    [bx - bw / 2, by + bh, bz],
     LIGHTHOUSE_BEACON_COLOR,
   );
 
   const group = new THREE.Group();
   const island = new THREE.Mesh(b.build(), materials.island);
   island.frustumCulled = false;
-  const lighthouse = new THREE.Mesh(light.build(), materials.lighthouse);
-  lighthouse.frustumCulled = false;
-  group.add(backMesh, midMesh, island, lighthouse);
+  group.add(backMesh, midMesh, island, rockMesh, whiteMesh, capMesh);
   return group;
 }
 
@@ -464,6 +471,7 @@ const materials = {
   islandMid: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   islandBack: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lighthouse: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  lighthouseCap: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lights: new THREE.MeshBasicMaterial({
     color: 0xffffff,
     vertexColors: true,
@@ -579,6 +587,9 @@ export function createLandmarkField(): LandmarkField {
       setColor(materials.islandMid, LANDMARK_BASE.island, p.island.distance + 26, palette, haze);
       setColor(materials.islandBack, LANDMARK_BASE.island, p.island.distance + 70, palette, haze);
       setColor(materials.lighthouse, LANDMARK_BASE.lighthouse, p.island.distance, palette, haze);
+      // The cap stays a dark slate silhouette at every hour so the warm beacon
+      // pane reads against it at night instead of merging into a white tower.
+      setColor(materials.lighthouseCap, LANDMARK_BASE.lighthouseCap, p.island.distance, palette, haze, LANDMARK_BASE.nightBuilding);
 
       const night = landmarkNight(palette);
       const lights = Math.min(1, Math.max(0, params.landmarkLights));

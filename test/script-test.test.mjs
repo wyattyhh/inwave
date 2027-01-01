@@ -127,7 +127,8 @@ test("waveCrestTimeAt and nextRideableWave pick the earliest wave with a rideabl
   const waves = field.wavesAt(0);
   const target = nextRideableWave(waves, 0);
   assert.ok(target, "a rideable wave exists");
-  assert.equal(target.id, "inwave-1", "skips the weak shorebreak and the closeout");
+  // The fixed opening set is guaranteed rideable: its first wave is offered.
+  assert.equal(target.id, "inwave-0", "the fixed opening wave is rideable");
   assert.ok(target.breakEnd - target.arrival >= SCRIPT_CATCH.wallMin);
   assert.ok(Math.abs(waveCrestTimeAt(target, -2.5) - (target.arrival - 2.5 / waveSpeed(target))) < 1e-9);
 
@@ -427,7 +428,10 @@ test("full loop: natural run completes every step and catches the seeded wave", 
     assert.ok(step.expectations.length > 0, `${step.id} lists its expectations`);
     assert.ok(step.duration > 0);
   }
-  assert.ok(result.elapsed > 30 && result.elapsed < 45, `natural run ${result.elapsed.toFixed(1)}s`);
+  // The fixed opening set starts arriving at ~14 s of chase lead, so the
+  // reliable opening run finishes faster than the old random schedule; the
+  // threshold still proves every step ran in real time (no frame skipping).
+  assert.ok(result.elapsed > 20 && result.elapsed < 45, `natural run ${result.elapsed.toFixed(1)}s`);
   assert.ok(result.paramsStart && result.paramsEnd);
 
   // Pacing: steps 8-13 (lie-down -> ride) must each stay on screen in real
@@ -547,21 +551,26 @@ test("full loop: forced foot slip follows the slip branch", () => {
 
 test("live seed swap while waiting in READY steers the script onto the new schedule", () => {
   let swapped = false;
+  let caughtFromNewField = null;
   const { result, t } = simulate(FULL_LOOP_SCRIPT, {
     outcome: "natural",
-    onFrame({ t: now, state, setField }) {
-      if (!swapped && now > 10.5 && state.mode === "READY") {
+    onFrame({ t: now, state: live, setField }) {
+      if (!swapped && now > 10.5 && live.mode === "READY") {
         swapped = true;
         setField(new WaveField({ ...DEFAULT_PARAMS }, "alpha"));
+      }
+      if (!caughtFromNewField && live.catch && live.catch.waveId) {
+        caughtFromNewField = live.catch.waveId;
       }
     },
   });
   assert.equal(swapped, true, "the field was swapped mid-run");
   assert.equal(result.status, "completed");
-  // alpha's first rideable wave is a weak 2.1 s wall: the script catches it
-  // on the new schedule and takes the weak branch (not inwave's ride).
-  assert.ok(result.steps.some((s) => s.id === "weak-glide"), "caught a wave from the new seed");
-  assert.notEqual(result.lastOutcome, "ride");
+  // The script re-targets from the live field every frame, so after the swap
+  // it chases and catches the swapped schedule's wave (seed-prefixed id),
+  // not the pre-swap "inwave" wave.
+  assert.ok(caughtFromNewField && caughtFromNewField.startsWith("alpha-"),
+    `caught a wave from the new seed (${caughtFromNewField})`);
   assert.ok(t < 60, `finished on the new schedule at ${t.toFixed(1)}s`);
 });
 
@@ -668,9 +677,9 @@ test("feedback lists flagged off steps with their state, heading and gaze", () =
 
 test("diffParams only lists changed keys", () => {
   const start = { ...DEFAULT_PARAMS };
-  const end = { ...DEFAULT_PARAMS, waveGapMin: 3.5, goodWaveShare: 0.5 };
+  const end = { ...DEFAULT_PARAMS, turnHold: 1.4, goodWaveShare: 0.5 };
   assert.deepEqual(diffParams(start, end), {
-    waveGapMin: { from: DEFAULT_PARAMS.waveGapMin, to: 3.5 },
+    turnHold: { from: DEFAULT_PARAMS.turnHold, to: 1.4 },
     goodWaveShare: { from: DEFAULT_PARAMS.goodWaveShare, to: 0.5 },
   });
   assert.deepEqual(diffParams(start, { ...DEFAULT_PARAMS }), {});

@@ -22,6 +22,7 @@ const VIEW = 320;
 const DT = 1 / 60;
 const P = { ...DEFAULT_PARAMS };
 const BOARDS = BOARD_DIMS.length;
+const MIN_RIDING_FRAMES = 100;
 const idle = () => idleFrame();
 const down = (dx = 0) => buildDragFrame(true, dx, 180, 180, VIEW);
 const up = () => buildDragFrame(true, 0, -200, 180, VIEW);
@@ -43,6 +44,8 @@ function journey(waveQuality, maxRides = 1) {
       startT: null,
       exitT: null,
       firstWaveId: null,
+      takeoffFrames: 0,
+      ridingFramesMeasured: 0,
       idChanges: 0,
       memberGaps: 0,
       memberPrev: null,
@@ -68,31 +71,40 @@ function journey(waveQuality, maxRides = 1) {
       }
       state = stepSurfer(state, frame, DT, t, field, P).state;
       t += DT;
-      if (!riding && (state.mode === "RIDING" || state.mode === "TAKEOFF")) {
+      // TAKEOFF is the pop-up onto the wave, not the end of the ride: the
+      // journey stays in the ride through TAKEOFF -> RIDING and only exits
+      // when the state machine leaves both (gentle end / kick-out).
+      const inRide = state.mode === "RIDING" || state.mode === "TAKEOFF";
+      if (!riding && inRide) {
         riding = true;
         rec.startT = t;
         rec.firstWaveId = state.rideWave?.id ?? null;
-      } else if (riding && state.mode === "RIDING") {
-        if (state.rideWave?.id !== rec.firstWaveId) rec.idChanges++;
-        const member = field.activeWavesAt(t).some((w) => w.id === rec.firstWaveId);
-        if (rec.memberPrev === true && !member) rec.memberGaps++;
-        rec.memberPrev = member;
-        const s = sampleWave(state.rideWave, state.locomotion.x, state.locomotion.z, t);
-        if (rec.prevFoam !== null) {
-          rec.maxFoamJump = Math.max(rec.maxFoamJump, Math.abs(s.foam - rec.prevFoam));
-          rec.maxHeightJump = Math.max(rec.maxHeightJump, Math.abs(s.height - rec.prevHeight));
+      }
+      if (riding) {
+        if (inRide) {
+          if (state.mode === "TAKEOFF") rec.takeoffFrames++;
+          else rec.ridingFramesMeasured++;
+          if (state.rideWave?.id !== rec.firstWaveId) rec.idChanges++;
+          const member = field.activeWavesAt(t).some((w) => w.id === rec.firstWaveId);
+          if (rec.memberPrev === true && !member) rec.memberGaps++;
+          rec.memberPrev = member;
+          const s = sampleWave(state.rideWave, state.locomotion.x, state.locomotion.z, t);
+          if (rec.prevFoam !== null) {
+            rec.maxFoamJump = Math.max(rec.maxFoamJump, Math.abs(s.foam - rec.prevFoam));
+            rec.maxHeightJump = Math.max(rec.maxHeightJump, Math.abs(s.height - rec.prevHeight));
+          }
+          rec.prevFoam = s.foam;
+          rec.prevHeight = s.height;
+          rec.minFaceFoam = Math.min(rec.minFaceFoam, s.face + s.foam);
+          rec.lastKickOut = state.riding?.kickOut != null;
+        } else {
+          rec.exitT = t;
+          rec.exitX = state.locomotion.x;
+          rec.exitZ = state.locomotion.z;
+          rides.push(rec);
+          riding = false;
+          break outer;
         }
-        rec.prevFoam = s.foam;
-        rec.prevHeight = s.height;
-        rec.minFaceFoam = Math.min(rec.minFaceFoam, s.face + s.foam);
-        rec.lastKickOut = state.riding?.kickOut != null;
-      } else if (riding) {
-        rec.exitT = t;
-        rec.exitX = state.locomotion.x;
-        rec.exitZ = state.locomotion.z;
-        rides.push(rec);
-        riding = false;
-        break outer;
       }
     }
   }
@@ -104,6 +116,8 @@ test("p08: the ridden wave never pops — one wave, no cull, gradual geometry un
   const rides = [...journey("good"), ...journey("exceptional")];
   assert.ok(rides.length >= 2, `got ${rides.length} rides`);
   for (const r of rides) {
+    assert.ok(r.ridingFramesMeasured > MIN_RIDING_FRAMES,
+      `${r.wave.quality}: only ${r.ridingFramesMeasured} RIDING frames measured (${r.takeoffFrames} TAKEOFF frames); journey did not ride`);
     assert.ok(r.exitT !== null, `${r.wave.quality} ride never reached a gentle end`);
     assert.equal(r.idChanges, 0, `${r.wave.quality}: the ridden wave was swapped mid-ride`);
     assert.equal(r.memberGaps, 0, `${r.wave.quality}: ridden wave culled from the field mid-ride`);
@@ -126,6 +140,8 @@ test("p08: closeout whitewater keeps travelling past the rider, decaying gradual
   const rides = [...journey("good"), ...journey("exceptional")];
   assert.ok(rides.length >= 2, `got ${rides.length} rides`);
   for (const r of rides) {
+    assert.ok(r.ridingFramesMeasured > MIN_RIDING_FRAMES,
+      `${r.wave.quality}: only ${r.ridingFramesMeasured} RIDING frames measured; journey did not ride`);
     const field = new WaveField(P, "naive-player");
     // Follow the spent closeout whitewater just behind the travelling break
     // front of the ridden wave (the front is where the foam is fresh; the

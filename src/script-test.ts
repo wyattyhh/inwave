@@ -685,10 +685,10 @@ function perfectWaveScenario(): ScenarioSpec {
       },
       {
         id: "look-right",
-        label: "15 look right (camera only)",
+        label: "15 look right (camera only, brief 0.3 s)",
         input: inputRight,
-        until: (s, phaseT) => phaseT >= 0.6 || s.mode !== "RIDING",
-        maxDuration: 0.65,
+        until: (s, phaseT) => phaseT >= 0.3 || s.mode !== "RIDING",
+        maxDuration: 0.35,
         expect: {
           state: (c) => ok(c.end.mode === "RIDING" && c.end.riding?.line === "shore", `expected RIDING on the automatic shore line, got ${c.end.mode} line=${c.end.riding?.line ?? "none"}`),
           heading: (c) => ok(Math.abs(shoreOffset(c.end.locomotion.yaw)) <= 0.35, `expected auto shore heading (never a shoulder carve), got yaw=${fmt(c.end.locomotion.yaw)} offset=${fmt(shoreOffset(c.end.locomotion.yaw))}`),
@@ -703,10 +703,10 @@ function perfectWaveScenario(): ScenarioSpec {
       },
       {
         id: "look-left",
-        label: "16 look left (camera only)",
+        label: "16 look left (camera only, brief 0.3 s)",
         input: inputLeft,
-        until: (s, phaseT) => phaseT >= 0.6 || s.mode !== "RIDING",
-        maxDuration: 0.65,
+        until: (s, phaseT) => phaseT >= 0.3 || s.mode !== "RIDING",
+        maxDuration: 0.35,
         expect: {
           state: (c) => ok(c.end.mode === "RIDING" && c.end.riding?.line === "shore", `expected RIDING on the automatic shore line, got ${c.end.mode} line=${c.end.riding?.line ?? "none"}`),
           heading: (c) => ok(Math.abs(shoreOffset(c.end.locomotion.yaw)) <= 0.35, `expected auto shore heading (never a cutback), got yaw=${fmt(c.end.locomotion.yaw)} offset=${fmt(shoreOffset(c.end.locomotion.yaw))}`),

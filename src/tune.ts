@@ -36,11 +36,13 @@ export const TUNE_GROUPS = [
   "The chase",
   "Distant shore",
   "Sound & light",
+  "Rider binding",
+  "Riding camera",
 ] as const;
 
 /** One-line "what this changes" under each group heading. */
 export const TUNE_GROUP_INFO: Readonly<Record<(typeof TUNE_GROUPS)[number], string>> = {
-  "Sets & rhythm": "How many waves arrive, how far apart, and how long the quiet spells last.",
+  "Sets & rhythm": "What share of arriving waves are clean, rideable walls rather than closeouts or weak swells.",
   "Wave shape": "What each wave is like: size, speed, and how long the rideable wall holds up.",
   "Sea & view": "Open-water swell motion, sun glitter, and render sharpness.",
   "Paddling & turning": "How fast you move, how long the turn hold takes, and how forgiving catching a wave feels.",
@@ -48,18 +50,27 @@ export const TUNE_GROUP_INFO: Readonly<Record<(typeof TUNE_GROUPS)[number], stri
   "The chase": "The automatic paddle once you have committed to a wave.",
   "Distant shore": "The shore, headland and island on the horizon.",
   "Sound & light": "Ocean volume, and how night and sunset look.",
+  "Rider binding": "How the rider locks to the moving peel: pocket target, zone edges and how hard each zone pushes back.",
+  "Riding camera": "Wave-frame riding camera framing, separately tuned for landscape and portrait screens.",
 };
 
 export const TUNE_CONTROLS: readonly TuneControl[] = [
   // Sets & rhythm
-  { key: "wavesPerSetMin", label: "Fewest waves in a set", group: "Sets & rhythm", min: 1, max: 8, step: 1, hint: "A set is a group of waves arriving together." },
-  { key: "wavesPerSetMax", label: "Most waves in a set", group: "Sets & rhythm", min: 1, max: 8, step: 1 },
-  { key: "waveGapMin", label: "Shortest gap between waves (s)", group: "Sets & rhythm", min: 1, max: 30, step: 0.5 },
+  { key: "wavesPerSetMin", label: "Fewest waves in a set", group: "Sets & rhythm", min: 1, max: 8, step: 1, hint: "Level 1: each set randomly holds this few waves." },
+  { key: "wavesPerSetMax", label: "Most waves in a set", group: "Sets & rhythm", min: 1, max: 8, step: 1, hint: "Level 1: each set randomly holds this many waves." },
+  { key: "waveGapMin", label: "Shortest gap between waves (s)", group: "Sets & rhythm", min: 1, max: 30, step: 0.5, hint: "Level 2: each wave inside a set lands at least this long after the last." },
   { key: "waveGapMax", label: "Longest gap between waves (s)", group: "Sets & rhythm", min: 1, max: 40, step: 0.5 },
-  { key: "lullMin", label: "Shortest lull between sets (s)", group: "Sets & rhythm", min: 5, max: 90, step: 1, hint: "The quiet spell while you wait for the next set." },
+  { key: "lullMin", label: "Shortest lull between sets (s)", group: "Sets & rhythm", min: 5, max: 90, step: 1, hint: "The quiet spell with no waves while you wait for the next set." },
   { key: "lullMax", label: "Longest lull between sets (s)", group: "Sets & rhythm", min: 5, max: 120, step: 1 },
+  { key: "setEnergyMin", label: "Weakest set energy", group: "Sets & rhythm", min: 0, max: 1, step: 0.05, hint: "Level 1: weak sets arrive small and mostly average; 0 lets dead sets through." },
+  { key: "setEnergyMax", label: "Strongest set energy", group: "Sets & rhythm", min: 0, max: 1, step: 0.05, hint: "Level 1: strong sets arrive taller with a better share of good waves." },
+  { key: "perWaveVariance", label: "Per-wave variance", group: "Sets & rhythm", min: 0, max: 1, step: 0.05, hint: "Level 2: how much each wave may differ from its set's size and energy." },
+  { key: "firstSetSize", label: "First set waves", group: "Sets & rhythm", min: 1, max: 8, step: 1, hint: "The opening set is fixed, good and identical on every seed." },
+  { key: "firstSetEnergy", label: "First set energy", group: "Sets & rhythm", min: 0.2, max: 1, step: 0.05, hint: "Height band and quality tilt of the guaranteed opening set." },
   { key: "goodWaveShare", label: "Share of good waves", group: "Sets & rhythm", min: 0, max: 1, step: 0.01, hint: "0 = almost every wave is weak; 1 = a dream session." },
   // Wave shape
+  { key: "coreWidthMin", label: "Shortest rideable core (m)", group: "Wave shape", min: 2, max: 60, step: 1, hint: "The peak core where the face is fully rideable before it eases into the shoulder." },
+  { key: "coreWidthMax", label: "Longest rideable core (m)", group: "Wave shape", min: 2, max: 80, step: 1 },
   { key: "peelAngleMin", label: "Least peel angle (deg)", group: "Wave shape", min: 0, max: 70, step: 1, hint: "Small angle = the wave closes out fast; large angle = a long open wall." },
   { key: "peelAngleMax", label: "Most peel angle (deg)", group: "Wave shape", min: 0, max: 75, step: 1 },
   { key: "peelSpeedMin", label: "Slowest peel speed (m/s)", group: "Wave shape", min: 0.2, max: 5, step: 0.1, hint: "How fast the unbroken wall travels down the line." },
@@ -97,7 +108,6 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   { key: "paddleSpeed", label: "Paddle speed (m/s)", group: "Paddling & turning", min: 0.4, max: 3.5, step: 0.05 },
   { key: "turnRate", label: "Turn speed (rad/s)", group: "Paddling & turning", min: 0.4, max: 3.5, step: 0.05 },
   { key: "catchGenerosity", label: "Catch forgiveness", group: "Paddling & turning", min: 0.5, max: 2, step: 0.05, hint: "How wide the window is for catching a wave." },
-  { key: "sitShuffleScale", label: "Seated shuffle speed", group: "Paddling & turning", min: 0.15, max: 1, step: 0.05, hint: "Small calm repositioning while sitting in the lineup." },
   { key: "pushOverHeight", label: "Turtle-roll threshold (m)", group: "Paddling & turning", min: 0.4, max: 3.5, step: 0.05, hint: "Oncoming waves taller than this flip you into the roll; smaller ones just wash over." },
   { key: "turnHold", label: "Turn hold (s)", group: "Paddling & turning", min: 0.3, max: 2.5, step: 0.05, hint: "Hold a pull-back this long to sit up and trigger the seated pivot turn." },
   // Looking around
@@ -125,6 +135,28 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   { key: "soundVolume", label: "Ocean volume", group: "Sound & light", min: 0, max: 1, step: 0.02, hint: "Only after the sound toggle is switched on." },
   { key: "nightLift", label: "Night brightness", group: "Sound & light", min: 0.7, max: 1.6, step: 0.02 },
   { key: "sunsetWarmth", label: "Sunset warmth", group: "Sound & light", min: 0.4, max: 1.6, step: 0.02 },
+  // Rider binding (Route 2)
+  { key: "peelBindStiffness", label: "Peel binding stiffness (1/s)", group: "Rider binding", min: 0, max: 3, step: 0.05, hint: "How strongly the rider is pulled toward the pocket target relative to the advancing peel. Higher = tighter lock, lower = more drift." },
+  { key: "peelBindMaxSpeed", label: "Max binding correction (m/s)", group: "Rider binding", min: 0, max: 5, step: 0.05, hint: "Speed cap on the binding pull so it never snaps the rider's position." },
+  { key: "peelBindIdleGrip", label: "Passive binding grip", group: "Rider binding", min: 0, max: 0.6, step: 0.01, hint: "Grip the rider keeps without carving or trimming. Low values let an idle rider drift back into the tail." },
+  { key: "peelPocketOffset", label: "Pocket target ahead of peel (m)", group: "Rider binding", min: 0, max: 16, step: 0.1, hint: "Where the binding tries to hold the rider relative to the breaking front." },
+  { key: "zonePocketEnd", label: "Pocket ends ahead (m)", group: "Rider binding", min: 1, max: 20, step: 0.1, hint: "Distance ahead of the peel where the pocket power zone fades into the shoulder." },
+  { key: "zoneTailBehind", label: "Tail starts behind peel (m)", group: "Rider binding", min: 0, max: 5, step: 0.05, hint: "How far behind the breaking front counts as broken-water tail." },
+  { key: "zoneBlendWidth", label: "Zone blend width (m)", group: "Rider binding", min: 0.2, max: 6, step: 0.1, hint: "Softness of the pocket / shoulder / tail transitions." },
+  { key: "zonePocketSpeedGain", label: "Pocket speed bonus (m/s)", group: "Rider binding", min: 0, max: 1.5, step: 0.02, hint: "Extra drive in the pocket power zone." },
+  { key: "zoneShoulderSpeedDrag", label: "Shoulder drag (m/s)", group: "Rider binding", min: 0, max: 1.5, step: 0.02, hint: "Speed lost on the weaker, flatter shoulder." },
+  { key: "zoneTailSpeedDrag", label: "Tail drag (m/s)", group: "Rider binding", min: 0, max: 6, step: 0.05, hint: "Speed lost in the broken whitewater behind the peel." },
+  { key: "zoneShoulderGrip", label: "Shoulder edge grip", group: "Rider binding", min: 0.2, max: 1, step: 0.01, hint: "Rail bite and control authority on the shoulder (1 = same as pocket)." },
+  { key: "zoneTailGrip", label: "Tail edge grip", group: "Rider binding", min: 0, max: 1, step: 0.01, hint: "Rail bite and control left in the broken tail." },
+  // Riding camera (Route 2)
+  { key: "camLookAheadLandscape", label: "Landscape look-ahead (m)", group: "Riding camera", min: 2, max: 24, step: 0.25, hint: "How far ahead along the peel the landscape riding camera aims." },
+  { key: "camLookAheadPortrait", label: "Portrait look-ahead (m)", group: "Riding camera", min: 2, max: 18, step: 0.25, hint: "How far ahead along the peel the portrait riding camera aims." },
+  { key: "camZoomLandscape", label: "Landscape zoom (x)", group: "Riding camera", min: 0.75, max: 1.35, step: 0.01, hint: "Above 1 zooms in (narrower field of view); below 1 shows more wave." },
+  { key: "camZoomPortrait", label: "Portrait zoom (x)", group: "Riding camera", min: 0.75, max: 1.35, step: 0.01, hint: "Above 1 zooms in (narrower field of view); below 1 shows more wave." },
+  { key: "camDampingLandscape", label: "Landscape follow damping (s)", group: "Riding camera", min: 0.03, max: 0.8, step: 0.01, hint: "Smoothing time for the camera yaw/pitch/zoom; higher = softer follow." },
+  { key: "camDampingPortrait", label: "Portrait follow damping (s)", group: "Riding camera", min: 0.03, max: 0.8, step: 0.01, hint: "Smoothing time for the camera yaw/pitch/zoom; higher = softer follow." },
+  { key: "camSafeMarginLandscape", label: "Landscape safe margin", group: "Riding camera", min: 0.55, max: 0.95, step: 0.01, hint: "How much of the frame (fraction from centre) the rider, pocket and upcoming face must stay inside." },
+  { key: "camSafeMarginPortrait", label: "Portrait safe margin", group: "Riding camera", min: 0.55, max: 0.95, step: 0.01, hint: "How much of the frame (fraction from centre) the rider, pocket and upcoming face must stay inside." },
 ];
 
 export function missingTuneKeys(params: Params = DEFAULT_PARAMS): (keyof Params)[] {

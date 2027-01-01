@@ -8,8 +8,8 @@ import { wrapAngle } from "../src/state-machine.ts";
 import { createWave, sampleWave, waveCrestZ, waveSpeed } from "../src/wave.ts";
 
 // Owner supplement (Wyatt): over-turning is the only way to deliberately
-// leave a ride. Hold left/right (camera-only for the first RIDE.steerLookOnly
-// seconds), let the board nose pass RIDE.kickoutExitAngle off the ride line
+// leave a ride. Hold left/right past RIDE.steerAngleMin (36 deg) (camera-only
+// for the first RIDE.steerLookOnly 0.35 s), let the board nose pass RIDE.kickoutExitAngle off the ride line
 // (2.0 rad = 114.6 deg, inside the 110-130 deg band) and keep holding through
 // the RIDE.kickoutGrace window while the readable cue (lean + rail spray)
 // builds: only then is the kick-out confirmed. Inside the grace, releasing
@@ -192,9 +192,15 @@ test("exit angle is calibrated in the 110-130 degree band and brief looks never 
   const deg = (RIDE.kickoutExitAngle * 180) / Math.PI;
   assert.ok(deg >= 110 && deg <= 130, `exit angle ${deg.toFixed(1)} deg inside 110-130`);
   assert.ok(RIDE.kickoutGrace >= 0.45 && RIDE.kickoutGrace <= 0.6, `grace ${RIDE.kickoutGrace}s ~0.5s`);
-  assert.ok(RIDE.steerLookOnly >= RIDE.kickoutGrace, "camera-only look window is at least the grace");
+  assert.ok(
+    RIDE.steerLookOnly >= 0.3 && RIDE.steerLookOnly <= 0.4,
+    `sustained-look onset ${RIDE.steerLookOnly}s ~0.35s`,
+  );
+  const angleDeg = (RIDE.steerAngleMin * 180) / Math.PI;
+  assert.ok(angleDeg >= 35 && angleDeg <= 40, `threshold look angle ${angleDeg.toFixed(1)} deg outside 35-40`);
 
-  // A brief look only moves the head glance: board, line and carve untouched.
+  // A brief look (0.3 s < steerLookOnly 0.35 s) only moves the head glance:
+  // board, line and carve untouched.
   const wave = makeWave();
   for (const frame of [right(), left()]) {
     const a = startRide(wave);
@@ -203,7 +209,7 @@ test("exit angle is calibrated in the 110-130 degree band and brief looks never 
     let twin = b.state;
     let t = a.t;
     let tTwin = b.t;
-    for (let i = 0; i < 27; i++) {
+    for (let i = 0; i < 18; i++) {
       s = stepSurfer(s, frame, DT, t, a.field, DEFAULT_PARAMS).state;
       twin = stepSurfer(twin, idle(), DT, tTwin, b.field, DEFAULT_PARAMS).state;
       t += DT;
@@ -242,25 +248,48 @@ test("below the exit angle a carve or cutback never starts a kick-out and never 
 
 test("re-centring inside the grace cancels the kick-out and the rider keeps riding", () => {
   // Release just after the nose passes the exit angle (inside the 0.5 s grace).
-  const cancelled = simulate({ drag: "right", releaseAfterCross: 0.2, maxT: 4.6 });
+  // Observe for several seconds: a real save must also recover the face, not
+  // merely delay lost-face until after the old 4.6 s cut-off.
+  const cancelled = simulate({ drag: "right", releaseAfterCross: 0.2, maxT: 9 });
   assert.ok(cancelled.firstOverT > 0, "the nose did pass the exit angle");
   assert.ok(cancelled.graceCueMax > 0.15, `the readable cue had started (${cancelled.graceCueMax})`);
   assert.equal(cancelled.kickSeen, false, "releasing inside the grace never confirms a kick-out");
   assert.equal(cancelled.exit, null, "no exit at all - the ride continues");
   assert.equal(cancelled.state.mode, "RIDING", "still up and riding after the cancel");
-  // Every frame after the release stays RIDING for at least a second.
+  // Every frame after the release stays RIDING for at least a second, and the
+  // ride is still alive and back on the face well beyond the lost-face grace.
   const releaseT = cancelled.firstOverT + 0.2;
   const after = cancelled.rows.filter((r) => r.t >= releaseT && r.t <= releaseT + 1.0);
   assert.ok(after.length > 20 && after.every((r) => r.mode === "RIDING"), "riding continues after re-centring");
+  const extended = cancelled.rows.filter((r) => r.t >= releaseT + 2.0);
+  assert.ok(extended.length > 60 && extended.every((r) => r.mode === "RIDING"), "still riding >2 s after releasing");
+  const last = cancelled.rows[cancelled.rows.length - 1];
+  assert.ok(last.riding.facePos > 0.15, `recovered onto the wave face (facePos ${last.riding.facePos.toFixed(2)})`);
 
   // Dragging the other way inside the grace cancels too.
-  const reversed = simulate({ drag: "right", oppositeAfterCross: 0.1, oppositeFor: 0.15, maxT: 4.4 });
+  const reversed = simulate({ drag: "right", oppositeAfterCross: 0.1, oppositeFor: 0.15, maxT: 9 });
   assert.equal(reversed.kickSeen, false, "reversing the look inside the grace cancels");
   assert.equal(reversed.exit, null, "no kick-out after the reversal");
   assert.equal(reversed.state.mode, "RIDING");
   const tRev = reversed.firstOverT + 0.3;
   const revRows = reversed.rows.filter((r) => r.t >= tRev && r.t <= tRev + 0.8);
   assert.ok(revRows.every((r) => r.mode === "RIDING"), "riding continues after reversing");
+  assert.ok(reversed.rows[reversed.rows.length - 1].riding.facePos > 0.15, "reversal recovered onto the face");
+});
+
+test("grace cancel saves the ride for every release timing in the 0-0.45 s window", () => {
+  for (const delay of [0, 0.1, 0.2, 0.3, 0.45]) {
+    const sim = simulate({ drag: "right", releaseAfterCross: delay, maxT: 9 });
+    const releaseT = sim.firstOverT + delay;
+    const extended = sim.rows.filter((r) => r.t >= releaseT + 2.0);
+    assert.ok(extended.length > 60, `delay ${delay}s: observation window >2 s`);
+    assert.ok(extended.every((r) => r.mode === "RIDING"), `delay ${delay}s: still RIDING >2 s after release`);
+    assert.equal(sim.kickSeen, false, `delay ${delay}s: no kick-out confirmed`);
+    assert.equal(sim.exit, null, `delay ${delay}s: no exit after the cancelled over-turn`);
+    assert.equal(sim.state.mode, "RIDING", `delay ${delay}s: still riding`);
+    const last = sim.rows[sim.rows.length - 1];
+    assert.ok(last.riding.facePos > 0.15, `delay ${delay}s: back on the wave face (${last.riding.facePos.toFixed(2)})`);
+  }
 });
 
 for (const drag of ["right", "left"]) {

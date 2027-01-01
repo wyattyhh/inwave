@@ -30,6 +30,11 @@ import {
   type RideDynamicsParams,
 } from "./params.ts";
 import { SHORE_YAW, wrapAngle } from "./state-machine.ts";
+import {
+  stepRiderBinding,
+  type RideZone,
+  type ZoneBlend,
+} from "./rider-binding.ts";
 
 export type RideLine = "shoulder" | "shore" | "cutback";
 export type RideExit = "wave-done" | "off-shoulder" | "cutback-exit" | "lost-face" | "kick-out" | null;
@@ -97,17 +102,30 @@ export const RIDE = {
   maxSpeed: 9.5,
   // --- Owner supplement: over-turn = deliberate kick out -------------------
   /**
-   * Continuous lateral hold (s) that only sways the camera/glance before the
-   * board starts carving. A brief look stays camera-only; a sustained hold
-   * turns the board ("look where you go" comes back into play).
+   * Continuous lateral look (s) past steerAngleMin that only sways the
+   * camera/glance before the board starts carving. A brief look stays
+   * camera-only; a sustained hold turns the board ("look where you go" comes
+   * back into play). Owner spec: onset ~0.35 s past a ~35-40 deg look.
    */
-  steerLookOnly: 0.6,
-  /** Minimum |steerInput| that counts as holding a turn. */
+  steerLookOnly: 0.35,
+  /**
+   * Minimum lateral look angle off the ride line (rad) for a held look to
+   * count as a sustained turn. 36 deg = 0.628 rad: a softer look (e.g. a
+   * casual glance below 35 deg) stays camera-only no matter how long it is
+   * held, while the ~37 deg probe look engages after steerLookOnly.
+   */
+  steerAngleMin: (36 * Math.PI) / 180,
+  /** Minimum |steerInput| that counts as holding a turn (noise floor). */
   steerHoldMin: 0.3,
   /** Commanded carve angle off the ride line after 1 s of hold (rad). */
   turnMax: 2.42,
-  /** Seconds the held-turn command takes to ramp from 0 to turnMax (s). */
-  turnRamp: 0.95,
+  /**
+   * Seconds the held-turn command takes to ramp from 0 to turnMax (s).
+   * Onset moved earlier to 0.35 s; the ramp is lengthened so the full carve
+   * still lands at ~1.55 s (0.35 + 1.2) as before (0.6 + 0.95), keeping the
+   * carve gentle and the below-exit trajectory unchanged.
+   */
+  turnRamp: 1.2,
   /** Slew limit of the carve command so a release never snaps the target (rad/s). */
   steerSlew: 2.2,
   /** Extra board-side lag behind the body's carve target (s). */
@@ -133,6 +151,21 @@ export const RIDE = {
   kickoutMaxTime: 4.0,
   /** Cue blend time constant (s). */
   cueTau: 0.12,
+  /**
+   * Cancelled over-turn recovery (owner spec: re-centring inside the grace
+   * cancels the exit and the ride continues). Once the nose has crossed the
+   * exit angle and the player releases/re-centres before confirmation, the
+   * board must be actively unwound back onto the auto line and the rider
+   * pumped back onto the face instead of coasting over the back into
+   * lost-face. The recovery is bounded; afterwards normal gentle exits resume.
+   */
+  recoverTime: 4.5,
+  /** Faster carve-command unwind while recovering from a cancelled over-turn (rad/s). */
+  recoverSlew: 5.5,
+  /** Shorter board-follow lag while recovering so the nose returns promptly (s). */
+  recoverBoardLag: 0.14,
+  /** Front-foot pump speed bonus while recovering back onto the face (m/s). */
+  recoverSpeedBonus: 3.5,
 } as const;
 
 export interface RideState {
@@ -196,6 +229,41 @@ export interface RideState {
   kickOut: { dir: number; time: number } | null;
   /** Seconds since RIDING started. */
   elapsed: number;
+  // --- Route 2: peel-relative binding + zone state -------------------------
+  /** Rider offset ahead (+) / behind (-) of the tracked peel front (m). */
+  peelOffset: number;
+  /** peelOffset normalised by the wave shoulder length. */
+  peelOffsetNorm: number;
+  /** Tracked breaking-front position along the peel axis (m, -1 before init). */
+  peelFrontAlong: number;
+  /** Absolute wave time of the last tracked front update. */
+  peelLastT: number;
+  /** Peel speed used for the last front integration interval (m/s). */
+  peelLastPeelSpeed: number;
+  /** Peel progression along the shoulder 0..1. */
+  peelProgress: number;
+  /** Height on the face: metres shoreward of the crest line. */
+  faceHeightM: number;
+  /** Current ride zone relative to the peel (pocket/shoulder/tail). */
+  zone: RideZone;
+  /** Smoothly blended zone weights (sum to 1). */
+  zoneBlend: ZoneBlend;
+  /** Blended edge grip 0..1 from the current zone. */
+  zoneGrip: number;
+  /** Blended steering/control authority 0..1 from the current zone. */
+  zoneControl: number;
+  /** Blended feedback/score factor 0..1 (pocket best, tail worst). */
+  zoneScore: number;
+  /** Additive zone speed effect (m/s) applied this step. */
+  zoneSpeed: number;
+  /** 0..1 binding engagement this step (0 when cutback/kick-out). */
+  bindingGate: number;
+  /** True while the peel binding is actively holding the rider. */
+  bindingActive: boolean;
+  /** Seconds left in the post-cancel recovery window (0 when riding normally). */
+  recoverTime: number;
+  /** World-x displacement along the peel to apply this step (m). */
+  bindingDelta: number;
 }
 
 export interface RideContext {
@@ -258,6 +326,23 @@ export function createRideState(t = 0): RideState {
     // Elapsed ride time starts at zero when RIDING begins; the caller's
     // absolute clock time `t` must never leak into the ride timer.
     elapsed: 0,
+    peelOffset: 0,
+    peelOffsetNorm: 0,
+    peelFrontAlong: -1,
+    peelLastT: Number.isFinite(t) ? t : 0,
+    peelLastPeelSpeed: 0,
+    peelProgress: 0,
+    faceHeightM: 0,
+    zone: "pocket",
+    zoneBlend: { pocket: 1, shoulder: 0, tail: 0 },
+    zoneGrip: 1,
+    zoneControl: 1,
+    zoneScore: 1,
+    zoneSpeed: 0,
+    bindingGate: 0,
+    bindingActive: false,
+    bindingDelta: 0,
+    recoverTime: 0,
   };
 }
 
@@ -452,24 +537,65 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
         overturnCue: Number.isFinite(prev.overturnCue) ? prev.overturnCue : 0,
         kickOut: prev.kickOut ?? null,
         elapsed,
+        peelOffset: 0,
+        peelOffsetNorm: 0,
+        peelFrontAlong: -1,
+        peelLastT: ctx.t,
+        peelLastPeelSpeed: 0,
+        peelProgress: 0,
+        faceHeightM: 0,
+        zone: "tail",
+        zoneBlend: { pocket: 0, shoulder: 0, tail: 1 },
+        zoneGrip: 0,
+        zoneControl: 0,
+        zoneScore: 0,
+        zoneSpeed: 0,
+        bindingGate: 0,
+        bindingActive: false,
+        bindingDelta: 0,
+        recoverTime: Number.isFinite(prev.recoverTime) ? prev.recoverTime : 0,
       },
       exit: "wave-done",
     };
   }
 
   const peelDir = wave.peelDir >= 0 ? 1 : -1;
-  const frontAlong = clamp(
-    Math.max(wave.peelSpeed, 0.05) * (ctx.t - wave.breakStart),
-    0,
-    wave.shoulderLength,
-  );
-  const along = peelDir * (ctx.x - wave.peakX);
   const shoulderLen = Math.max(wave.shoulderLength, 1);
+  const peelSpeed = Math.max(wave.peelSpeed, 0.05);
+  const prevBindingState = Number.isFinite(prev.peelFrontAlong) && prev.peelFrontAlong >= 0
+    ? {
+      frontAlong: prev.peelFrontAlong,
+      lastT: Number.isFinite(prev.peelLastT) ? prev.peelLastT : ctx.t,
+      lastPeelSpeed: Number.isFinite(prev.peelLastPeelSpeed) && prev.peelLastPeelSpeed > 0
+        ? prev.peelLastPeelSpeed
+        : peelSpeed,
+      zone: (prev.zone ?? "pocket") as RideZone,
+    }
+    : null;
+  const bindingBase = stepRiderBinding(prevBindingState, {
+    dt,
+    wave,
+    x: ctx.x,
+    z: ctx.z,
+    yaw: ctx.yaw,
+    t: ctx.t,
+    params: ctx.params,
+    rail: Number.isFinite(prev.rail) ? clamp(prev.rail, 0, 1) : 0,
+    trim,
+    cutback: false,
+    unbind: false,
+  });
+  const frontAlong = bindingBase.frontAlong;
+  const along = peelDir * (ctx.x - wave.peakX);
   // Position across the currently rideable wall: 0 at the breaking-front
   // pocket, 1 at the shoulder end. The wall shrinks as the front peels, so
   // normalise by the remaining distance rather than the original length.
   const remainingShoulder = Math.max(shoulderLen - frontAlong, 1e-3);
   const shoulderPos = clamp((along - frontAlong) / remainingShoulder, 0, 1);
+  const zoneGripNow = bindingBase.grip;
+  const zoneControlNow = bindingBase.control;
+  const zoneScoreNow = bindingBase.score;
+  const zoneSpeedNow = bindingBase.zoneSpeed;
 
   // Downhill slope of the shared analytic face in the shoreward direction.
   const eps = 0.8;
@@ -519,13 +645,20 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   let boardTurn = Number.isFinite(prev.boardTurn) ? prev.boardTurn : prevTurnOffset;
   let overAngle = 0;
   let overTime = prevOverTime;
+  let recoverTime = Number.isFinite(prev.recoverTime) && prev.recoverTime > 0 ? prev.recoverTime - dt : 0;
   let turning = false;
   let line: RideLine;
   let targetYaw: number;
 
   if (hasSteerInput) {
-    // A hold only counts while the same side keeps at least steerHoldMin.
-    const side = Math.abs(steerValue) >= RIDE.steerHoldMin ? Math.sign(steerValue) : 0;
+    // A hold only counts while the same side keeps a look past steerAngleMin
+    // (36 deg off the ride line) and at least steerHoldMin. Softer looks stay
+    // camera-only no matter how long they are held.
+    const lookAngle = Math.abs(wrapAngle(gazeYaw - SHORE_YAW));
+    const side =
+      Math.abs(steerValue) >= RIDE.steerHoldMin && lookAngle >= RIDE.steerAngleMin
+        ? Math.sign(steerValue)
+        : 0;
     if (side !== 0 && side === steerDir) steerHold += dt;
     else if (side !== 0) {
       steerDir = side;
@@ -556,11 +689,14 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
       // holding it further is what carries the nose past the exit angle.
       turnCmd = steerDir * RIDE.turnMax * ramp;
     }
-    const maxSlew = RIDE.steerSlew * dt;
+    const maxSlew = (recoverTime > 0 ? RIDE.recoverSlew : RIDE.steerSlew) * dt;
     turnOffset = prevTurnOffset + clamp(turnCmd - prevTurnOffset, -maxSlew, maxSlew);
     // The board follows the carve command with one more lag than the body,
-    // so the rider's torso turns first and the board swings after it.
-    boardTurn = boardTurn + (turnOffset - boardTurn) * (1 - Math.exp(-dt / RIDE.boardYawLag));
+    // so the rider's torso turns first and the board swings after it. During
+    // a cancelled over-turn recovery the board follows faster so the nose
+    // comes back onto the face instead of coasting over the back.
+    const boardLag = recoverTime > 0 ? RIDE.recoverBoardLag : RIDE.boardYawLag;
+    boardTurn = boardTurn + (turnOffset - boardTurn) * (1 - Math.exp(-dt / boardLag));
 
     // Board nose off the ride line: this is what actually crosses the exit
     // angle (the nose, not the target), so inertia is honoured.
@@ -568,8 +704,15 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     overAngle = Math.abs(noseOff);
 
     // Grace: the nose must stay past the exit angle while the same-side
-    // lateral look is still held. Re-centring or releasing cancels the exit.
-    const heldSide = steerDir !== 0 && Math.abs(steerValue) >= RIDE.steerHoldMin ? steerDir : 0;
+    // lateral look is still held. Re-centring, releasing, or easing the look
+    // below steerAngleMin cancels the exit.
+    const lookAngleNow = Math.abs(wrapAngle(gazeYaw - SHORE_YAW));
+    const heldSide =
+      steerDir !== 0 &&
+      Math.abs(steerValue) >= RIDE.steerHoldMin &&
+      lookAngleNow >= RIDE.steerAngleMin
+        ? steerDir
+        : 0;
     const pastExit = overAngle >= RIDE.kickoutExitAngle &&
       heldSide !== 0 &&
       Math.sign(noseOff) === heldSide;
@@ -577,6 +720,23 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
       if (pastExit) overTime = overTime + dt;
       else if (overAngle < RIDE.kickoutExitAngle - RIDE.kickoutHysteresis || heldSide === 0) {
         overTime = 0;
+      }
+      // Cancelled over-turn (owner spec): the nose had crossed the exit
+      // angle in the grace window and the player released/re-centred/reversed
+      // before confirmation. Start a bounded recovery so the board unwinds
+      // and rejoins the face rather than coasting over the back into
+      // lost-face.
+      const cancelledSide =
+        heldSide === 0 ||
+        (Math.sign(noseOff) !== 0 && heldSide !== Math.sign(noseOff));
+      if (
+        !kickOut &&
+        !prev.kickOut &&
+        prevOverTime > 0 &&
+        cancelledSide &&
+        prev.overAngle >= RIDE.kickoutExitAngle - RIDE.kickoutHysteresis
+      ) {
+        recoverTime = RIDE.recoverTime;
       }
       if (overTime >= RIDE.kickoutGrace) {
         kickOut = { dir: heldSide !== 0 ? heldSide : (Math.sign(noseOff) || 1), time: 0 };
@@ -633,7 +793,14 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
 
   // Rail: a carving edge across the face bites (engaged rail) and holds
   // momentum; pointing straight to shore leaves the rail flat (no grip).
-  const railTarget = line === "cutback" ? 1 : clamp(steerMag, 0, 1);
+  // Recovering from a cancelled over-turn never lets a tail-zone grip
+  // collapse take away the steering authority needed to rejoin the face.
+  const cancelRecovering = hasSteerInput && kickOut === null && recoverTime > 0;
+  const recoveryGripFloor = clamp(ctx.params.zoneShoulderGrip, 0, 1);
+  const effectiveZoneGrip = cancelRecovering
+    ? Math.max(zoneGripNow, recoveryGripFloor)
+    : zoneGripNow;
+  const railTarget = (line === "cutback" ? 1 : clamp(steerMag, 0, 1)) * effectiveZoneGrip;
   const prevRail = Number.isFinite(prev.rail) ? prev.rail : 0;
   const railTau = railTarget > prevRail ? RIDE.railTauUp : RIDE.railTauDown;
   const rail = prevRail + (railTarget - prevRail) * (1 - Math.exp(-dt / railTau));
@@ -693,17 +860,22 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   const railDrive = rail * aligned * RIDE.railDriveGain;
   const momentumLoss = (1 - momentum) * RIDE.momentumLoss;
   const skid = clamp(Math.abs(gazeLead) * RIDE.skidGain * (1 - 0.65 * rail), 0, 0.8);
-  const rawWithCarve = speedTerms.raw + railDrive - momentumLoss - skid;
+  // A cancelled over-turn is not punished by binding zone speed drag (e.g.
+  // the tail drag): during the bounded recovery window negative zone speed is
+  // suppressed so the pump can actually return the rider onto the face.
+  const effectiveZoneSpeed = cancelRecovering ? Math.max(0, zoneSpeedNow) : zoneSpeedNow;
+  const rawWithCarve = speedTerms.raw + effectiveZoneSpeed + railDrive - momentumLoss - skid;
   // A deeply over-turned rail scrubs speed hard: the board bites and stalls
   // on the face while the rider reads the cue, so the kick-out climb only
   // starts once the turn is confirmed.
-  const overScrub = hasSteerInput && !kickOut && turning
+  const overScrub = hasSteerInput && !kickOut && recoverTime <= 0 && turning
     ? smoothstep(1.0, RIDE.kickoutExitAngle - 0.1, overAngle)
     : 0;
   const carvedSpeed = rawWithCarve * (1 - 0.8 * overScrub);
+  const recoveredSpeed = carvedSpeed + (hasSteerInput && !kickOut && recoverTime > 0 ? RIDE.recoverSpeedBonus : 0);
   const scaledTarget = line === "cutback"
-    ? carvedSpeed * dynamics.cutbackSpeedScale
-    : carvedSpeed;
+    ? recoveredSpeed * dynamics.cutbackSpeedScale
+    : recoveredSpeed;
   const targetSpeed = clamp(scaledTarget, dynamics.minSpeed, dynamics.maxSpeed);
 
   // Gentle exit conditions. Live steering (owner supplement): an ordinary
@@ -718,7 +890,24 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   const face = Number.isFinite(sample.face) ? clamp(sample.face, 0, 1) : 0;
   const cutbackTime = line === "cutback" ? prev.cutbackTime + dt : 0;
   const overGuard = hasSteerInput &&
-    (kickOut !== null || (turning && overAngle >= RIDE.kickoutExitAngle - RIDE.kickoutHysteresis));
+    (kickOut !== null ||
+      recoverTime > 0 ||
+      (turning && overAngle >= RIDE.kickoutExitAngle - RIDE.kickoutHysteresis));
+  // Final binding step with this frame's actual rail bite / line / kick-out
+  // state: a cutback releases the spring and a kick-out unbinds completely.
+  const binding = stepRiderBinding(prevBindingState, {
+    dt,
+    wave,
+    x: ctx.x,
+    z: ctx.z,
+    yaw: ctx.yaw,
+    t: ctx.t,
+    params: ctx.params,
+    rail,
+    trim,
+    cutback: line === "cutback",
+    unbind: kickOut !== null || overGuard,
+  });
   const caught =
     !overGuard &&
     line !== "cutback" &&
@@ -735,9 +924,11 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     exit = "wave-done";
   } else if (kickOut) {
     // Kick out: the nose carries over the shoulder/back and the rider lies
-    // down only once the board is on the calm water behind the crest.
+    // down only once the board is on the calm water behind the crest. Always
+    // keep at least one confirmed-kick frame so the readable cue settles
+    // before the lie-down.
     const behindCrest = waveCrestZ(wave, ctx.t) - ctx.z;
-    if (behindCrest >= RIDE.kickoutBehind || kickOut.time >= RIDE.kickoutMaxTime) {
+    if (kickOut.time > 0 && (behindCrest >= RIDE.kickoutBehind || kickOut.time >= RIDE.kickoutMaxTime)) {
       exit = "kick-out";
     }
   } else if (overGuard) {
@@ -816,6 +1007,23 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
       overturnCue,
       kickOut,
       elapsed,
+      peelOffset: binding.peelOffset,
+      peelOffsetNorm: binding.peelOffsetNorm,
+      peelFrontAlong: binding.frontAlong,
+      peelLastT: ctx.t,
+      peelLastPeelSpeed: peelSpeed,
+      peelProgress: binding.peelProgress,
+      faceHeightM: binding.faceHeightM,
+      zone: binding.zone,
+      zoneBlend: binding.zoneBlend,
+      zoneGrip: binding.grip,
+      zoneControl: binding.control,
+      zoneScore: binding.score,
+      zoneSpeed: binding.zoneSpeed,
+      bindingGate: binding.gate,
+      bindingActive: binding.active,
+      bindingDelta: binding.deltaAlong,
+      recoverTime,
     },
     exit,
   };

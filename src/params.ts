@@ -3,13 +3,24 @@
 // edits a live copy, and frozen defaults are committed here.
 
 export interface Params {
-  // Set rhythm
+  // Set rhythm (drives the two-level set generator: level 1 draws the set,
+  // level 2 draws each wave inside it)
   wavesPerSetMin: number;
   wavesPerSetMax: number;
   waveGapMin: number; // seconds between waves inside a set
   waveGapMax: number;
-  lullMin: number; // seconds between sets
+  lullMin: number; // seconds of calm between sets
   lullMax: number;
+  // Two-level set randomness
+  setEnergyMin: number; // 0..1, weakest level-1 set-energy draw
+  setEnergyMax: number; // 0..1, strongest level-1 set-energy draw
+  perWaveVariance: number; // 0..1, how far each wave may deviate around its set values
+  // Rideable width core (distinct from the total/shoulder width)
+  coreWidthMin: number; // metres the full-quality rideable core holds past the peak
+  coreWidthMax: number;
+  // First set after start/reset: fixed, deterministic, guaranteed good
+  firstSetSize: number; // waves in the fixed opening set
+  firstSetEnergy: number; // 0..1 energy of the fixed opening set
   // Wave generation
   goodWaveShare: number; // 0..1, waves in the good + exceptional classes
   swellHeightM: number; // metres, forecast significant wave height (Hs)
@@ -47,8 +58,6 @@ export interface Params {
   // Atmosphere readability (live-tunable; defaults neutral 1)
   nightLift: number; // night sea/face/foam brightness multiplier
   sunsetWarmth: number; // dusk warmth multiplier
-  // Sitting shuffle (manual positioning while seated facing the sea)
-  sitShuffleScale: number; // fraction of paddleSpeed used for calm seated shuffles
   // Auto catch-paddle + angled takeoff + look-back glance
   glanceMaxYaw: number; // radians; cap on the look-back glance (~115 deg)
   glanceBias: number; // radians; automatic head bias toward the nearest wave peak
@@ -75,6 +84,28 @@ export interface Params {
   islandSize: number; // scale of the island silhouette
   landmarkHaze: number; // 0..1 haze blend toward the horizon colour
   landmarkLights: number; // 0..1 night window / lighthouse light strength
+  // --- Route 2: peel-relative rider binding + zone effects ---------------
+  peelBindStiffness: number; // 1/s, spring rate pulling the rider toward the pocket offset
+  peelBindMaxSpeed: number; // m/s cap on the binding correction so it never snaps
+  peelBindIdleGrip: number; // 0..1 passive grip floor; idle riders still fall into the tail
+  peelPocketOffset: number; // metres ahead of the peel front the binding targets
+  zonePocketEnd: number; // metres ahead of peel where pocket fades into shoulder
+  zoneTailBehind: number; // metres behind peel where tail/broken water begins
+  zoneBlendWidth: number; // metres of smooth blending across each zone boundary
+  zonePocketSpeedGain: number; // m/s bonus in the pocket
+  zoneShoulderSpeedDrag: number; // m/s drag on the flatter shoulder
+  zoneTailSpeedDrag: number; // m/s drag in the whitewater tail
+  zoneShoulderGrip: number; // 0..1 edge grip on the shoulder
+  zoneTailGrip: number; // 0..1 edge grip in the tail
+  // --- Route 2: wave-frame riding camera (portrait / landscape) --------
+  camLookAheadLandscape: number; // metres ahead along the peel in landscape
+  camLookAheadPortrait: number; // metres ahead along the peel in portrait
+  camZoomLandscape: number; // zoom multiplier (>1 narrower FOV), landscape
+  camZoomPortrait: number; // zoom multiplier (>1 narrower FOV), portrait
+  camDampingLandscape: number; // follow damping time constant (s), landscape
+  camDampingPortrait: number; // follow damping time constant (s), portrait
+  camSafeMarginLandscape: number; // NDC safe margin fraction, landscape (0..1)
+  camSafeMarginPortrait: number; // NDC safe margin fraction, portrait (0..1)
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -82,8 +113,23 @@ export const DEFAULT_PARAMS: Params = {
   wavesPerSetMax: 5,
   waveGapMin: 8,
   waveGapMax: 14,
-  lullMin: 20,
-  lullMax: 45,
+  lullMin: 18,
+  lullMax: 38,
+  // Level 1 draws each set's energy inside this band; level 2 jitters every
+  // wave around the set values. Defaults keep the long-run Rayleigh height
+  // statistics and good-wave share at their configured targets.
+  setEnergyMin: 0.05,
+  setEnergyMax: 0.95,
+  perWaveVariance: 0.5,
+  // Rideable core: defaults average ~0.74 x the shoulder-length band, matching
+  // the legacy wall-hold taper (WAVE_SHAPE.wallHoldAhead) so the rendered wall
+  // reads the same as before the core became explicit state.
+  coreWidthMin: 10,
+  coreWidthMax: 38,
+  // The opening experience is reliable: a fixed 4-wave good set arrives with
+  // no lull and no randomness.
+  firstSetSize: 4,
+  firstSetEnergy: 0.85,
   goodWaveShare: 0.35,
   swellHeightM: 1.2,
   periodS: 9,
@@ -120,7 +166,6 @@ export const DEFAULT_PARAMS: Params = {
   soundVolume: 0.35,
   nightLift: 1,
   sunsetWarmth: 1,
-  sitShuffleScale: 0.55,
   glanceMaxYaw: 2.0,
   glanceBias: 0.22,
   chaseAngleMax: Math.PI / 6, // 30 deg reference cap for the 7'8 funboard
@@ -138,6 +183,26 @@ export const DEFAULT_PARAMS: Params = {
   islandSize: 0.9,
   landmarkHaze: 0.72,
   landmarkLights: 0.85,
+  peelBindStiffness: 1.2,
+  peelBindMaxSpeed: 2.4,
+  peelBindIdleGrip: 0.12,
+  peelPocketOffset: 4.8,
+  zonePocketEnd: 7.0,
+  zoneTailBehind: 1.0,
+  zoneBlendWidth: 2.0,
+  zonePocketSpeedGain: 0.15,
+  zoneShoulderSpeedDrag: 0.05,
+  zoneTailSpeedDrag: 2.8,
+  zoneShoulderGrip: 0.72,
+  zoneTailGrip: 0.2,
+  camLookAheadLandscape: 11.0,
+  camLookAheadPortrait: 6.5,
+  camZoomLandscape: 1.0,
+  camZoomPortrait: 1.0,
+  camDampingLandscape: 0.16,
+  camDampingPortrait: 0.20,
+  camSafeMarginLandscape: 0.80,
+  camSafeMarginPortrait: 0.78,
 };
 
 

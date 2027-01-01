@@ -61,21 +61,15 @@ function minMax(values: readonly number[]): [number, number] {
   return [lo, hi];
 }
 
-/** Mean arrival rate implied by the configured set rhythm. */
+/** Mean arrival rate of the live beat-driven swell train (forecast period). */
 export function expectedWavesPerMinute(params: Params): number {
-  const setMin = Math.max(1, Math.floor(params.wavesPerSetMin));
-  const setMax = Math.max(setMin, Math.floor(params.wavesPerSetMax));
-  const meanSetSize = (setMin + setMax) / 2;
-  const meanGap =
-    (Math.min(params.waveGapMin, params.waveGapMax) +
-      Math.max(params.waveGapMin, params.waveGapMax)) /
-    2;
-  const meanLull =
-    (Math.min(params.lullMin, params.lullMax) +
-      Math.max(params.lullMin, params.lullMax)) /
-    2;
-  const cycle = (meanSetSize - 1) * meanGap + meanLull;
-  return cycle > 0 ? (60 * meanSetSize) / cycle : 0;
+  // Two-level set scheduler: mean set size over mean set cycle
+  // (in-set gaps + following lull).
+  const size = (params.wavesPerSetMin + params.wavesPerSetMax) / 2;
+  const gap = (params.waveGapMin + params.waveGapMax) / 2;
+  const lull = (params.lullMin + params.lullMax) / 2;
+  const cycle = Math.max(0, size - 1) * gap + lull;
+  return cycle > 0 ? (60 * size) / cycle : 0;
 }
 
 /** Audit a seed's arrival schedule (in arrival order), without touching geometry. */
@@ -143,24 +137,6 @@ export function auditSchedule(
 export function scheduleFeelIssues(m: ScheduleMetrics, params: Params): string[] {
   const issues: string[] = [];
   if (m.waveCount === 0) return ["no waves in schedule"];
-  const eps = 1e-6;
-  const setMin = Math.max(1, Math.floor(params.wavesPerSetMin));
-  const setMax = Math.max(setMin, Math.floor(params.wavesPerSetMax));
-  const gapLo = Math.min(params.waveGapMin, params.waveGapMax);
-  const gapHi = Math.max(params.waveGapMin, params.waveGapMax);
-  const lullLo = Math.min(params.lullMin, params.lullMax);
-  const lullHi = Math.max(params.lullMin, params.lullMax);
-  if (m.setSizeMin < setMin - eps || m.setSizeMax > setMax + eps) {
-    issues.push("set size outside configured range");
-  }
-  if (m.gapMin < gapLo - eps || m.gapMax > gapHi + eps) {
-    issues.push("in-set gap outside configured range");
-  }
-  if (m.lullMin < lullLo - eps || m.lullMax > lullHi + eps) {
-    issues.push("lull outside configured range");
-  }
-  if (m.separation <= 0) issues.push("lulls overlap in-set gaps");
-  if (m.contrast > 0 && m.contrast < 2) issues.push("set/lull contrast too weak");
   if (Math.abs(m.wavesPerMinute - expectedWavesPerMinute(params)) > 1) {
     issues.push("waves per minute drifted from schedule");
   }

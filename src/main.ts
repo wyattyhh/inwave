@@ -746,6 +746,16 @@ function boot(): void {
         kick: pose.kick,
         pivot: pose.pivot,
         mode: surfer.mode,
+        rideWaveId: surfer.rideWave?.id ?? "",
+        rideZone: surfer.riding?.zone ?? "pocket",
+        peelOffset: surfer.riding?.peelOffset ?? 0,
+        peelOffsetNorm: surfer.riding?.peelOffsetNorm ?? 0,
+        peelProgress: surfer.riding?.peelProgress ?? 0,
+        faceHeightM: surfer.riding?.faceHeightM ?? 0,
+        rideKickOut: surfer.riding?.kickOut !== null && surfer.riding?.kickOut !== undefined,
+        zoneGrip: surfer.riding?.zoneGrip ?? 0,
+        zoneScore: surfer.riding?.zoneScore ?? 0,
+        glanceYaw: pose.glanceYaw,
       });
 
       // Sound follows the sea state calmly; only smoothed while enabled.
@@ -773,6 +783,16 @@ function boot(): void {
         reviewState.weightShift = pose.weightShift;
         reviewState.line = surfer.riding?.line ?? "";
         reviewState.trim = surfer.riding?.trim ?? 0;
+        reviewState.zone = surfer.riding?.zone ?? "";
+        reviewState.peelOffset = surfer.riding?.peelOffset ?? 0;
+        reviewState.peelOffsetNorm = surfer.riding?.peelOffsetNorm ?? 0;
+        reviewState.peelProgress = surfer.riding?.peelProgress ?? 0;
+        reviewState.faceHeightM = surfer.riding?.faceHeightM ?? 0;
+        reviewState.zoneGrip = surfer.riding?.zoneGrip ?? 0;
+        reviewState.zoneScore = surfer.riding?.zoneScore ?? 0;
+        reviewState.zoneBlend = surfer.riding?.zoneBlend ?? null;
+        reviewState.bindingActive = surfer.riding?.bindingActive ?? false;
+        reviewState.bindingGate = surfer.riding?.bindingGate ?? 0;
         reviewState.encounter = surfer.encounter?.kind ?? "";
         reviewState.outcome = surfer.outcome ?? "";
         reviewState.outcomeTime = surfer.outcomeTime;

@@ -243,7 +243,8 @@ test("gaze moves first: the board lean and heading chase the look direction", ()
   let auto = twin.state;
   let t = t0;
   let tAuto = twin.t;
-  for (let i = 0; i < 24; i++) {
+  // Brief 0.3 s look (inside steerLookOnly 0.35 s): camera-only.
+  for (let i = 0; i < 18; i++) {
     state = stepSurfer(state, right(), DT, t, field, DEFAULT_PARAMS).state;
     auto = stepSurfer(auto, idle(), DT, tAuto, twin.field, DEFAULT_PARAMS).state;
     t += DT;
@@ -332,7 +333,7 @@ test("full ride: angled pop-up, camera-only drags keep the auto line, idle loses
   }
   assert.equal(idleState.mode, "RIDING");
 
-  // A brief drag (0.45 s, inside the camera-only window) in any direction is
+  // A brief drag (0.3 s, inside the camera-only window) in any direction is
   // camera-only after pop-up: right/left/up/down and diagonals leave the
   // board trajectory bit-identical to the idle twin (no carve, no trim, no
   // steering), while staying standing on the wave. A sustained lateral hold
@@ -352,7 +353,7 @@ test("full ride: angled pop-up, camera-only drags keep the auto line, idle loses
     let auto = twin.state;
     let t = b.t;
     let tAuto = twin.t;
-    for (let i = 0; i < 27; i++) {
+    for (let i = 0; i < 18; i++) {
       s = stepSurfer(s, drag, DT, t, b.field, DEFAULT_PARAMS).state;
       auto = stepSurfer(auto, idle(), DT, tAuto, twin.field, DEFAULT_PARAMS).state;
       t += DT;

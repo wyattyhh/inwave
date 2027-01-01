@@ -80,9 +80,15 @@ export const BOARD_BUOYANCY = {
   rollHardMax: 0.48,
   /** Rate limit on tilt spring velocity (rad/s) — no mechanical snaps. */
   maxTiltRate: 2.2,
-  /** Heave acceleration limit (m/s^2) and descent speed limit (m/s). */
+  /**
+   * Heave acceleration limit (m/s^2) and descent speed limit (m/s). The
+   * normal fall cap must exceed the ~3.3 m/s surface drop under the tallest
+   * sampled set crests: at 3.2 the hull hung up to 0.60 m above its support
+   * for ~1.8 s (231/21202 prone frames >0.25 m). 4.2 tracks the drop (0
+   * frames, maxAirGap 0.234 m) while staying below severeFallSpeed.
+   */
   maxHeaveAccel: 14,
-  maxFallSpeed: 3.2,
+  maxFallSpeed: 4.2,
   /** Severe-airborne recovery limits: only above `severeAirGap` (m), where
    *  the water has dropped out from under the hull (wave band exit). */
   severeAirGap: 0.6,

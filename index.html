@@ -53,10 +53,12 @@
     --iw-corner-text: rgba(242, 248, 245, 0.92);
     /* Pre-paint splash tokens (loading gradient before the WebGL first
        frame): the head script re-themes them by local time of day to match
-       the scene's palette anchors (src/time-color.ts). No JS = night default. */
-    --iw-splash-top: var(--iw-night);
-    --iw-splash-mid: var(--iw-teal-deep);
-    --iw-splash-bot: var(--iw-teal-sea);
+       the scene's palette anchors (src/time-color.ts), and main.ts replaces
+       them with the exact palette before the first frame is drawn. One
+       source of truth, so the entry is a dissolve and not a colour cut. */
+    --iw-splash-top: #193248;
+    --iw-splash-mid: #32596b;
+    --iw-splash-bot: #3e7682;
   }
   /* Lock the document to the viewport: no page scroll, rubber-band or pull-to-refresh
      on iOS Safari in either orientation. The canvas fills the fixed body edge to edge. */
@@ -67,7 +69,13 @@
     background: linear-gradient(180deg, var(--iw-splash-top), var(--iw-splash-mid) 55%, var(--iw-splash-bot));
     -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
   #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;
-    outline: none; -webkit-user-drag: none; }
+    outline: none; -webkit-user-drag: none;
+    /* Entry stability: the canvas stays transparent until the first frame has
+       actually been drawn (main.ts adds .is-ready once the scene has rendered),
+       then dissolves over the clock-matched splash gradient. A visible canvas
+       that has not drawn yet pops over the gradient and reads as a flash. */
+    opacity: 0; transition: opacity 400ms ease; }
+  #scene.is-ready { opacity: 1; }
   /* Corner identity (brand.md §6): inwave wordmark + GitHub + Wyatt, read as
      one inline lockup. A single flat Night-mist pill (no blur, no radial fade,
      no drop-shadow copy) sits behind one crisp foam layer, so the mark reads
@@ -131,25 +139,28 @@
   }
   @media (prefers-reduced-motion: reduce) {
     #hint, #sound-toggle { transition: none; }
+    #scene { transition: none; }
   }
 </style>
 <script>
 // Splash beauty pass: the loading gradient and the browser theme colour
 // follow the local clock, so the first paint already sits in the right
-// atmosphere and the canvas fades in on a matching scene (the palette in
+// atmosphere and the canvas dissolves in on a matching scene (the palette in
 // src/time-color.ts follows the same clock). Five buckets mirror the
 // palette anchors: deep night / dawn / day / dusk / late-dusk ember.
+// The hexes below are the palette anchors converted to display sRGB;
+// main.ts re-applies the exact palette before the first frame is drawn.
 // Runs synchronously in <head> so there is no wrong-colour flash.
 (function () {
   var d = new Date();
   var h = d.getHours() + d.getMinutes() / 60;
   // [splash top, mid, bottom, theme-color]
   var t = null;
-  if (h < 5.4 || h >= 21) t = null;                                        // deep night: keep brand tokens
-  else if (h < 7.4) t = ["#0c2030", "#2e4a58", "#c97a4a", "#1d3a4a"];      // dawn amber
-  else if (h < 16.6) t = ["#0d5c86", "#0e7a8a", "#3aa6b0", "#0e7a8a"];     // day azure/teal
-  else if (h < 19.2) t = ["#23364a", "#7a4630", "#e08a3c", "#7a4630"];     // dusk ember
-  else t = ["#0a1626", "#3c3448", "#8a4a34", "#16283a"];                   // late-dusk ember fading out
+  if (h < 5.4 || h >= 21) t = ["#193248", "#32596b", "#3e7682", "#2b5360"]; // deep night
+  else if (h < 7.4) t = ["#557e97", "#dfb897", "#597c7c", "#275969"];       // dawn amber
+  else if (h < 16.6) t = ["#2976bd", "#bce2eb", "#2b99b3", "#19678a"];      // day azure/teal
+  else if (h < 19.2) t = ["#576f89", "#f9ba76", "#897452", "#324c54"];      // dusk ember
+  else t = ["#3b5067", "#c3896f", "#607673", "#2e505c"];                    // late-dusk ember fading out
   if (t) {
     var s = document.documentElement.style;
     s.setProperty("--iw-splash-top", t[0]);

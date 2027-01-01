@@ -1,7 +1,7 @@
 import { DEFAULT_PARAMS, WaveField } from "./wave.ts";
 import { paramsFromSearch } from "./params.ts";
 import type { Params } from "./wave.ts";
-import { paletteAt } from "./time-color.ts";
+import { paletteAt, type Palette, type Rgb } from "./time-color.ts";
 import { createScene } from "./scene.ts";
 import { PointerDrag } from "./input.ts";
 import { createSurfer, setOutcomeOverride, stepSurfer } from "./surfer.ts";
@@ -322,6 +322,22 @@ function mark(name: string): void {
   }
 }
 
+/**
+ * Scene palette colour (linear working space) -> CSS hex (sRGB display).
+ *
+ * The pre-paint splash and the scene must agree on one palette, otherwise the
+ * entry transition is a hard cut between two different colours. The scene
+ * palette is linear; CSS wants sRGB, so convert the same way the renderer
+ * does.
+ */
+export function displayHex(rgb: Rgb): string {
+  const to8 = (v: number): number => {
+    const c = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+    return Math.round(Math.min(1, Math.max(0, c)) * 255);
+  };
+  return `#${rgb.map((v) => to8(v).toString(16).padStart(2, "0")).join("")}`;
+}
+
 function isControlTarget(target: EventTarget | null): boolean {
   return typeof Element !== "undefined" && target instanceof Element && target.closest("a,button,input,textarea,select,label") !== null;
 }
@@ -397,8 +413,31 @@ function boot(): void {
     };
   }
 
-  const canvas = document.querySelector<HTMLCanvasElement>("#scene");
-  if (!canvas) throw new Error("Canvas #scene not found");
+  const canvasEl = document.querySelector<HTMLCanvasElement>("#scene");
+  if (!canvasEl) throw new Error("Canvas #scene not found");
+  const canvas: HTMLCanvasElement = canvasEl;
+
+  // --- Pre-paint theme follows the scene palette -----------------------------
+  // The head script in index.html paints a clock-matched gradient before any
+  // JavaScript runs. Its buckets are only an approximation, so the real
+  // palette is applied here - before the first frame - and the canvas then
+  // dissolves over a background that is exactly the scene it will show.
+  // Without this the entry is a hard cut from one palette to another, which
+  // reads as a flash on a phone.
+  function applySplashTheme(palette: Palette): void {
+    const root = document.documentElement.style;
+    root.setProperty("--iw-splash-top", displayHex(palette.skyTop));
+    root.setProperty("--iw-splash-mid", displayHex(palette.skyHorizon));
+    root.setProperty("--iw-splash-bot", displayHex(palette.seaShallow));
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", displayHex(palette.seaDeep));
+  }
+  applySplashTheme(
+    paletteAt(new Date(), hourOverride, {
+      nightLift: params.nightLift,
+      sunsetWarmth: params.sunsetWarmth,
+    }),
+  );
 
   // Mobile browser niceties: no pinch-zoom / pull-to-refresh / page scroll
   // interference on the scene. Pointer Events plus touch-action: none already
@@ -644,6 +683,7 @@ function boot(): void {
   let frames = 0;
   let waveClock = startOffset;
   let firstFrameMarked = false;
+  let canvasRevealed = false;
 
   // --- Visibility pause / resume ---------------------------------------------
   // rAF stops while hidden; when the page returns, the FrameClock drops the
@@ -824,6 +864,13 @@ function boot(): void {
       false,
       review ? dtReal * reviewSteps : dtReal,
     );
+    // Entry reveal: the canvas only becomes visible once a frame has really
+    // been drawn. Before that the clock-matched splash gradient stands in for
+    // the scene, so the WebGL surface dissolves in instead of popping over it.
+    if (!canvasRevealed && scene.hasRenderedFrame()) {
+      canvasRevealed = true;
+      canvas.classList.add("is-ready");
+    }
     if (!firstFrameMarked) {
       firstFrameMarked = true;
       mark("inwave:first-frame");

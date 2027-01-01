@@ -1105,44 +1105,20 @@ function makeDeckTexture(): THREE.CanvasTexture {
     railBuff.addColorStop(1, "rgba(178,148,104,0.40)");
     ctx.fillStyle = railBuff;
     ctx.fillRect(0, 0, 512, 2048);
-    // Shaper badge on the forward deck (Degree-33-style small horizontal
-    // badge): "inwave" in Zilla Slab SemiBold (vector outlines from
-    // src/wordmark.ts, Google Fonts OFL) sits in the upper-LEFT deck quadrant
-    // (fully left of the stringer, forward of a quarter length from the nose)
-    // reading across the board width with letter tops toward the nose.
-    // Single-layer solid deep blue: the previous three-layer pink stepped
-    // extrusion plus 1 px slice-blit arch produced red/blue chromatic fringe
-    // and a pink ghost outline under deck magnification/anisotropy. Canvas
-    // top is the nose, +x is the right rail, so the word is upright.
-    const badge = document.createElement("canvas");
-    // Supersample the vector outlines at 2x, then downsample once onto the
-    // deck canvas for crisp antialiasing with no offset colour layers.
-    const badgeScale = 0.104; // font units -> supersampled badge px
-    badge.width = Math.ceil(WORDMARK_WIDTH * badgeScale) + 16; // ~341
-    badge.height = 96;
-    const bctx = badge.getContext("2d");
-    if (bctx) {
-      const badgeBaseline = 80;
-      bctx.save();
-      bctx.translate(0, badgeBaseline);
-      bctx.scale(badgeScale, -badgeScale);
-      bctx.fillStyle = "#164668";
-      bctx.fill(new Path2D(WORDMARK_LETTERS_D));
-      bctx.strokeStyle = "#164668";
-      bctx.lineWidth = WORDMARK_CURL_WIDTH;
-      bctx.lineCap = "round";
-      bctx.lineJoin = "round";
-      bctx.stroke(new Path2D(WORDMARK_CURL_D));
-      bctx.restore();
-    }
-    // One single drawImage call at the previous mid-arch baseline: letters
-    // span deck x ~56..231 (left of the stringer at 256, inside the nose
-    // taper). No slicing, no arch, no second colour pass = no ghosting.
-    const bx = 56;
-    const by = 275;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(badge, bx, by, badge.width / 2, badge.height / 2);
+    // Deck logo: liquid inwave mark, drawn when loaded with soft shadow
+    // so it sits in the deck lighting instead of floating as a sticker.
+    const logoImg = new Image();
+    logoImg.onload = () => {
+      ctx.save();
+      ctx.shadowColor = "rgba(20,50,80,0.35)";
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 3;
+      ctx.globalAlpha = 0.92;
+      ctx.drawImage(logoImg, 66, 250, 380, 117);
+      ctx.restore();
+      texture.needsUpdate = true;
+    };
+    logoImg.src = "/logo.webp";
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;

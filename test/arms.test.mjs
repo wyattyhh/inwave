@@ -272,3 +272,54 @@ test("first-person rest hand presents separated, non-foreshortened fingers", () 
   assert.ok(x0 > 24 && x1 < 1256 && y0 > 24 && y1 < 696, `hand clipped by the frame (${x0.toFixed(0)}-${x1.toFixed(0)}, ${y0.toFixed(0)}-${y1.toFixed(0)})`);
   assert.ok(x1 - x0 > 40, `hand reads as a speck (${(x1 - x0).toFixed(1)} px wide)`);
 });
+
+test("the wave arm lifts off the rail and waves as one smooth mirrored arc", () => {
+  const { boardGroup, left, right } = makeRigPair();
+  const params = new Array(10).fill(0);
+  const waterY = () => 0;
+  const lUpper = REST_HEAD(0).distanceTo(REST_HEAD(1));
+  const lFore = REST_HEAD(1).distanceTo(REST_HEAD(2));
+  const elbowY = (rig) => REST_HEAD(1).applyMatrix4(rig.bones[0].matrix).y;
+
+  // Seated with both hands on the rails, the hands rest low.
+  poseArmAndHand(right, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup, 1);
+  const railWristY = right.wristWorld.y;
+  const railElbowY = elbowY(right);
+
+  // The wave lifts the hand clear of the rail, and the elbow comes up with it.
+  poseArmAndHand(right, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup, 1, 1, 0);
+  const waveWristY = right.wristWorld.y;
+  assert.ok(
+    waveWristY > railWristY + 0.2,
+    `the waving hand leaves the rail (${railWristY.toFixed(3)} -> ${waveWristY.toFixed(3)})`,
+  );
+  assert.ok(
+    elbowY(right) > railElbowY + 0.05,
+    `the elbow lifts out of the rail rest (${railElbowY.toFixed(3)} -> ${elbowY(right).toFixed(3)})`,
+  );
+
+  // The wave is one smooth arc: no snap, and the bones keep their lengths.
+  let prev = null;
+  let maxStep = 0;
+  for (let i = 0; i < 120; i++) {
+    poseArmAndHand(right, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup, 1, 1, i / 120);
+    const w = right.wristWorld.clone();
+    if (prev) maxStep = Math.max(maxStep, w.distanceTo(prev));
+    prev = w;
+    const sU = REST_HEAD(0).applyMatrix4(right.bones[0].matrix);
+    const eU = REST_HEAD(1).applyMatrix4(right.bones[0].matrix);
+    const eF = REST_HEAD(1).applyMatrix4(right.bones[1].matrix);
+    const wF = REST_HEAD(2).applyMatrix4(right.bones[1].matrix);
+    assert.ok(Math.abs(sU.distanceTo(eU) - lUpper) < 1e-5, "upper arm length");
+    assert.ok(Math.abs(eF.distanceTo(wF) - lFore) < 1e-5, "forearm length");
+    assert.ok(eU.distanceTo(eF) < 1e-6, "the elbow stays connected");
+  }
+  assert.ok(maxStep < 0.02, `the wave is a smooth arc (max step ${maxStep.toFixed(4)} m)`);
+
+  // The left arm mirrors the right exactly, so either arm can wave.
+  poseArmAndHand(left, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup, 1, 1, 0.25);
+  poseArmAndHand(right, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup, 1, 1, 0.25);
+  assert.ok(Math.abs(left.wristWorld.x + right.wristWorld.x) < 1e-8, "mirrored wrist x");
+  assert.ok(Math.abs(left.wristWorld.y - right.wristWorld.y) < 1e-8, "mirrored wrist y");
+  assert.ok(Math.abs(left.wristWorld.z - right.wristWorld.z) < 1e-8, "mirrored wrist z");
+});

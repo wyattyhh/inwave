@@ -86,6 +86,15 @@ export interface PoseState {
    * the turn completes into the automatic prone lie-down (READY).
    */
   pivot: number;
+  /**
+   * 0..1 amount of the opposite-arm wave during the automatic turn. The
+   * surfer balances the turn with the arm opposite the turn direction.
+   */
+  waveArm: number;
+  /** Which arm waves: -1 = left, +1 = right, 0 = no wave. */
+  waveArmSide: -1 | 0 | 1;
+  /** Continuous wave phase 0..1; it only advances while the wave is active. */
+  wavePhase: number;
   /** @internal Smoothing memory; absent in hand-built test poses. */
   filters?: PoseFilters;
 }
@@ -123,6 +132,10 @@ export interface PoseStepInput {
   kickTarget?: number;
   /** 0..1 weight-back / nose-lift target (hold feedback + seated pivot). */
   pivotTarget?: number;
+  /** 0..1 target for the opposite-arm wave during the automatic turn. */
+  waveArmTarget?: number;
+  /** Which arm waves: -1 = left, +1 = right, 0 = none. */
+  waveArmSide?: -1 | 0 | 1;
 }
 
 export const GAZE_TAU = 0.1;
@@ -138,6 +151,11 @@ export const SIT_TAU = 0.28;
 export const KICK_TAU = 0.07;
 export const PIVOT_TAU_UP = 0.3;
 export const PIVOT_TAU_DOWN = 0.55;
+/** Opposite-arm wave: it lifts quickly with the turn and settles slowly. */
+export const WAVE_ARM_TAU_UP = 0.16;
+export const WAVE_ARM_TAU_DOWN = 0.34;
+/** Wave cycles per second while the automatic turn runs. */
+export const WAVE_ARM_RATE = 1.15;
 
 // Critically smooth 3-stage cascade time constants. A cascade of three
 // equal first-order lags is C2: position, velocity and acceleration are
@@ -194,6 +212,9 @@ export function createPose(): PoseState {
     sit: 0,
     kick: 0,
     pivot: 0,
+    waveArm: 0,
+    waveArmSide: 0,
+    wavePhase: 0,
     filters: {
       baseGaze: { s1: 0, s2: 0, last: 0 },
       glance: { v: 0, a: 0, last: 0 },
@@ -380,6 +401,20 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const pivotTau = pivotTarget > prev.pivot ? PIVOT_TAU_UP : PIVOT_TAU_DOWN;
   const pivot = prev.pivot + (pivotTarget - prev.pivot) * (1 - Math.exp(-dt / pivotTau));
 
+  // Opposite-arm wave: the automatic turn waves the arm opposite the turn
+  // direction. The amount eases in with the turn and eases out when the
+  // surfer auto-lies prone; the phase only advances while the wave runs, so
+  // the gesture always starts from the same point of the arc.
+  const waveTarget = clamp(input.waveArmTarget ?? 0, 0, 1);
+  const waveTau = waveTarget > prev.waveArm ? WAVE_ARM_TAU_UP : WAVE_ARM_TAU_DOWN;
+  const waveArm = prev.waveArm + (waveTarget - prev.waveArm) * (1 - Math.exp(-dt / waveTau));
+  const waveArmSide = waveTarget > 0
+    ? (input.waveArmSide ?? 0)
+    : waveArm > 0.01
+      ? prev.waveArmSide
+      : 0;
+  const wavePhase = waveTarget > 0 ? (prev.wavePhase + dt * WAVE_ARM_RATE) % 1 : prev.wavePhase;
+
   const eNorm = clamp(effort / 1.1, 0, 1.5);
   const blendTarget = input.mode === "TAKEOFF" ? 0 : clamp((eNorm - 0.05) / 0.27, 0, 1);
   const paddleBlend = prev.paddleBlend + (blendTarget - prev.paddleBlend) * (1 - Math.exp(-dt / 0.8));
@@ -407,6 +442,9 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     sit,
     kick,
     pivot,
+    waveArm,
+    waveArmSide,
+    wavePhase,
     filters: {
       baseGaze: baseRes.stage,
       glance: { v: gV, a: gA, last: glanceYaw },

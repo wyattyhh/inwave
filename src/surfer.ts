@@ -73,6 +73,7 @@ import {
   createRideState,
   stepRide,
   yawToward,
+  type RideExit,
   type RideState,
 } from "./riding.ts";
 import {
@@ -131,6 +132,8 @@ export interface SurferState {
   rideWave: Wave | null;
   elapsed: number;
   riding: RideState | null;
+  /** Exit reason of the most recently completed ride (telemetry only, null before the first ride). */
+  lastRideExit: RideExit | null;
   /** Oncoming-wave handling (M4): push over small, turtle-roll big, wipeout chasing. */
   encounter: WaveEncounter | null;
   /** Last wave already handled so it cannot trigger twice. */
@@ -369,6 +372,7 @@ export function createSurfer(forecast: ForecastInput | null = null): SurferState
     rideWave: null,
     elapsed: 0,
     riding: null,
+    lastRideExit: null,
     encounter: null,
     lastHandledWaveId: null,
     chaseAngle: 0,
@@ -463,6 +467,7 @@ function endChaseInPlace(
       rideWave: null,
       elapsed: prev.elapsed + step,
       riding: null,
+      lastRideExit: prev.lastRideExit,
       encounter: null,
       lastHandledWaveId: prev.lastHandledWaveId,
       chaseAngle: 0,
@@ -548,6 +553,7 @@ function stepRidingSurfer(
         rideWave: null,
         catch: createCatchState(),
         riding: null,
+        lastRideExit: rideResult.exit ?? "wave-done",
         activeWaveId: null,
         encounter: null,
         outcome: null,
@@ -638,6 +644,7 @@ function stepRidingSurfer(
       rideWave: wave,
       elapsed: prev.elapsed + step,
       riding: ride,
+      lastRideExit: prev.lastRideExit,
       encounter: null,
       lastHandledWaveId: prev.lastHandledWaveId,
       chaseAngle: 0,
@@ -823,6 +830,7 @@ function stepEncounter(
         rideWave: null,
         elapsed: prev.elapsed + step,
         riding: null,
+        lastRideExit: prev.lastRideExit,
         encounter: { ...shifted, elapsed },
         lastHandledWaveId: enc.waveId,
         chaseAngle: 0,
@@ -867,6 +875,7 @@ function stepEncounter(
       rideWave: null,
       elapsed: prev.elapsed + step,
       riding: null,
+      lastRideExit: prev.lastRideExit,
       encounter: null,
       lastHandledWaveId: enc.waveId,
       chaseAngle: 0,
@@ -1609,6 +1618,7 @@ export function stepSurfer(
       rideWave,
       elapsed: prev.elapsed + step,
       riding: mode === "RIDING" ? nextRiding : null,
+      lastRideExit: prev.lastRideExit,
       encounter: null,
       lastHandledWaveId,
       chaseAngle,

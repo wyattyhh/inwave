@@ -37,7 +37,14 @@ import {
 } from "./rider-binding.ts";
 
 export type RideLine = "shoulder" | "shore" | "cutback";
-export type RideExit = "wave-done" | "off-shoulder" | "cutback-exit" | "lost-face" | "kick-out" | null;
+export type RideExit =
+  | "wave-done"
+  | "off-shoulder"
+  | "cutback-exit"
+  | "lost-face"
+  | "whitewater-end"
+  | "kick-out"
+  | null;
 
 export const RIDE = {
   /** Pose pop-up level at which TAKEOFF settles into standing RIDING. */
@@ -59,6 +66,23 @@ export const RIDE = {
   slopeSpeedGain: 0.9,
   /** Seconds the board can spend off the face before the ride ends gently. */
   lostFaceGrace: 1.6,
+  /** Face below this and foam below whitewaterSpentFoam means the catching whitewater is spent. */
+  faceReadable: 0.035,
+  /**
+   * Foam level at the rider below which the whitewater that caught the board
+   * has spent its energy. Wave-frame whitewater end (owner 2027-01-01): the
+   * catch grace marks that the rider is in the broken section, but only the
+   * decay of that whitewater ends the ride — never a live wall.
+   */
+  whitewaterSpentFoam: 0.12,
+  /**
+   * Metres either side of the advancing breaking front that still count as
+   * the live seam. The unbroken mask and foam band overlap there, so both
+   * can read dark for a moment while the wall is very much alive; treating
+   * that as a lost face ended good-wave rides at the seam.
+   */
+  frontSeamAhead: 1.5,
+  frontSeamBehind: 2.0,
   /** Behind-front distance that counts as a completed cutback exit. */
   cutbackExitBehind: 5.0,
   cutbackExitFoam: 0.86,
@@ -189,6 +213,8 @@ export interface RideState {
   cutbackTime: number;
   /** Seconds whitewater has held a too-slow board. */
   caughtTime: number;
+  /** True once the whitewater catch grace has been held in the broken section. */
+  caughtHeld: boolean;
   /** Board heading requested by the current gaze/line (rad). */
   targetYaw: number;
   /** Speed requested by face slope, shoulder position, carve and trim (m/s). */
@@ -303,6 +329,7 @@ export function createRideState(t = 0): RideState {
     lostFaceTime: 0,
     cutbackTime: 0,
     caughtTime: 0,
+    caughtHeld: false,
     // A right-hander (default peelDir -1) pops up already angled toward the
     // open shoulder so the takeoff starts down the line rather than square
     // to shore. stepRide mirrors the angle for left-handers.
@@ -525,6 +552,7 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
         upperThird: 0,
         flatShoulder: 1,
         caughtTime: 0,
+        caughtHeld: prev.caughtHeld === true,
         targetSpeed: 0,
         speed: 0,
         exit: "wave-done",
@@ -915,6 +943,13 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     foam >= dynamics.whitewaterCatchFoam;
   const prevCaught = Number.isFinite(prev.caughtTime) ? prev.caughtTime : 0;
   const caughtTime = caught ? prevCaught + dt : 0;
+  // Wave-frame whitewater state (owner 2027-01-01: "Exits in wave frame:
+  // kick-out, shoulder fade, whitewater gentle end"). The catch grace only
+  // marks that the board is in the broken section; it used to end the ride
+  // outright 3 s later, cutting a live, peeling wall short (short-ride bug).
+  // The flag clears as soon as the rider is back ahead of the front.
+  const caughtHeld = behindFront > dynamics.whitewaterCatchBehind &&
+    (prev.caughtHeld === true || caughtTime > dynamics.whitewaterCatchGrace);
   let exit: RideExit = null;
   let lostFaceTime = 0;
   if (ctx.t >= wave.endTime || ctx.t >= wave.closeEnd) {
@@ -944,12 +979,29 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   ) {
     // Legacy direct-gaze analytic mix only; live riding exits by over-turn.
     exit = "cutback-exit";
-  } else if (caughtTime > dynamics.whitewaterCatchGrace) {
-    exit = "lost-face";
+  } else if (caughtHeld && face <= RIDE.faceReadable && foam <= RIDE.whitewaterSpentFoam) {
+    // Gentle whitewater end: the foam that held the board has dissipated,
+    // so the wave's energy at the rider is spent. A live peeling wall keeps
+    // the ride going even while the board is in readable whitewater.
+    exit = "whitewater-end";
   } else {
-    const readable = face > 0.035 || foam > 0.12;
-    lostFaceTime = readable ? 0 : prev.lostFaceTime + dt;
-    if (lostFaceTime > RIDE.lostFaceGrace) exit = "lost-face";
+    const readable = face > RIDE.faceReadable || foam > RIDE.whitewaterSpentFoam;
+    // The live breaking seam is not a lost face: face and foam both dip at
+    // the front while the wall ahead is still peeling. Only water genuinely
+    // off the wave (or spent after the peel) ends the ride, and then as the
+    // spec's gentle whitewater end, never as an early face loss.
+    const liveSeam = ctx.t < wave.breakEnd &&
+      behindFront >= -RIDE.frontSeamAhead &&
+      behindFront <= RIDE.frontSeamBehind &&
+      (Number.isFinite(sample.broken) ? clamp(sample.broken, 0, 1) : 0) > 0.2;
+    lostFaceTime = readable || liveSeam ? 0 : prev.lostFaceTime + dt;
+    if (lostFaceTime > RIDE.lostFaceGrace) {
+      // Spent water behind the breaking front is the spec's whitewater
+      // gentle end; only genuinely off-wave darkness is a lost face.
+      const inWhitewater = behindFront > dynamics.whitewaterCatchBehind &&
+        (Number.isFinite(sample.broken) ? clamp(sample.broken, 0, 1) : 0) > 0.2;
+      exit = inWhitewater || ctx.t >= wave.breakEnd ? "whitewater-end" : "lost-face";
+    }
   }
 
   // Readable over-turn cue (lean + rail spray build during the grace, pinned
@@ -989,6 +1041,7 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
       lostFaceTime,
       cutbackTime,
       caughtTime,
+      caughtHeld,
       targetYaw,
       targetSpeed: finalTargetSpeed,
       speed,

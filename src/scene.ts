@@ -18,6 +18,16 @@ import {
   type BodyFollowState,
 } from "./body-follow.ts";
 import {
+  createArmStroke,
+  stepArmStroke,
+  type ArmStrokeState,
+} from "./arm-stroke.ts";
+import {
+  createGimbal,
+  stepGimbal,
+  type GimbalState,
+} from "./camera-gimbal.ts";
+import {
   type Params,
   type Palette,
   type WaveField,
@@ -1212,6 +1222,14 @@ export interface SurferMovementState {
   turnRate: number; // signed yaw rate, rad/s (+ right, - left)
   effort: number; // paddling effort 0..1.5
   popUp: number; // 0..1 reserved for pop-up / takeoff blending (P02/P03)
+  /**
+   * Arm stroke cadence COMMAND (strokes/s) per side — the player's input
+   * cadence (or an assist's prescribed cadence), never board-derived
+   * (AGENTS.md "Camera/arm decoupling + gimbal"). Each arm advances at its
+   * own rate; a one-sided value strokes only that arm. Omitted: effort-only
+   * fallback cadence (still decoupled from board speed).
+   */
+  armRates?: { left: number; right: number } | undefined;
 }
 
 // Actual world movement + pose layer output used by the scene. Keeping it a
@@ -2057,8 +2075,6 @@ export function createScene(
     effort: number;
     popUp: number;
     paddleBlend: number;
-    strokePhase: number;
-    armOffset: number;
     waterRefY: number;
   }
   const mov: MovementDynamics = {
@@ -2069,10 +2085,13 @@ export function createScene(
     effort: 0.02,
     popUp: 0,
     paddleBlend: 0,
-    strokePhase: 0.12,
-    armOffset: 0.48,
     waterRefY: 0.02,
   };
+  // Per-arm stroke state (src/arm-stroke.ts): each arm's phase and cadence
+  // are driven by the INPUT cadence command, decoupled from board speed /
+  // inertia and from each other (alternating by default; one-sided commands
+  // stroke only that arm). The board's speed never enters this state.
+  let armStroke: ArmStrokeState = createArmStroke();
   let externalMovement: Partial<SurferMovementState> | null = null;
   let mainView: SurferViewState | null = null;
 
@@ -2131,13 +2150,22 @@ export function createScene(
       const blendTarget = THREE.MathUtils.smoothstep(eNorm, 0.05, 0.32);
       mov.paddleBlend += (blendTarget - mov.paddleBlend) * (1 - Math.exp(-h / 0.9));
 
-      // Phase integrates a movement-dependent rate (no fixed-period loop).
-      const freq = (0.55 + 0.35 * eNorm + 0.12 * Math.min(2.2, mov.speed)) * (0.15 + 0.85 * mov.paddleBlend);
-      mov.strokePhase += h * freq;
-
-      // Inter-arm timing shifts subtly with turn effort and slow drift.
-      const offsetTarget = 0.48 - 0.09 * Math.tanh(mov.turnRate * 1.6) + 0.016 * Math.sin(now * 0.41);
-      mov.armOffset += (offsetTarget - mov.armOffset) * (1 - Math.exp(-h / 1.3));
+      // Arm stroke cadence COMMAND (AGENTS.md "Camera/arm decoupling +
+      // gimbal"): the stroke FREQUENCY is the player's input cadence per
+      // side, taken directly from the movement layer — the board's speed,
+      // acceleration and inertia are never inputs (the old rate folded in
+      // board speed, which let inertia speed up and slow down the arms).
+      // Only the stroke AMPLITUDE still eases with posture/effort
+      // (docs/movement-inertia.md). Left/right advance independently.
+      const fallbackRate = (0.3 + 0.45 * eNorm) * (0.15 + 0.85 * mov.paddleBlend);
+      const rates = externalMovement?.armRates;
+      armStroke = stepArmStroke(armStroke, {
+        dt: h,
+        leftRate: rates ? rates.left : fallbackRate,
+        rightRate: rates ? rates.right : fallbackRate,
+        leftBlend: mov.paddleBlend,
+        rightBlend: mov.paddleBlend,
+      });
     }
   };
 
@@ -2160,8 +2188,12 @@ export function createScene(
   let bodyFollow: BodyFollowState = createBodyFollow();
   // Route 2 wave-frame riding camera state (damped yaw/pitch/fov/orientation).
   let rideCamState: RideCameraState | null = null;
+  // Chicken-head camera gimbal (src/camera-gimbal.ts): standing/riding view
+  // stabilization (horizon level, pitch/yaw steady vs board bob/tilt) plus
+  // the turn-around body-following camera yaw.
+  let gimbal: GimbalState = createGimbal();
   // Stabilised final camera look (damping + angular velocity cap + continuous
-  // wave-frame exit fade).
+  // wave-frame exit fade), layered on top of the gimbal's horizon/turn hold.
   let cameraLookState: CameraLookState | null = null;
 
   // Pop-up success feedback state. The moment TAKEOFF settles into standing
@@ -2204,7 +2236,7 @@ export function createScene(
       mainView = state ? { ...state } : null;
     },
     getStrokePhase(): number {
-      return mov.strokePhase;
+      return armStroke.right.phase;
     },
     /**
      * Sound-ready hook for the pop-up success moment (TAKEOFF -> standing
@@ -2438,7 +2470,7 @@ export function createScene(
           effort: mov.effort,
           kick,
           popUp,
-          strokePhase: mov.strokePhase,
+          strokePhase: armStroke.right.phase,
         });
       }
       const localWaterAt = (lx: number, lz: number): number => {
@@ -2779,7 +2811,7 @@ export function createScene(
       const eyeZ = lerp(lerp(proneZ, sitZ, bodySit), standZ, popUpS);
       // CS-style sway/bob: breathing while sitting, stroke bob while prone,
       // subtle idle sway while standing; the body lags turns via bodyDelta.
-      const strokeBob = Math.sin(mov.strokePhase * Math.PI * 2) * 0.012
+      const strokeBob = Math.sin(armStroke.right.phase * Math.PI * 2) * 0.012
         * mov.paddleBlend * (1 - bodySit) * (1 - popUpS);
       const headBob = Math.sin(t * 0.7) * 0.010 * (0.35 + 0.65 * bodySit)
         + Math.sin(t * 1.13 + 1.3) * 0.004 * bodySit
@@ -2819,12 +2851,50 @@ export function createScene(
       // deeper riding look-downs) stay in frame with the wave face/shoulder.
       const lookYaw = view ? view.gazeYaw : yaw;
       const lookPitch = lookPitchEff;
+      // --- Chicken-head gimbal (AGENTS.md "Camera/arm decoupling + gimbal") -
+      // Standing/riding: the view keeps its world attitude like a chicken
+      // head. Yaw follows the intended heading and, while turning (the
+      // turn-around), smoothly TRACKS THE BODY HEADING — the camera rotates
+      // with the body, critically damped, never lagging into a pullback.
+      // Pitch follows the intended look only (board tilt/bob never reaches
+      // it). Roll cancels the board-roll disturbance so the horizon stays
+      // level while the board carves and bobs beneath the head.
+      // Prone/sitting keeps the classic sway (the gimbal engages with the
+      // standing blend). The head-only glance adds on top of the gimbal yaw
+      // and never feeds its body tracking.
+      const glanceYaw = view ? (view.glanceYaw ?? 0) : 0;
+      const baseGazeYaw = wrapPi(lookYaw - glanceYaw);
+      const rollDisturbance =
+        board.roll * 0.30 +
+        poseLean * 0.42 +
+        rideLean * RIDE_CAMERA.cameraLeanRoll * rideBlend +
+        Math.sin(turtleRoll) * 0.22;
+      gimbal = stepGimbal(gimbal, {
+        dt: animDt,
+        standing: popUpS,
+        turning: viewMode === "TURNING",
+        intendedYaw: baseGazeYaw,
+        intendedPitch: lookPitch,
+        bodyYaw: view ? view.bodyYaw : yaw,
+        boardRoll: rollDisturbance,
+        boardPitch: board.pitch,
+      });
+      const gimbalFrame = gimbal.last!;
       // --- Wave-frame riding camera (Route 2) -----------------------------
       // While riding, the framing is computed in the wave frame (peel
       // direction / face look-ahead / safe margins per orientation) and
       // damped; it blends in over the same rideBlend as the standing eye so
       // entering and leaving the ride never jumps. Kick-out / exit returns
       // the camera to its normal non-riding look as rideBlend eases to 0.
+      // The gimbal owns horizon roll, board-pitch/bob rejection and body-follow
+      // turn yaw; camera-look.ts applies the lowered look sensitivity, damping,
+      // angular-velocity caps and continuous ride-exit fade on top.
+      const gimbalYaw = gimbalFrame.yaw;
+      const gimbalPitch = THREE.MathUtils.lerp(
+        lookPitch,
+        gimbalFrame.pitch,
+        THREE.MathUtils.smoothstep(popUpS, 0, 1),
+      );
       let waveFrame: { yaw: number; pitch: number; fov: number } | undefined;
       if (view && !monkeyMode && rideBlend > 0.001) {
         const rideWave = view.rideWaveId
@@ -2871,8 +2941,8 @@ export function createScene(
       const proneFrame = (1 - bodySit) * (1 - popUpS);
       const forcedPitch = pitchOverride();
       const targetPitch = forcedPitch !== null
-        ? lookPitch
-        : lookPitch - proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
+        ? gimbalPitch
+        : gimbalPitch - proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
       // Prone framing is wider (owner round 3: the board should take less of
       // the frame), and clearly wider in portrait where the board otherwise
       // fills half the frame; the widening blends out as the rider sits up
@@ -2883,8 +2953,8 @@ export function createScene(
       // FOV, and a held-and-faded wave-frame offset at ride exit (no twitch).
       const camLook = stepCameraLook(cameraLookState, {
         dt: animDt,
-        gazeYaw: lookYaw,
-        lookBaseYaw: view ? lookYaw - (view.glanceYaw ?? 0) : yaw,
+        gazeYaw: gimbalYaw + glanceYaw,
+        lookBaseYaw: gimbalYaw,
         gazePitch: targetPitch,
         rideBlend,
         waveFrame,
@@ -2906,21 +2976,20 @@ export function createScene(
         camera.position.y + lookDir.y,
         camera.position.z + lookDir.z,
       );
-      // Lean/roll tilts the horizon into turns and cutbacks. The turtle-roll
-      // contributes only a smooth, bounded sway (sin of the roll angle) so the
-      // view rocks with the roll without ever flipping upside down. Looking
-      // back over the shoulder the head steadies: the roll mostly drops out so
-      // the incoming wave face reads level over the shoulder.
+      // Roll: the chicken-head gimbal owns the horizon tilt. While standing
+      // it CANCELS the board-roll disturbance (board roll / lean / turtle
+      // sway) so the horizon stays level under board bobbing and tilt — the
+      // board carves beneath a steady head (no dizziness). Prone/sitting
+      // keeps the classic bounded sway: a whisper of board roll, lean into
+      // turns and cutbacks, and the turtle-roll's smooth sin sway (so the
+      // view rocks with the roll without ever flipping upside down). Looking
+      // back over the shoulder the head steadies: the roll mostly drops out
+      // so the incoming wave face reads level over the shoulder.
       const gazeDelta = view
         ? Math.atan2(Math.sin(view.gazeYaw - yaw), Math.cos(view.gazeYaw - yaw))
         : 0;
       const lookBack = Math.min(1, Math.abs(gazeDelta) / 1.6);
-      camera.rotateZ(
-        (-board.roll * 0.30 -
-          poseLean * 0.42 -
-          rideLean * RIDE_CAMERA.cameraLeanRoll * rideBlend -
-          Math.sin(turtleRoll) * 0.22) * (1 - 0.7 * lookBack),
-      );
+      camera.rotateZ(-gimbalFrame.roll * (1 - 0.7 * lookBack));
       camera.fov = camLook.fov;
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld(true);
@@ -3069,10 +3138,13 @@ export function createScene(
         // arms brace the carve (lead arm reaches, trailing arm counter-
         // rotates). Both ease to neutral going straight (body-follow frame).
         const armMod = armFollow(bodyFrame, rig.side);
-        const rawU =
-          mov.strokePhase + (rig.side > 0 ? mov.armOffset : 0) + armMod.phaseShift;
+        // Per-arm stroke phase (src/arm-stroke.ts): each arm advances at its
+        // own input-cadence phase — alternating by default, independent per
+        // side (a one-sided input strokes only that arm).
+        const sideStroke = rig.side > 0 ? armStroke.right : armStroke.left;
+        const rawU = sideStroke.phase + armMod.phaseShift;
         const u = rawU - (warpA * Math.sin(rawU * Math.PI * 2)) / (Math.PI * 2);
-        sampleArmCycle(u, THREE.MathUtils.clamp(mov.paddleBlend * armMod.strokeGain, 0, 1), cycleParams);
+        sampleArmCycle(u, THREE.MathUtils.clamp(sideStroke.blend * armMod.strokeGain, 0, 1), cycleParams);
         // Harder acceleration lengthens forward reach smoothly around the catch.
         const reachWindow = Math.max(0, 1 - cycleParams[8]! * 2.5);
         cycleParams[1]! -= accelReach * reachWindow;

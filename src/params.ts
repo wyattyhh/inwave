@@ -378,7 +378,6 @@ export const WAVE_TAKEOFF_WEIGHTS = {
 export const BOARD_LENGTH_ANGLE_PER_IN = 0.12;
 export const BOARD_REFERENCE_LENGTH_IN = 92; // 7'8
 export const BOARD_REFERENCE_ROCKER = 0.45;
-
 export const BOARD_ROCKER_ANGLE_GAIN_DEG = 6;
 
 export const BOARD_TYPE_ANGLE_OFFSET_DEG: Readonly<Record<BoardType, number>> = {

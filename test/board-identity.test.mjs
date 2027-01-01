@@ -183,17 +183,18 @@ test("prone view constants and deck descriptor mirror scene, pose and board phys
   const pose = await readFile(new URL("../src/pose.ts", import.meta.url), "utf8");
 
   const eye = /const proneY = (-?[0-9.]+)/.exec(scene);
-  const eyeZ = /const proneZ = (-?[0-9.]+)/.exec(scene);
+  const eyeZ = /const proneZ = portrait \? (-?[0-9.]+) : (-?[0-9.]+)/.exec(scene);
   const lift = /camPitch -= proneFrame \* ([0-9.]+)/.exec(scene);
-  const widen = /const proneWiden = ([0-9.]+)[^\n]*camera\.aspect < 1 \? ([0-9.]+) : 1\)/.exec(scene);
+  const widen = /const proneWiden = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\)/.exec(scene);
   const fov = /const nonRideFov = \(camera\.aspect < 1 \? ([0-9]+) : ([0-9]+)\) \+ proneWiden/.exec(scene);
   const baseGaze = /export const BASE_GAZE_PITCH = ([0-9.]+)/.exec(pose);
   assert.ok(eye && eyeZ && lift && widen && fov && baseGaze, "could not read prone camera constants");
   assert.equal(PRONE_VIEW.eyeY, Number(eye[1]), "prone eye height drifted from scene.ts");
-  assert.equal(PRONE_VIEW.eyeZ, Number(eyeZ[1]), "prone eye z drifted from scene.ts");
+  assert.equal(PRONE_VIEW.portraitEyeZ, Number(eyeZ[1]), "portrait prone eye z drifted from scene.ts");
+  assert.equal(PRONE_VIEW.eyeZ, Number(eyeZ[2]), "landscape prone eye z drifted from scene.ts");
   assert.equal(PRONE_VIEW.proneLift, Number(lift[1]), "prone framing lift drifted from scene.ts");
-  assert.equal(PRONE_VIEW.proneWidenDeg, Number(widen[1]), "prone widen drifted from scene.ts");
-  assert.equal(PRONE_VIEW.portraitWidenFactor, Number(widen[2]), "portrait widen factor drifted");
+  assert.equal(PRONE_VIEW.portraitProneWidenDeg, Number(widen[1]), "portrait prone widen drifted from scene.ts");
+  assert.equal(PRONE_VIEW.proneWidenDeg, Number(widen[2]), "landscape prone widen drifted from scene.ts");
   assert.equal(PRONE_VIEW.fovPortraitBase, Number(fov[1]), "portrait FOV base drifted");
   assert.equal(PRONE_VIEW.fovLandscapeBase, Number(fov[2]), "landscape FOV base drifted");
   assert.equal(PRONE_VIEW.baseGazePitch, BASE_GAZE_PITCH, "prone gaze pitch drifted from pose.ts");

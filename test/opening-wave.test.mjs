@@ -243,19 +243,18 @@ test("the spawn view constants still match the player's prone camera", () => {
   // player has: read the framing numbers straight out of src/scene.ts.
   const scene = readFileSync(new URL("../src/scene.ts", import.meta.url), "utf8");
   const eye = /const proneY = ([0-9.]+)/.exec(scene);
-  const fov = /camera\.aspect < 1 \? ([0-9]+) : ([0-9]+)/.exec(scene);
-  const widen = /const proneWiden = ([0-9.]+)/.exec(scene);
-  const widenFactor = /camera\.aspect < 1 \? ([0-9.]+) : 1\)/.exec(scene);
-  assert.ok(eye && fov && widen && widenFactor, "could not read the prone framing out of scene.ts");
+  const fov = /const nonRideFov = \(camera\.aspect < 1 \? ([0-9]+) : ([0-9]+)\) \+ proneWiden/.exec(scene);
+  const widen = /const proneWiden = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\)/.exec(scene);
+  assert.ok(eye && fov && widen, "could not read the prone framing out of scene.ts");
   assert.equal(SPAWN_VIEW.eyeY, Number(eye[1]), "spawn eye height drifted from the scene");
   assert.equal(
     SPAWN_VIEW_LANDSCAPE.fovDeg,
-    Number(fov[2]) + Number(widen[1]),
+    Number(fov[2]) + Number(widen[2]),
     "landscape spawn FOV drifted from the scene",
   );
   assert.equal(
     SPAWN_VIEW_PORTRAIT.fovDeg,
-    Number(fov[1]) + Number(widen[1]) * Number(widenFactor[1]),
+    Number(fov[1]) + Number(widen[1]),
     "portrait spawn FOV drifted from the scene",
   );
   // The landscape frustum is the stricter one: a readable wave in landscape

@@ -1,37 +1,43 @@
-// Seated / standing / prone body visibility regression suite.
+// Seated / standing / prone body rig regression suite.
 //
-// Harsh FAIL this locks down: on the swipe-down sit-up the seated legs were
-// anchored to the water surface in board-local space (localWaterAt). When the
-// board heaved/pitched on a wave, that surface dropped far below the deck, so
-// knees, shins and feet sank through the board and vanished; meanwhile the
-// seated eye/framing pushed the thighs and torso bottom edge below the bottom
-// of the first-person frustum (especially in landscape).
-//
-// The rules enforced here:
-//   1. Every seated body anchor is deck-relative and stays above the deck at
-//      all board pitches and at every intermediate sit-blend angle.
-//   2. Knees, thigh-mids, feet and the torso hem project inside BOTH the
-//      portrait and landscape frusta with margin, including on a steep wave,
-//      with the camera and body in the SAME board pitch frame.
-//   3. Seated hands grip the real rails (x = +/-0.275) above the deck and
-//      inside both frusta even when the water surface is far below the board,
-//      with no snap at the prone -> seated hand-reference hand-off, and the
-//      arm meshes never cross the body centreline.
-//   4. Standing has a complete, continuous skeleton: shared limb lengths,
-//      knees below the hips, feet flat on the deck, torso reaching the
-//      shoulders with the arm roots bound to its surface.
-//   5. Prone portrait arms enter the frame from the bottom (elbow inside the
-//      frame, forearm/hand fully visible), not sliced by the right edge.
+// Owner-approved body-rig v2 contract enforced here:
+//   1. No torso mesh is built, mounted or rendered in any state; the torso
+//      numbers in body-pose.ts survive only as invisible shoulder-root
+//      anchors so arm roots keep their placement.
+//   2. Seated hips sit low on the deck, thighs lie nearly flat to LOW knees
+//      (slightly above the hips, near the rails), and the shins/feet hang
+//      outboard of the rails with ankles/feet fully below the calm waterline
+//      and positive hull clearance (never through the hull).
+//   3. Seated body anchors + hands stay inside both portrait and landscape
+//      frusta with the camera and body in the SAME board pitch frame, with
+//      the horizon visible in the seated view, and the hands rest on the
+//      rail edges beside the hips/knees (outside the knees).
+//   4. The prone -> seated and seated -> standing leg blends are smooth and
+//      non-penetrating across 20 sample steps at every tested board pitch.
+//   5. Standing keeps the complete skeleton: shared limb lengths, flat deck
+//      feet (footPitch 0), invisible torso anchors, arms attached.
+//   6. Prone portrait arms enter from the bottom with the full forearm/hand
+//      skin inside the frame and no portrait width shrink.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import * as THREE from "three";
-import { DECK_TOP_Y, deckSurfaceY, seatedBodyPose } from "../src/scene.ts";
 import {
+  BOARD_OUTLINE,
   BODY_LIMBS,
+  CALM_WATERLINE_Y,
+  DECK_TOP_Y,
   TORSO_CAPSULE,
+  blendedLegAnchors,
+  boardHullHalfWidth,
   boardFrameLook,
   boardFramePoint,
+  deckSurfaceY,
+  footOriginForAnkle,
+  proneLegAnchors,
   seatCameraPitch,
+  seatedBodyPose,
+  seatedLegAnchors,
   standingBodyPose,
   torsoShoulder,
 } from "../src/body-pose.ts";
@@ -49,11 +55,13 @@ const VIEWPORTS = [
 ];
 // Calm lineup through a steep breaking face under the board (measured peak).
 const BOARD_PITCHES = [-0.25, 0, 0.058, 0.25, 0.518];
+// Calm equilibrium pitch band (stepBoard: heave 0.055, pitch +-0.035).
+const CALM_PITCHES = [-0.035, 0, 0.035];
+const HORIZON_CALM_PITCHES = [-0.058, 0, 0.058];
 
 const REST_HEAD = (i) =>
   new THREE.Vector3(ARM_HEADS[i * 3], ARM_HEADS[i * 3 + 1], ARM_HEADS[i * 3 + 2]);
 
-/** Board-local point -> world offset from boardGroup origin at board pitch. */
 function pitchApply(p, boardPitch) {
   const c = Math.cos(boardPitch);
   const s = Math.sin(boardPitch);
@@ -62,6 +70,154 @@ function pitchApply(p, boardPitch) {
 
 function project(camera, world) {
   return world.clone().project(camera);
+}
+
+function boardHullBottomAt(z) {
+  return BOARD_OUTLINE.hullBottomY + (deckSurfaceY(z) - DECK_TOP_Y);
+}
+
+/** True when a board-local point lies inside the solid hull. */
+function insideHull(p) {
+  const hw = boardHullHalfWidth(p.z);
+  if (hw <= 0) return false;
+  const top = deckSurfaceY(p.z);
+  const bot = boardHullBottomAt(p.z);
+  return Math.abs(p.x) < hw && p.y < top && p.y > bot;
+}
+
+/** Signed clearance from the solid hull (positive = outside). */
+function hullClearance(p) {
+  const hw = boardHullHalfWidth(p.z);
+  if (hw <= 0) return Infinity;
+  const top = deckSurfaceY(p.z);
+  const bot = boardHullBottomAt(p.z);
+  if (insideHull(p)) {
+    return -Math.min(hw - Math.abs(p.x), top - p.y, p.y - bot);
+  }
+  return Math.max(Math.abs(p.x) - hw, p.y - top, bot - p.y);
+}
+
+/** Calm local waterline height at board-local z for a given board pitch. */
+function localWaterline(z, boardPitch) {
+  return (CALM_WATERLINE_Y + z * Math.sin(boardPitch)) / Math.cos(boardPitch);
+}
+
+// Foot mesh bbox in its own local space (same footGeo as scene.ts, before
+// footScale), used for conservative collision/frustum corner checks.
+const FOOT_BBOX = {
+  x: [-0.0753, 0.0726],
+  y: [0.094, 0.146],
+  z: [-0.1701, 0.1668],
+};
+
+function footCorners(leg) {
+  const s = BODY_LIMBS.footScale;
+  const cp = Math.cos(leg.footPitch);
+  const sp = Math.sin(leg.footPitch);
+  const cy = Math.cos(leg.footYaw);
+  const sy = Math.sin(leg.footYaw);
+  const out = [];
+  for (const lx of FOOT_BBOX.x) {
+    for (const ly of FOOT_BBOX.y) {
+      for (const lz of FOOT_BBOX.z) {
+        const x1 = lx * cy + lz * sy;
+        const z1 = -lx * sy + lz * cy;
+        const y2 = ly * cp - z1 * sp;
+        const z2 = ly * sp + z1 * cp;
+        out.push(new THREE.Vector3(leg.foot.x + s * x1, leg.foot.y + s * y2, leg.foot.z + s * z2));
+      }
+    }
+  }
+  return out;
+}
+
+// Conservative sampled surface cloud for a rendered leg chain. Radii mirror
+// the scene geometries (thigh loft profile * thighSlim, knee sphere, tapered
+// shin cylinder, foot bbox corners).
+const THIGH_PROFILE = [
+  [0.0, 0.05],
+  [0.12, 0.066],
+  [0.3, 0.071],
+  [0.55, 0.066],
+  [0.78, 0.057],
+  [0.92, 0.051],
+  [1.0, 0.047],
+];
+function thighRadiusAt(t) {
+  let i = 0;
+  while (i < THIGH_PROFILE.length - 2 && t > THIGH_PROFILE[i + 1][0]) i++;
+  const a = THIGH_PROFILE[i];
+  const b = THIGH_PROFILE[i + 1];
+  const u = Math.max(0, Math.min(1, (t - a[0]) / Math.max(1e-5, b[0] - a[0])));
+  const sm = u * u * (3 - 2 * u);
+  return a[1] + (b[1] - a[1]) * sm;
+}
+function ringCloud(a, b, radiusAt, rings = 8, radial = 8) {
+  const axis = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
+  const len = axis.length() || 1;
+  axis.multiplyScalar(1 / len);
+  const ref = Math.abs(axis.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const u = new THREE.Vector3().crossVectors(axis, ref).normalize();
+  const v = new THREE.Vector3().crossVectors(axis, u).normalize();
+  const out = [];
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings;
+    const r = radiusAt(t);
+    const c = new THREE.Vector3(
+      a.x + (b.x - a.x) * t,
+      a.y + (b.y - a.y) * t,
+      a.z + (b.z - a.z) * t,
+    );
+    for (let j = 0; j < radial; j++) {
+      const ang = (j / radial) * Math.PI * 2;
+      out.push(c.clone()
+        .addScaledVector(u, Math.cos(ang) * r)
+        .addScaledVector(v, Math.sin(ang) * r));
+    }
+  }
+  return out;
+}
+function sphereCloud(center, radius, rings = 4, radial = 8) {
+  const out = [];
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings;
+    const phi = t * Math.PI;
+    const rr = Math.sin(phi) * radius;
+    const y = center.y - Math.cos(phi) * radius;
+    for (let j = 0; j < radial; j++) {
+      const ang = (j / radial) * Math.PI * 2;
+      out.push(new THREE.Vector3(center.x + Math.cos(ang) * rr, y, center.z + Math.sin(ang) * rr));
+    }
+  }
+  return out;
+}
+function legCloud(base, legSitS, popUpS) {
+  const thighSlim = 1 + (0.78 - 1) * legSitS;
+  const thigh = ringCloud(base.hip, base.knee, (t) => thighRadiusAt(t) * thighSlim);
+  const kneeStretch = 1.06 + (1.1 - 1.06) * popUpS;
+  const knee = sphereCloud(base.knee, 0.044 * Math.max(1, kneeStretch));
+  const shinTop = { x: base.knee.x, y: base.knee.y - 0.01, z: base.knee.z };
+  const shin = ringCloud(
+    shinTop,
+    base.ankle,
+    (t) => BODY_LIMBS.shinRadiusKnee + (BODY_LIMBS.shinRadiusAnkle - BODY_LIMBS.shinRadiusKnee) * t,
+  );
+  return [...thigh, ...knee, ...shin, ...footCorners(base)];
+}
+
+function limbCloudClearance(base, legSitS, popUpS) {
+  let inside = 0;
+  let min = Infinity;
+  let worst = null;
+  for (const p of legCloud(base, legSitS, popUpS)) {
+    if (insideHull(p)) inside++;
+    const c = hullClearance(p);
+    if (c < min) {
+      min = c;
+      worst = p.toArray().map((v) => Number(v.toFixed(4)));
+    }
+  }
+  return { inside, min, worst };
 }
 
 function makeRigPair() {
@@ -123,210 +279,255 @@ function skinnedArmPoints(rig) {
   return out;
 }
 
-function armBounds(camera, points) {
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const { p } of points) {
-    const q = project(camera, p);
-    x0 = Math.min(x0, q.x);
-    x1 = Math.max(x1, q.x);
-    y0 = Math.min(y0, q.y);
-    y1 = Math.max(y1, q.y);
+test("no torso mesh or material is rendered in any first-person state", async () => {
+  const [sceneSrc, poseSrc] = await Promise.all([
+    readFile("src/scene.ts", "utf8"),
+    readFile("src/body-pose.ts", "utf8"),
+  ]);
+  for (const forbidden of [
+    "torsoMesh",
+    "torsoMaterial",
+    "torsoOpacity",
+    "torsoBob",
+    "torsoSeat",
+    "torsoStand",
+    "TORSO_CAPSULE",
+  ]) {
+    assert.ok(
+      !sceneSrc.includes(forbidden),
+      `scene.ts must not reference rendered torso state "${forbidden}"`,
+    );
   }
-  return { x0, x1, y0, y1 };
-}
+  assert.ok(
+    !/new\s+THREE\.(?:Mesh|Group)\([^)]*torso/i.test(sceneSrc),
+    "scene.ts must not create a torso mesh/group",
+  );
+  assert.match(sceneSrc, /occluders = \[boardMesh\]/);
+  assert.match(sceneSrc, /traceBoardOutline\(shape\)/);
+  assert.match(sceneSrc, /const widthScale = 1;/);
+  assert.match(sceneSrc, /localClippingEnabled = true/);
+  assert.match(poseSrc, /never rendered/i);
+  // The torso data itself still exists as invisible shoulder-root anchors.
+  const seated = seatedBodyPose(false, 0);
+  const stand = standingBodyPose(false, 0);
+  assert.ok(seated.torso && stand.torso, "invisible torso anchors must stay available");
+});
 
-test("seated knees, shins and foot soles stay above the deck at all board pitches", () => {
+test("seated hips/knees are low on the deck and calves/feet hang underwater outside the hull", () => {
   for (const portrait of [false, true]) {
-    for (const boardPitch of BOARD_PITCHES) {
-      const p = seatedBodyPose(portrait, boardPitch);
-      const tag = `${portrait ? "portrait" : "landscape"} pitch=${boardPitch}`;
+    const p = seatedBodyPose(portrait, 0);
+    const tag = portrait ? "portrait" : "landscape";
+
+    // Low hips on the deck.
+    const hipDeck = p.hipY - deckSurfaceY(p.hipZ);
+    assert.ok(hipDeck >= 0.06 && hipDeck <= 0.09, `${tag}: hips low on deck (got ${hipDeck.toFixed(4)} m)`);
+    assert.ok(p.hipY - deckSurfaceY(p.hipZ) < 0.14, `${tag}: hips must not be raised high off the deck`);
+
+    // Low knee slightly above the hip, near the rail; thighs nearly flat.
+    const kneeAboveHip = p.kneeY - p.hipY;
+    assert.ok(
+      kneeAboveHip >= 0.02 && kneeAboveHip <= 0.09,
+      `${tag}: low knee just above hip (got ${kneeAboveHip.toFixed(4)} m)`,
+    );
+    const kneeDeck = p.kneeY - deckSurfaceY(p.kneeZ);
+    assert.ok(kneeDeck >= 0.08, `${tag}: knee must clear the deck (got ${kneeDeck.toFixed(4)} m)`);
+    const kneeRail = boardHullHalfWidth(p.kneeZ);
+    assert.ok(p.kneeX > p.hipX && p.kneeX > 0.24 && p.kneeX < kneeRail, `${tag}: kneeX ${p.kneeX.toFixed(3)} near rail ${kneeRail.toFixed(3)}`);
+    assert.ok(
+      Math.abs(kneeRail - p.kneeX) <= 0.05,
+      `${tag}: knee must sit near the rail (knee ${p.kneeX.toFixed(3)} vs rail ${kneeRail.toFixed(3)})`,
+    );
+
+    // Exact shared thigh/shin lengths via solveKnee.
+    const thigh = Math.hypot(p.kneeX - p.hipX, p.kneeY - p.hipY, p.kneeZ - p.hipZ);
+    const shin = Math.hypot(p.ankleX - p.kneeX, p.ankleY - p.kneeY, p.ankleZ - p.kneeZ);
+    assert.ok(Math.abs(thigh - BODY_LIMBS.thigh) < 1e-6, `${tag}: thigh ${thigh}`);
+    assert.ok(Math.abs(shin - BODY_LIMBS.shin) < 1e-6, `${tag}: shin ${shin}`);
+
+    // Ankles clearly underwater at the calm waterline (with calm pitch band).
+    for (const pitch of CALM_PITCHES) {
+      const wlAnkle = localWaterline(p.ankleZ, pitch);
       assert.ok(
-        p.kneeY - deckSurfaceY(p.kneeZ) >= 0.25,
-        `${tag}: knee must be raised above the deck (got ${(p.kneeY - deckSurfaceY(p.kneeZ)).toFixed(3)} m)`,
+        p.ankleY <= wlAnkle - 0.005,
+        `${tag} pitch=${pitch}: ankle must be clearly underwater (ankle ${p.ankleY.toFixed(3)} vs waterline ${wlAnkle.toFixed(3)})`,
       );
-      const soleY = p.footY + p.footSoleOffset;
+      const corners = footCorners(seatedLegAnchors(p, 1));
+      const maxFootY = Math.max(...corners.map((c) => c.y));
       assert.ok(
-        soleY - deckSurfaceY(p.footZ) >= 0.003,
-        `${tag}: foot sole must rest on (never clip through) the deck (got ${(soleY - deckSurfaceY(p.footZ)).toFixed(4)} m)`,
+        maxFootY <= wlAnkle - 0.01,
+        `${tag} pitch=${pitch}: feet must be fully submerged (top ${maxFootY.toFixed(3)} vs waterline ${wlAnkle.toFixed(3)})`,
       );
+    }
+    const corners = footCorners(seatedLegAnchors(p, 1));
+    const maxFootY = Math.max(...corners.map((c) => c.y));
+    assert.ok(
+      maxFootY <= CALM_WATERLINE_Y - 0.02,
+      `${tag}: foot top must sit well below the calm waterline (top ${maxFootY.toFixed(3)})`,
+    );
+    assert.ok(p.footPitch < -0.4 && p.footPitch > -0.95, `${tag}: relaxed toes-down underwater footPitch ${p.footPitch}`);
+
+    // Shins/feet clear the hull laterally with positive clearance.
+    for (const side of [-1, 1]) {
+      const leg = seatedLegAnchors(p, side);
+      const cloud = limbCloudClearance(leg, 1, 0);
+      assert.equal(cloud.inside, 0, `${tag} side=${side}: seated limb inside hull at ${cloud.worst}`);
       assert.ok(
-        p.ankleY - deckSurfaceY(p.ankleZ) >= 0.06,
-        `${tag}: ankle must clear the deck`,
+        cloud.min > 0.005,
+        `${tag} side=${side}: seated limb hull clearance too small (${cloud.min.toFixed(4)} m at ${cloud.worst})`,
       );
+      // The shin crosses the rail underwater: its surface stays outboard.
+      const shinMid = {
+        x: (leg.knee.x + leg.ankle.x) * 0.5,
+        y: (leg.knee.y + leg.ankle.y) * 0.5,
+        z: (leg.knee.z + leg.ankle.z) * 0.5,
+      };
       assert.ok(
-        p.hipY - deckSurfaceY(p.hipZ) >= 0.14,
-        `${tag}: hips must sit on the deck`,
+        Math.abs(shinMid.x) > boardHullHalfWidth(shinMid.z),
+        `${tag}: shin mid must be outboard of the hull rail`,
       );
-      assert.ok(
-        deckSurfaceY(p.footZ) >= DECK_TOP_Y - 1e-6 &&
-          deckSurfaceY(p.footZ) <= DECK_TOP_Y + 0.08,
-        `${tag}: deck surface follows board rocker`,
-      );
-      assert.ok(
-        p.kneeY > p.ankleY && p.ankleY > soleY,
-        `${tag}: knee -> ankle -> sole chain slopes down`,
-      );
+      for (const c of footCorners(leg)) {
+        assert.equal(insideHull(c), false, `${tag}: foot corner inside hull`);
+        assert.ok(hullClearance(c) > 0, `${tag}: foot corner not clear of hull`);
+      }
     }
   }
 });
 
-test("seated thighs, knees, feet and torso hem stay inside portrait and landscape frusta", () => {
+test("seated body reads inside portrait and landscape frusta with horizon visible", () => {
   for (const viewport of VIEWPORTS) {
     const portrait = viewport.name === "portrait";
     for (const boardPitch of BOARD_PITCHES) {
       const p = seatedBodyPose(portrait, boardPitch);
       const camera = seatedCamera(viewport, p, boardPitch);
       const tag = `${viewport.name} pitch=${boardPitch}`;
-      const hip = pitchApply({ x: p.hipX, y: p.hipY, z: p.hipZ }, boardPitch);
-      const knee = pitchApply({ x: p.kneeX, y: p.kneeY, z: p.kneeZ }, boardPitch);
-      const thighMid = pitchApply(
-        { x: (p.hipX + p.kneeX) / 2, y: (p.hipY + p.kneeY) / 2, z: (p.hipZ + p.kneeZ) / 2 },
-        boardPitch,
-      );
-      // Visible foot top (the sole itself grazes the deck and is hidden by it).
-      const footTop = pitchApply(
-        { x: p.footX, y: p.footY + 0.146 * p.footScale, z: p.footZ },
-        boardPitch,
-      );
-      // Lower visible rim of the seated torso (bottom edge in frame).
-      const torsoHem = pitchApply({ x: 0, y: p.torsoY + 0.04, z: p.torsoZ - 0.06 }, boardPitch);
-      for (const [part, world] of [
-        ["thighMid", thighMid], ["knee", knee], ["footTop", footTop], ["torsoHem", torsoHem],
-      ]) {
-        const ndc = project(camera, world);
+      const anchor = (v) => pitchApply(v, boardPitch);
+      const points = [];
+      for (const side of [-1, 1]) {
+        const leg = seatedLegAnchors(p, side);
+        points.push(
+          ["hip", leg.hip],
+          ["thighMid", {
+            x: (leg.hip.x + leg.knee.x) / 2,
+            y: (leg.hip.y + leg.knee.y) / 2,
+            z: (leg.hip.z + leg.knee.z) / 2,
+          }],
+          ["knee", leg.knee],
+          ["ankle", leg.ankle],
+          ["foot", leg.foot],
+        );
+        for (const c of footCorners(leg)) points.push(["footCorner", c]);
+      }
+      for (const [part, local] of points) {
+        const ndc = project(camera, anchor(local));
         assert.ok(
           Math.abs(ndc.x) <= 0.95 && Math.abs(ndc.y) <= 0.95 && ndc.z > -1 && ndc.z < 1,
           `${tag}: ${part} outside frustum (ndc ${ndc.x.toFixed(3)}, ${ndc.y.toFixed(3)}, ${ndc.z.toFixed(3)})`,
         );
       }
-      // Feet must read as distinct from the knees (not buried behind them).
-      const kneeNdc = project(camera, knee);
-      const footNdc = project(camera, footTop);
-      assert.ok(
-        Math.abs(footNdc.x - kneeNdc.x) >= 0.1,
-        `${tag}: feet must separate laterally from the knees (${Math.abs(footNdc.x - kneeNdc.x).toFixed(3)})`,
+      const knee = project(camera, anchor({ x: p.kneeX, y: p.kneeY, z: p.kneeZ }));
+      const foot = project(camera, anchor({ x: p.footX, y: p.footY, z: p.footZ }));
+      const footOuter = Math.max(
+        ...footCorners(seatedLegAnchors(p, 1))
+          .map((c) => Math.abs(project(camera, anchor(c)).x)),
       );
-      // On a nose-up board (shared pitch frame) the feet must never float
-      // above the knees in the player view.
       assert.ok(
-        footNdc.y <= kneeNdc.y - 0.015,
-        `${tag}: feet must project below the knees (foot y ${footNdc.y.toFixed(3)} vs knee y ${kneeNdc.y.toFixed(3)})`,
+        foot.y <= knee.y - 0.1,
+        `${tag}: feet must read clearly below the knees (foot ${foot.y.toFixed(3)} vs knee ${knee.y.toFixed(3)})`,
       );
+      assert.ok(
+        footOuter > Math.abs(knee.x) + 0.02,
+        `${tag}: feet must separate laterally from the knees (${footOuter.toFixed(3)} vs ${Math.abs(knee.x).toFixed(3)})`,
+      );
+    }
+    // Horizon stays in the framed seated view across calm board pitches.
+    const p = seatedBodyPose(portrait, 0);
+    for (const boardPitch of HORIZON_CALM_PITCHES) {
+      const camera = seatedCamera(viewport, p, boardPitch);
+      const fovRad = (viewport.baseFov + p.fovWiden) * Math.PI / 360;
+      const downPitch = SIT_GAZE_PITCH + p.framingPitch - seatCameraPitch(boardPitch, 0, 0, 1);
+      const horizonNdcY = Math.tan(downPitch) / Math.tan(fovRad);
+      assert.ok(
+        horizonNdcY > 0.15 && horizonNdcY <= 0.95,
+        `${viewport.name} pitch=${boardPitch}: seated horizon must stay visible (ndc y ${horizonNdcY.toFixed(3)})`,
+      );
+      assert.ok(Number.isFinite(camera.position.y));
     }
   }
 });
 
-test("every intermediate sit-transition angle keeps legs above the deck", () => {
-  // Prone tail-tuck anchors -> seated deck anchors, with the same smoothstep
-  // blend the renderer uses. A convex combination of two deck-above points
-  // can never pass through the deck.
-  for (const portrait of [false, true]) {
-    const seated = seatedBodyPose(portrait, 0.3);
-    for (let i = 0; i <= 20; i++) {
-      const s = i / 20;
-      const legSitS = s * s * (3 - 2 * s);
-      const kneeZ = 0.95 + (seated.kneeZ - 0.95) * legSitS;
-      const kneeY = 0.14 + (seated.kneeY - 0.14) * legSitS;
-      const footZ = 1.30 + (seated.footZ - 1.30) * legSitS;
-      // Renderer places the foot MESH ORIGIN at 0.12 (prone) -> seated.footY;
-      // the sole sits footSoleOffset above that origin.
-      const soleY = 0.12 + (seated.footY - 0.12) * legSitS + seated.footSoleOffset;
-      assert.ok(
-        kneeY - deckSurfaceY(kneeZ) >= 0.03,
-        `${portrait ? "portrait" : "landscape"} sit=${s.toFixed(2)}: knee clips deck`,
-      );
-      assert.ok(
-        soleY - deckSurfaceY(footZ) >= 0.003,
-        `${portrait ? "portrait" : "landscape"} sit=${s.toFixed(2)}: foot sole clips deck`,
-      );
-    }
-  }
-});
-
-test("seated hands grip the rails above the deck inside both frusta, independent of water height", () => {
-  const { boardGroup, right } = makeRigPair();
+test("seated hands rest on the rail edges beside the hips/knees, inside both frusta", () => {
+  const { boardGroup, left, right } = makeRigPair();
   const params = new Array(10).fill(0);
   sampleArmCycle(0.1, 0.02, params);
   // Hostile steep-wave water surface well below the board: seated hands must
-  // ride the deck, not follow the sea like prone paddling hands.
+  // ride the deck/rails, not follow the sea like prone paddling hands.
   const lowWaterY = () => -0.6;
-  poseArmAndHand(right, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, boardGroup, 1);
+  const seated = seatedBodyPose(false, 0);
 
+  for (const rig of [left, right]) {
+    poseArmAndHand(rig, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, boardGroup, 1);
+  }
   const w = right.wristWorld;
   const palm = right.palmCenterWorld;
   assert.ok(
-    w.y - deckSurfaceY(w.z) >= 0.015,
-    `seated wrist must sit above the rail/deck (got ${(w.y - deckSurfaceY(w.z)).toFixed(4)} m)`,
+    w.y - deckSurfaceY(w.z) >= 0.03,
+    `seated wrist must sit >0.03 m above the deck (got ${(w.y - deckSurfaceY(w.z)).toFixed(4)} m)`,
   );
   assert.ok(
-    palm.y >= deckSurfaceY(palm.z) - 0.015,
-    `seated palm must drape over the rail, not through the deck (got ${(palm.y - deckSurfaceY(palm.z)).toFixed(4)} m)`,
+    palm.y >= deckSurfaceY(palm.z) - 0.01,
+    `seated palm must rest on/above the rail, not through the deck (got ${(palm.y - deckSurfaceY(palm.z)).toFixed(4)} m)`,
   );
-  for (const viewport of VIEWPORTS) {
-    const portrait = viewport.name === "portrait";
-    const seated = seatedBodyPose(portrait, 0);
-    const camera = seatedCamera(viewport, seated, 0);
-    // Sitting grips the REAL rail (+/-0.275) in both orientations; portrait
-    // no longer shrinks the seated hands toward the centreline.
-    poseArmAndHand(right, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, boardGroup, 1);
-    const wNow = right.wristWorld;
-    assert.ok(
-      Math.abs(Math.abs(wNow.x) - 0.275) <= 0.02,
-      `${viewport.name}: seated wrist must reach the real rail at x=0.275 (got ${wNow.x.toFixed(3)})`,
-    );
-    const ndc = wNow.clone().project(camera);
-    const kneeNdc = pitchApply({ x: seated.kneeX, y: seated.kneeY, z: seated.kneeZ }, 0).project(camera);
-    assert.ok(
-      0.275 - seated.kneeX >= 0.08,
-      `${viewport.name}: rail grip must be outboard of the knee in board space (kneeX ${seated.kneeX.toFixed(3)})`,
-    );
-    assert.ok(
-      Math.abs(ndc.x) <= 0.95 && Math.abs(ndc.y) <= 0.95,
-      `${viewport.name}: seated wrist outside frustum (${ndc.x.toFixed(3)}, ${ndc.y.toFixed(3)})`,
-    );
-    // Measured with the real-rail grip: the wrist sits 0.111 m outboard of
-    // the knee in board space (0.275 vs 0.164); projection keeps the hands
-    // outside the knees in both views (portrait 0.113 NDC margin, landscape
-    // 0.032 because the landscape frustum is wider and the rail is nearer the
-    // centre of the frame). Thresholds sit just under those measured margins
-    // so a regression that pulls the hands inboard or widens the knees fails.
-    assert.ok(
-      Math.abs(ndc.x) > Math.abs(kneeNdc.x) + (portrait ? 0.08 : 0.02),
-      `${viewport.name}: hands must read on the rails outside the knees (wrist ${Math.abs(ndc.x).toFixed(3)} vs knee ${Math.abs(kneeNdc.x).toFixed(3)})`,
-    );
-  }
-  // Seated arm meshes never cross the body centreline (right x > 0, left
-  // x < 0) in either orientation, and the hands/forearms stay in frame.
-  for (const viewport of VIEWPORTS) {
-    const portrait = viewport.name === "portrait";
-    const seated = seatedBodyPose(portrait, 0);
-    const camera = seatedCamera(viewport, seated, 0);
-    const { boardGroup: bg2, left, right: right2 } = makeRigPair();
-    for (const rig of [left, right2]) {
-      poseArmAndHand(rig, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, bg2, 1);
-      const points = skinnedArmPoints(rig);
-      for (const { p } of points) {
-        if (rig.side > 0) {
-          assert.ok(p.x > 0.02, `${viewport.name}: right seated arm crossed centreline (x=${p.x.toFixed(3)})`);
-        } else {
-          assert.ok(p.x < -0.02, `${viewport.name}: left seated arm crossed centreline (x=${p.x.toFixed(3)})`);
-        }
-      }
-      const distal = points.filter(({ dom }) => dom >= 1);
-      assert.ok(distal.length > 0, "seated arm must have forearm/hand vertices");
-      for (const { p } of distal) {
-        const q = project(camera, p);
-        assert.ok(
-          Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95 && q.z > -1 && q.z < 1,
-          `${viewport.name}: seated forearm/hand clipped at frame edge (ndc ${q.x.toFixed(3)}, ${q.y.toFixed(3)})`,
-        );
+  const railHW = boardHullHalfWidth(w.z);
+  assert.ok(
+    Math.abs(w.x) >= railHW,
+    `seated wrist must sit on the rail edge/cap (wrist x ${w.x.toFixed(3)} vs rail ${railHW.toFixed(3)})`,
+  );
+  assert.ok(
+    Math.abs(w.x) - seated.kneeX >= 0.03,
+    `seated wrists must sit outboard of the knees (wrist x ${w.x.toFixed(3)} vs knee ${seated.kneeX.toFixed(3)})`,
+  );
+  for (const rig of [left, right]) {
+    for (const { p } of skinnedArmPoints(rig)) {
+      assert.equal(insideHull(p), false, `seated arm vertex inside hull at ${p.toArray().join(",")}`);
+      assert.ok(hullClearance(p) > 0, `seated arm vertex not clear of hull (${hullClearance(p).toFixed(4)})`);
+      if (rig.side > 0) {
+        assert.ok(p.x > 0.02, `right seated arm crossed centreline (x=${p.x.toFixed(3)})`);
+      } else {
+        assert.ok(p.x < -0.02, `left seated arm crossed centreline (x=${p.x.toFixed(3)})`);
       }
     }
   }
-  poseArmAndHand(right, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, boardGroup, 1);
-  // No snap at the prone -> seated hand-reference hand-off: small sit steps
-  // produce small wrist steps even with a steep water/board mismatch. Prime
-  // the prone state first (as in normal play, where wristWorld is always set).
+
+  for (const viewport of VIEWPORTS) {
+    const portrait = viewport.name === "portrait";
+    const sit = seatedBodyPose(portrait, 0);
+    for (const boardPitch of BOARD_PITCHES) {
+      const camera = seatedCamera(viewport, sit, boardPitch);
+      const tag = `${viewport.name} pitch=${boardPitch}`;
+      const { boardGroup: bg, left: l, right: r } = makeRigPair();
+      poseArmAndHand(l, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, bg, 1);
+      poseArmAndHand(r, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, bg, 1);
+      const wP = pitchApply(r.wristWorld, boardPitch).project(camera);
+      const kneeP = pitchApply({ x: sit.kneeX, y: sit.kneeY, z: sit.kneeZ }, boardPitch).project(camera);
+      assert.ok(
+        Math.abs(wP.x) > Math.abs(kneeP.x) + (portrait ? 0.05 : 0.015),
+        `${tag}: hands must read on the rails outside the knees (wrist ${Math.abs(wP.x).toFixed(3)} vs knee ${Math.abs(kneeP.x).toFixed(3)})`,
+      );
+      for (const rig of [l, r]) {
+        for (const { p, dom } of skinnedArmPoints(rig)) {
+          const q = project(camera, pitchApply(p, boardPitch));
+          assert.ok(
+            Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95 && q.z > -1 && q.z < 1,
+            `${tag}: seated arm${dom >= 1 ? " forearm/hand" : ""} clipped at frame edge (ndc ${q.x.toFixed(3)}, ${q.y.toFixed(3)})`,
+          );
+          if (rig.side > 0) assert.ok(p.x > 0.02, `${tag}: right seated arm crossed centreline`);
+          if (rig.side < 0) assert.ok(p.x < -0.02, `${tag}: left seated arm crossed centreline`);
+        }
+      }
+    }
+  }
+
+  // No snap at the prone -> seated hand-reference hand-off.
   poseArmAndHand(right, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, boardGroup, 0);
   let prevY = right.wristWorld.y;
   for (let i = 1; i <= 20; i++) {
@@ -340,23 +541,21 @@ test("seated hands grip the rails above the deck inside both frusta, independent
   }
 });
 
-test("seated shoulder anchors lie on the torso surface and match the arm roots", () => {
+test("seated shoulder anchors are invisible torso-root data and match arm roots", () => {
   for (const portrait of [false, true]) {
     const p = seatedBodyPose(portrait, 0);
     for (const side of [-1, 1]) {
       const sh = torsoShoulder(p.torso, side);
       const expectedX = side * p.shoulderX;
-      assert.ok(Math.abs(sh.x - expectedX) < 1e-9, "stored shoulder x must match torso surface");
+      assert.ok(Math.abs(sh.x - expectedX) < 1e-9, "stored shoulder x must match anchor geometry");
       assert.ok(Math.abs(sh.y - p.shoulderY) < 1e-9 && Math.abs(sh.z - p.shoulderZ) < 1e-9);
-      // Capsule lateral radius at shoulder height (cylinder section).
       const surfaceX =
         TORSO_CAPSULE.radius * TORSO_CAPSULE.xScale * Math.abs(p.torso.scaleX);
       assert.ok(
         Math.abs(sh.x) > surfaceX * 0.85 && Math.abs(sh.x) <= surfaceX + 1e-6,
-        `seated shoulder x ${sh.x.toFixed(3)} must sit on the torso surface ${surfaceX.toFixed(3)}`,
+        `seated shoulder anchor x ${sh.x.toFixed(3)} must sit on the anchor surface ${surfaceX.toFixed(3)}`,
       );
     }
-    // Arm roots are the seated torso surface, not a hard-coded prone point.
     const { boardGroup, right } = makeRigPair();
     const params = new Array(10).fill(0);
     sampleArmCycle(0.1, 0.02, params);
@@ -366,17 +565,88 @@ test("seated shoulder anchors lie on the torso surface and match the arm roots",
       Math.abs(shoulder.x - p.shoulderX) < 1e-5 &&
         Math.abs(shoulder.y - p.shoulderY) < 1e-5 &&
         Math.abs(shoulder.z - p.shoulderZ) < 1e-5,
-      `arm root (${shoulder.toArray().map((v) => v.toFixed(3))}) out of sync with seated torso surface`,
+      `arm root (${shoulder.toArray().map((v) => v.toFixed(3))}) out of sync with invisible seated shoulder anchor`,
     );
   }
 });
 
-test("standing rig is complete and continuous: shared limbs, deck feet, torso to shoulders", () => {
+test("prone -> seated and seated -> standing leg blends are smooth and clear the hull", () => {
+  for (const portrait of [false, true]) {
+    const seated = seatedBodyPose(portrait, 0);
+    const stand = standingBodyPose(portrait, 0);
+    for (const boardPitch of BOARD_PITCHES) {
+      for (const side of [-1, 1]) {
+        const range = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+        const transitions = [
+          ["prone->seated", false],
+          ["seated->standing", true],
+        ];
+        for (const [name, toStand] of transitions) {
+          let worst = Infinity;
+          let worstStep = 0;
+          let prev = null;
+          for (const i of range) {
+            const t = i / 20;
+            const sitS = toStand ? 1 : t;
+            const popUpS = toStand ? t : 0;
+            const base = blendedLegAnchors(seated, stand, side, sitS, popUpS);
+            const cloud = limbCloudClearance(base, sitS, popUpS);
+            assert.equal(
+              cloud.inside,
+              0,
+              `${portrait ? "portrait" : "landscape"} pitch=${boardPitch} ${name} step=${i} side=${side}: limb penetrates hull at ${cloud.worst}`,
+            );
+            assert.ok(
+              cloud.min > 0.002,
+              `${portrait ? "portrait" : "landscape"} pitch=${boardPitch} ${name} step=${i} side=${side}: hull clearance ${cloud.min.toFixed(4)} m at ${cloud.worst}`,
+            );
+            worst = Math.min(worst, cloud.min);
+            if (prev) {
+              worstStep = Math.max(
+                worstStep,
+                Math.hypot(base.foot.x - prev.foot.x, base.foot.y - prev.foot.y, base.foot.z - prev.foot.z),
+                Math.hypot(base.ankle.x - prev.ankle.x, base.ankle.y - prev.ankle.y, base.ankle.z - prev.ankle.z),
+                Math.hypot(base.knee.x - prev.knee.x, base.knee.y - prev.knee.y, base.knee.z - prev.knee.z),
+              );
+            }
+            prev = base;
+          }
+          assert.ok(worstStep < 0.25, `${name} side=${side}: leg blend jumps ${worstStep.toFixed(3)} m per step`);
+        }
+      }
+    }
+    // Endpoints exactly match the canonical poses.
+    const prone = proneLegAnchors(1);
+    const sitLeg = seatedLegAnchors(seated, 1);
+    const upLeg = blendedLegAnchors(seated, stand, 1, 1, 1);
+    const standLeg = stand.legs.right;
+    handoff("prone->seated start", blendedLegAnchors(seated, stand, 1, 0, 0), prone);
+    handoff("prone->seated end", blendedLegAnchors(seated, stand, 1, 1, 0), sitLeg);
+    handoff("seated->standing end", upLeg, standLeg);
+    assert.equal(prone.footPitch, 0, "prone feet stay flat/tucked");
+    assert.equal(standLeg.footPitch, 0, "standing feet stay flat on the deck");
+    assert.ok(sitLeg.footPitch < -0.4, "seated feet hang toes-down underwater");
+  }
+});
+
+function handoff(label, a, b) {
+  for (const key of ["hip", "knee", "ankle", "foot"]) {
+    assert.ok(
+      Math.abs(a[key].x - b[key].x) < 1e-9 &&
+        Math.abs(a[key].y - b[key].y) < 1e-9 &&
+        Math.abs(a[key].z - b[key].z) < 1e-9,
+      `${label}: ${key} anchor mismatch`,
+    );
+  }
+  assert.ok(Math.abs(a.footYaw - b.footYaw) < 1e-9, `${label}: footYaw mismatch`);
+  assert.ok(Math.abs(a.footPitch - b.footPitch) < 1e-9, `${label}: footPitch mismatch`);
+}
+
+test("standing rig is complete: shared limbs, deck feet, invisible torso anchors, attached arms", () => {
   const stand = standingBodyPose(false, 0);
   const standPortrait = standingBodyPose(true, 0);
   const lUpper = REST_HEAD(0).distanceTo(REST_HEAD(1));
   const lFore = REST_HEAD(1).distanceTo(REST_HEAD(2));
-  // Same foot geometry / limb lengths as the seated rig (one body).
   assert.equal(stand.footScale, BODY_LIMBS.footScale);
   assert.equal(stand.footSoleOffset, BODY_LIMBS.footSoleOffset);
   assert.ok(stand.legs.left.foot.z < stand.legs.right.foot.z, "left/front foot ahead of right");
@@ -409,16 +679,14 @@ test("standing rig is complete and continuous: shared limbs, deck feet, torso to
       (side === "left" ? leg.footYaw > 0 : leg.footYaw < 0),
       `${side}: standing foot must splay outward`,
     );
+    assert.equal(leg.footPitch, 0, `${side}: standing foot behaviour unchanged (flat)`);
   }
+  // Invisible torso anchor data still positions the standing shoulders below
+  // the eye; it is never mounted as a rendered torso mesh (static check above).
   const torso = stand.torso;
   const half = TORSO_CAPSULE.halfHeight * torso.scaleY;
-  const bottom = torso.y - half * Math.cos(torso.rotX);
   const top = torso.y + half * Math.cos(torso.rotX);
-  assert.ok(
-    bottom <= stand.legs.left.hip.y + 0.02 && bottom >= stand.legs.left.hip.y - 0.15,
-    `standing torso hem ${bottom.toFixed(3)} must meet the hips ${stand.legs.left.hip.y.toFixed(3)}`,
-  );
-  assert.ok(top < stand.eyeY && stand.eyeY - top >= 0.03, "standing torso must stay below the eye");
+  assert.ok(top < stand.eyeY && stand.eyeY - top >= 0.03, "invisible torso anchor stays below the eye");
   for (const [side, key] of [[-1, "left"], [1, "right"]]) {
     const sh = torsoShoulder(torso, side);
     const stored = stand.shoulders[key];
@@ -426,7 +694,7 @@ test("standing rig is complete and continuous: shared limbs, deck feet, torso to
       Math.abs(sh.x - stored.x) < 1e-9 &&
         Math.abs(sh.y - stored.y) < 1e-9 &&
         Math.abs(sh.z - stored.z) < 1e-9,
-      `standing ${key} shoulder must sit on the torso surface`,
+      `standing ${key} shoulder must sit on the invisible torso anchor surface`,
     );
     assert.ok(
       stand.eyeY - stored.y >= 0.12 && stand.eyeY - stored.y <= 0.25,
@@ -435,7 +703,7 @@ test("standing rig is complete and continuous: shared limbs, deck feet, torso to
     const surfaceX = TORSO_CAPSULE.radius * TORSO_CAPSULE.xScale * torso.scaleX;
     assert.ok(
       Math.abs(stored.x) > surfaceX * 0.85 && Math.abs(stored.x) <= surfaceX + 1e-6,
-      `standing ${key} shoulder x must be on the torso surface`,
+      `standing ${key} shoulder x must be on the anchor surface`,
     );
   }
   assert.ok(
@@ -443,9 +711,8 @@ test("standing rig is complete and continuous: shared limbs, deck feet, torso to
       Math.abs(stand.legs.left.foot.z - standPortrait.legs.left.foot.z) < 1e-9,
     "standing anchors are one skeleton for both orientations",
   );
-  // Standing arms are present, attached to the standing shoulders, and keep
-  // exact bone lengths with the hands relaxed beside the hips (never crossing
-  // the centreline or vanishing after the pop-up).
+  // Standing arms are present, attached to the standing shoulder anchors, and
+  // keep exact bone lengths with relaxed hands beside the hips.
   const { boardGroup, right } = makeRigPair();
   const params = new Array(10).fill(0);
   sampleArmCycle(0, 0, params);
@@ -454,12 +721,11 @@ test("standing rig is complete and continuous: shared limbs, deck feet, torso to
   const e = REST_HEAD(1).applyMatrix4(right.bones[1].matrix);
   const w = REST_HEAD(2).applyMatrix4(right.bones[2].matrix);
   const expect = stand.shoulders.right;
-  // The arm solver uses the canonical (unpitched) torso; compare at pitch 0.
   assert.ok(
     Math.abs(s.x - expect.x) < 1e-5 &&
       Math.abs(s.y - expect.y) < 1e-5 &&
       Math.abs(s.z - expect.z) < 1e-5,
-    `standing arm root out of sync with torso surface: ${s.toArray().map((v) => v.toFixed(3))}`,
+    `standing arm root out of sync with invisible shoulder anchor: ${s.toArray().map((v) => v.toFixed(3))}`,
   );
   assert.ok(Math.abs(s.distanceTo(e) - lUpper) < 1e-5, "standing upper arm length");
   assert.ok(Math.abs(e.distanceTo(w) - lFore) < 1e-5, "standing forearm length");
@@ -470,51 +736,50 @@ test("standing rig is complete and continuous: shared limbs, deck feet, torso to
   );
 });
 
-test("prone portrait arms enter from the bottom: elbow, forearm and hand inside the frame", () => {
+test("prone portrait arms rest/recover inside the frame with no width shrink", () => {
   const { boardGroup, left, right } = makeRigPair();
   const params = new Array(10).fill(0);
-  sampleArmCycle(0, 0, params);
-  const widthScale = 0.55;
-  const camera = new THREE.PerspectiveCamera(
-    BASE_PORTRAIT_FOV + 3.5 * 1.15,
-    390 / 844,
-    0.05,
-    1100,
-  );
+  // Shipped portrait prone camera: FOV 84 + 18 = 102, eye z = 0.04,
+  // framing lift 0.085 below BASE_GAZE_PITCH.
+  const camera = new THREE.PerspectiveCamera(102, 390 / 844, 0.05, 1100);
   const pitch = BASE_GAZE_PITCH - 0.085;
-  camera.position.set(0, 0.45, -0.04);
-  camera.lookAt(0, 0.45 - Math.sin(pitch), -0.04 - Math.cos(pitch));
+  camera.position.set(0, 0.45, 0.04);
+  camera.lookAt(0, 0.45 - Math.sin(pitch), 0.04 - Math.cos(pitch));
   camera.updateMatrixWorld(true);
-  for (const rig of [left, right]) {
-    poseArmAndHand(rig, params, 0, widthScale, 0, 0, () => 0, 1 / 60, boardGroup, 0);
-    const points = skinnedArmPoints(rig);
-    const b = armBounds(camera, points);
-    // No horizontal clipping at the right/left frame edge, and no crossing
-    // the centreline. (The upper arm root may sit below the bottom edge.)
-    if (rig.side > 0) {
-      assert.ok(b.x0 > 0.02, `prone portrait right arm crossed centreline (${b.x0.toFixed(3)})`);
-      assert.ok(b.x1 <= 0.95, `prone portrait right arm clipped at right edge (${b.x1.toFixed(3)})`);
-    } else {
-      assert.ok(b.x1 < -0.02, `prone portrait left arm crossed centreline (${b.x1.toFixed(3)})`);
-      assert.ok(b.x0 >= -0.95, `prone portrait left arm clipped at left edge (${b.x0.toFixed(3)})`);
+
+  const checkArms = (blend, u, label) => {
+    sampleArmCycle(u, blend, params);
+    for (const rig of [left, right]) {
+      // widthScale is deliberately ignored: 0.55 must equal 1.
+      poseArmAndHand(rig, params, 0, 0.55, 0, 0, () => 0, 1 / 60, boardGroup, 0);
+      const wrist55 = rig.wristWorld.clone();
+      poseArmAndHand(rig, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
+      assert.ok(wrist55.distanceTo(rig.wristWorld) < 1e-9, `${label}: widthScale must be ignored`);
+      const points = skinnedArmPoints(rig);
+      const distal = points.filter(({ dom }) => dom >= 1);
+      assert.ok(distal.length > 0, `${label}: arm must have forearm/hand vertices`);
+      for (const { p } of distal) {
+        const q = project(camera, p);
+        assert.ok(
+          Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95 && q.z > -1 && q.z < 1,
+          `${label}: portrait forearm/hand off screen (ndc ${q.x.toFixed(3)}, ${q.y.toFixed(3)})`,
+        );
+      }
+      for (const { p } of points) {
+        if (rig.side > 0) {
+          assert.ok(p.x > 0.02, `${label}: right prone arm crossed centreline (${p.x.toFixed(3)})`);
+        } else {
+          assert.ok(p.x < -0.02, `${label}: left prone arm crossed centreline (${p.x.toFixed(3)})`);
+        }
+      }
     }
-    const restElbow = REST_HEAD(1);
-    if (rig.side < 0) restElbow.x *= -1;
-    const e = restElbow.applyMatrix4(rig.bones[1].matrix);
-    const eNdc = project(camera, e);
-    assert.ok(
-      Math.abs(eNdc.x) <= 0.9 && Math.abs(eNdc.y) <= 0.95 && eNdc.z > -1 && eNdc.z < 1,
-      `prone portrait elbow must be inside the frame (ndc ${eNdc.x.toFixed(3)}, ${eNdc.y.toFixed(3)})`,
-    );
-    // Forearm + hand are fully on screen (not just a severed forearm edge).
-    const distal = points.filter(({ dom }) => dom >= 1);
-    assert.ok(distal.length > 0);
-    for (const { p } of distal) {
-      const q = project(camera, p);
-      assert.ok(
-        Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95 && q.z > -1 && q.z < 1,
-        `prone portrait forearm/hand off screen (ndc ${q.x.toFixed(3)}, ${q.y.toFixed(3)})`,
-      );
-    }
+  };
+
+  // Rest (paddleBlend 0).
+  for (let i = 0; i < 4; i++) checkArms(0, i / 4, `rest u=${(i / 4).toFixed(2)}`);
+  // Recovery arc (u 0.45..0.85, paddleBlend 1).
+  for (let i = 0; i <= 40; i++) {
+    const u = 0.45 + i * 0.01;
+    checkArms(1, u, `recovery u=${u.toFixed(2)}`);
   }
 });

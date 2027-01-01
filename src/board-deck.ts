@@ -100,10 +100,10 @@ export const DECK_REGION_COLOURS: Readonly<Record<Exclude<DeckRegion, "out">, st
  * Kept here so the texture painter and the acceptance tests cannot drift.
  */
 export const DECK_LAYOUT = {
-  /** 112 px across ~ 12.0 cm teal resin rail band, following the outline. */
-  railBandPx: 112,
-  /** Cream pinstripe sits 86..94 px inside the outline (~1 cm, leaving teal rim). */
-  railPinInsetPx: 86,
+  /** 120 px across ~ 12.9 cm teal resin rail band, following the outline. */
+  railBandPx: 120,
+  /** Cream pinstripe sits 96..104 px inside the outline (~1 cm, leaving teal rim). */
+  railPinInsetPx: 96,
   railPinWidthPx: 8,
   /** 12 px wide maple stringer ~ 12.9 mm. */
   stringerX: 250,
@@ -123,10 +123,10 @@ export const DECK_LAYOUT = {
     rightY: 402,
     strokePx: 26,
   },
-  /** Cream logo panel over the visible near-camera deck (z ~ -0.64..-0.49). */
-  panel: { x0: 54, x1: 458, y0: 466, y1: 594, radius: 18, borderPx: 5 },
-  /** Owner logo /logo.webp (900x225, 4:1) drawn unmodified at 380x95. */
-  logo: { x: 66, y: 484, w: 380, h: 95, aspect: 4 },
+  /** Cream logo panel over the visible near-camera deck (z ~ -0.64..-0.42). */
+  panel: { x0: 22, x1: 490, y0: 462, y1: 660, radius: 18, borderPx: 5 },
+  /** Owner logo /logo.webp (900x225, 4:1) drawn unmodified at 448x112. */
+  logo: { x: 32, y: 486, w: 448, h: 112, aspect: 4 },
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -508,6 +508,7 @@ export const PRONE_VIEW = {
   portrait: { width: 390, height: 844 },
   eyeY: 0.45,
   eyeZ: -0.04,
+  portraitEyeZ: 0.04,
   boardHeave: 0.06,
   boardPitch: 0,
   baseGazePitch: 0.135,
@@ -515,7 +516,7 @@ export const PRONE_VIEW = {
   fovLandscapeBase: 68,
   fovPortraitBase: 84,
   proneWidenDeg: 3.5,
-  portraitWidenFactor: 1.15,
+  portraitProneWidenDeg: 18,
 } as const;
 
 export interface ProneViewOptions {
@@ -549,17 +550,18 @@ export function createProneView(
   const dims = orientation === "portrait" ? PRONE_VIEW.portrait : PRONE_VIEW.landscape;
   const width = options.width ?? dims.width;
   const height = options.height ?? dims.height;
-  const base = orientation === "portrait" ? PRONE_VIEW.fovPortraitBase : PRONE_VIEW.fovLandscapeBase;
-  const widenFactor = orientation === "portrait" ? PRONE_VIEW.portraitWidenFactor : 1;
+  const portrait = orientation === "portrait";
+  const base = portrait ? PRONE_VIEW.fovPortraitBase : PRONE_VIEW.fovLandscapeBase;
+  const widenDeg = portrait ? PRONE_VIEW.portraitProneWidenDeg : PRONE_VIEW.proneWidenDeg;
   const camPitch = options.camPitch ?? PRONE_VIEW.baseGazePitch - PRONE_VIEW.proneLift;
   return {
     orientation,
     width,
     height,
-    fovDeg: options.fovDeg ?? base + PRONE_VIEW.proneWidenDeg * widenFactor,
+    fovDeg: options.fovDeg ?? base + widenDeg,
     eyeX: 0,
     eyeY: options.eyeY ?? PRONE_VIEW.eyeY,
-    eyeZ: options.eyeZ ?? PRONE_VIEW.eyeZ,
+    eyeZ: options.eyeZ ?? (portrait ? PRONE_VIEW.portraitEyeZ : PRONE_VIEW.eyeZ),
     boardHeave: options.boardHeave ?? PRONE_VIEW.boardHeave,
     boardPitch: options.boardPitch ?? PRONE_VIEW.boardPitch,
     camPitch,

@@ -7,7 +7,7 @@
 
 ## Conventions
 
-- **Roles**: Lucy orchestrates, lands files, runs verification, commits, deploys. WorkBuddy specialist models are called in parallel per slice where marked (visual: Kimi K3.2 Flash; logic: DeepSeek V4.1 Flash). Models never commit directly. Every specialist call is scored in `docs/agent-scorecard.md`; the setup is judged on that data after the M1 gate.
+- **Roles**: Lucy orchestrates, lands files, runs verification, commits, deploys. WorkBuddy specialist models are called in parallel per slice where marked (visual: Kimi M3.2 Flash; logic: DeepSeek V4.1 Flash). Models never commit directly. Every specialist call is scored in `docs/agent-scorecard.md`; the setup is judged on that data after the M1 gate.
 - **Definition of done (every slice)**: code landed, verification command output green, bundle size within budget, STATE.md and journal updated, commit message says why.
 - **Verification commands** (created in slice 1.1): `npm test`, `npm run build` (includes size check), `npm run dev` for manual/preview checks.
 - **Deterministic review**: `?seed=` and `?time=` freeze conditions for screenshots and Wyatt's review.
@@ -32,6 +32,14 @@
 - Depends: 1.2
 - Deliverable: `src/wave-field.ts` — Wave parameter set, set generator (waves per set, in-set gaps and height curve, lull, peel-angle distribution), crest/face height `h(x,z,t)`, peel front and foam mask, face steepness, shoulder extent. Pure functions, no DOM/GL. Peel direction is a sign parameter (right-hander default).
 - Verify: unit tests — peel speed `c/sin α`; closeout at α→0; good-wave share matches the configured distribution over 10,000 generated waves; set rhythm statistics match params; height/steepness sanity at sampled points.
+- Status 2027-01-02: opening-wave readability fix on branch `fix/opening-wave-readable`
+  (base `d2d0338b`) — opening set policy (first arrival 15 s, capped lull at
+  23 s, fixed opening in-set gap), every wave's peak anchor clamped to the
+  spawn frustum, and a CPU/GPU face-onset parity fix in the wave mirror.
+  Measured: first readable wave 9.57 s -> 4.57 s (deterministic), longest
+  arrival gap 36.96-37.97 s -> 22.58-22.99 s, worst crest saddle 2.20 %.
+  Proof: `test/opening-wave.test.mjs`, `scripts/opening-wave-probe.mjs`,
+  `docs/verification-feature-map.md`. Pending Wyatt's harsh acceptance.
 
 ### 1.4 Sea, sky, glitter scene — done 2026-12-30
 - Role: rendering/visual model proposes shaders, Lucy lands
@@ -65,7 +73,7 @@
 
 Architecture: `docs/design-review-2026-12-30.md` + `docs/movement-inertia.md`.
 Logic slices go to DeepSeek V4.1 Flash (night discount preferred),
-visual slices to Kimi K3.2 Flash. Repo is private: briefs ship a
+visual slices to Kimi M3.2 Flash. Repo is private: briefs ship a
 source snapshot; agents return unified diffs; Lucy lands/verifies.
 
 ### P01 Wave geometry core — done 2026-12-30 (logic + scene integration; 24/24 tests, 179.3KB gzip / 300KB)

@@ -84,6 +84,15 @@ export const STEERING = {
    * and cutback. A brief look never moves the route this far.
    */
   lineThreshold: 0.3,
+  /**
+   * Arrival settle band (rad): captures the last crumbs of discrete braking
+   * so the route rests at the set angle with exactly zero alignment velocity
+   * (the trapezoidal step below makes the brake law exact; this only mops up
+   * sub-quantum dust).
+   */
+  settleAngle: 0.0002,
+  /** Arrival settle speed (rad/s): dust below this counts as at rest. */
+  settleRate: 0.002,
 } as const;
 
 export interface SteeringState {
@@ -249,8 +258,18 @@ export function stepSteering(prev: SteeringState, input: SteeringInput): Steerin
   const brake = Math.sqrt(2 * accel * Math.abs(err));
   const desiredVel = Math.sign(err) * Math.min(rate, brake);
   const maxDv = accel * stepDt;
-  const routeVel = prev.routeVel + clamp(desiredVel - prev.routeVel, -maxDv, maxDv);
-  const route = prev.route + routeVel * stepDt;
+  const routeVelRaw = prev.routeVel + clamp(desiredVel - prev.routeVel, -maxDv, maxDv);
+  // Arrival settle: mop up sub-quantum dust so the route rests at the set
+  // angle with exactly zero alignment velocity (no limit cycle).
+  const routeVel =
+    Math.abs(err) <= STEERING.settleAngle && Math.abs(routeVelRaw) <= STEERING.settleRate
+      ? 0
+      : routeVelRaw;
+  // Trapezoidal step (exact constant-acceleration integration): the discrete
+  // brake law `v = sqrt(2*accel*|err|)` then arrives at the target exactly —
+  // the route brakes to a stop AT the set angle instead of chattering around
+  // it, and a huge swipe or a frame-time spike still cannot snap the heading.
+  const route = prev.route + ((prev.routeVel + routeVel) / 2) * stepDt;
   const alignError = Math.abs(wrapAngle(route - look));
   const aligned = alignError <= STEERING.alignTolerance;
 

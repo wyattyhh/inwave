@@ -445,8 +445,8 @@ float boardRideFoam(vec2 bLocal, float t) {
   float ringR = 0.55 + burstAge * 2.1;
   float ringQ = (br - ringR) / (0.34 + burstAge * 0.6);
   float ringBand = exp(-ringQ * ringQ);
-  float ringN = noise2(bLocal * 4.6 + vec2(t * 0.8, -t * 1.2)) * 0.6 +
-    noise2(bLocal * 9.8 - vec2(t * 1.3, t * 0.9)) * 0.4;
+  float ringN = noise2(vec2(bLocal.x * 4.6 + t * 0.8, bLocal.y * 4.6 - t * 1.2)) * 0.6 +
+    noise2(vec2(bLocal.x * 9.8 - t * 1.3, bLocal.y * 9.8 - t * 0.9)) * 0.4;
   float ring = ringBand * smoothstepGlsl(0.38, 0.58, ringN) * burst * (1.0 - smoothstepGlsl(0.75, 1.8, burstAge)) * 0.4;
 
   return clamp((wake + spray + ring) * gate, 0.0, 0.62);
@@ -514,18 +514,25 @@ ${chopLines.map((line) => `  {\n${line}\n  }`).join("\n")}
  */
 export function seaDisplayGlsl(): string {
   return /* glsl */ `
+// Component-wise scalar form (identical values to hash21/noise2 in scene.ts)
+// so the same GLSL evaluates directly in test/glsl-eval.mjs's JS subset.
 float iwHash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
+  float qx = fract(p.x * 123.34);
+  float qy = fract(p.y * 456.21);
+  float d = qx * (qx + 45.32) + qy * (qy + 45.32);
+  return fract(fract(qx + d) * fract(qy + d));
 }
 
 float iwNoise2(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(iwHash21(i), iwHash21(i + vec2(1.0, 0.0)), f.x),
-             mix(iwHash21(i + vec2(0.0, 1.0)), iwHash21(i + vec2(1.0)), f.x), f.y);
+  float ux = floor(p.x);
+  float uy = floor(p.y);
+  float fx = fract(p.x);
+  float fy = fract(p.y);
+  fx = fx * fx * (3.0 - 2.0 * fx);
+  fy = fy * fy * (3.0 - 2.0 * fy);
+  vec2 i = vec2(ux, uy);
+  return mix(mix(iwHash21(i), iwHash21(vec2(ux + 1.0, uy)), fx),
+             mix(iwHash21(vec2(ux, uy + 1.0)), iwHash21(vec2(ux + 1.0, uy + 1.0)), fx), fy);
 }
 
 // Foam patch texture (display-only): gentle large-scale tonal variation in
@@ -552,6 +559,66 @@ float iwFoamPatchGate(vec2 wc, float foamBehind, float ageT, float clump, float 
   // capped well below the old carve-out strength.
   float interior = smoothstep(0.25, 1.9, foamBehind) * (0.35 + 0.65 * ageT);
   return mix(1.0, gate, interior * 0.62);
+}
+
+// Single smooth sky-reflection weight (display-only, parity-exempt).
+// Distance-only: never multiplied by the fresnel(normal) or faceBlend. A
+// grazing fresnel term gated by wave-face normals split the reflection into
+// two parallel rails running to the horizon after pop-up; this cannot.
+float iwSkyReflectionWeight(float farBias) {
+  return 0.018 + 0.048 * farBias;
+}
+
+// Single subtle natural glitter field (display-only, parity-exempt).
+// One isotropic world-space sparkle field with no surface normal, sun-path,
+// faceBlend or geoSlope input, so it cannot split into twin rails. All inputs
+// arrive as parameters so it evaluates standalone in shader-parameter tests.
+float iwNaturalGlitter(vec2 gp, float t, float viewDist, float strength) {
+  float nearFade = smoothstep(1.6, 3.6, viewDist);
+  float farFade = 1.0 - smoothstep(70.0, 210.0, viewDist);
+  float warpA = iwNoise2(vec2(gp.x * 0.23 + t * 0.15, gp.y * 0.41 - t * 0.12)) - 0.5;
+  float warpB = iwNoise2(vec2(gp.x * 0.61 - t * 0.11, gp.y * 0.37 + t * 0.17)) - 0.5;
+  float gx = gp.x + warpA * 2.8;
+  float gy = gp.y + warpB * 2.8;
+  float glintScale = 0.58 + 0.84 * iwNoise2(vec2(gp.x * 0.07 + 3.1, gp.y * 0.10 - 1.7));
+  float nA = iwNoise2(vec2(gx * 27.0 * glintScale + t * 0.9, gy * 33.0 * glintScale - t * 0.7));
+  float nB = iwNoise2(vec2(gx * 61.0 * glintScale - t * 1.3, gy * 53.0 * glintScale + 7.3));
+  float nC = iwNoise2(vec2(gx * 113.0 * glintScale + 11.2, gy * 127.0 * glintScale - t * 1.7));
+  float peak = smoothstep(0.34, 0.54, nA * 0.42 + nB * 0.34 + nC * 0.24);
+  // Broad loose clusters with dark gaps, never an aligned light path.
+  float cluster = smoothstep(0.32, 0.58, iwNoise2(vec2(gp.x * 0.11 + t * 0.05, gp.y * 0.17 - t * 0.03)));
+  float twinkle = 0.55 + 0.45 * sin(t * 3.6 + nB * 31.0 + nC * 17.0);
+  return clamp(peak * (0.45 + 0.55 * twinkle) * cluster * 0.22 * farFade * nearFade * strength, 0.0, 0.22);
+}
+
+// Waterline foam energy gate: 0 on calm flat water (no board speed, no wave
+// energy, no catch burst), ramping to 1 with speed / breaking wave energy.
+// The pop-up burst inherits the wake/spray energy of the catch.
+float iwWaterlineEnergy(float boardSpeed, float waveEnergy, float burst) {
+  float spd = clamp(boardSpeed / 4.0, 0.0, 1.0);
+  float energy = clamp(waveEnergy, 0.0, 1.0);
+  float lift = max(spd, max(energy, clamp(burst, 0.0, 1.0)));
+  return smoothstep(0.12, 0.45, lift);
+}
+
+// Waterline foam around the board hull. Calm water keeps only the faint
+// contact line (<= 0.05); the white lace collar exists only when
+// iwWaterlineEnergy > 0. All inputs are parameters for shader tests.
+float iwWaterlineFoam(vec2 boardLocal, float boardSdf, vec2 worldXZ, float t,
+                      float energy, float foamAlpha, float nightAmt) {
+  float ringBand = smoothstep(-0.020, 0.012, boardSdf) * (1.0 - smoothstep(0.045, 0.255, boardSdf));
+  float ringNoise = iwNoise2(vec2(worldXZ.x * 22.0 + t * 0.6, worldXZ.y * 22.0 - t * 0.8)) * 0.55 +
+    iwNoise2(vec2(worldXZ.x * 46.0 - t * 0.9, worldXZ.y * 46.0 - t * 0.5)) * 0.30 +
+    iwNoise2(vec2(worldXZ.x * 96.0 + t * 1.4, worldXZ.y * 96.0 + t * 1.1)) * 0.15;
+  float ringPatches = smoothstep(0.40, 0.54, ringNoise);
+  float railEdge = 1.0 - smoothstep(0.0, 0.17, abs(abs(boardLocal.x) - 0.28));
+  float railAlong = 1.0 - smoothstep(0.55, 1.10, abs(boardLocal.y));
+  float railFoam = railEdge * railAlong;
+  float ringFoam = clamp(
+    ringBand * (0.58 + 0.42 * ringPatches) + ringBand * railFoam * 0.60,
+    0.0, 1.0);
+  float contactLine = smoothstep(-0.006, 0.008, boardSdf) * (1.0 - smoothstep(0.008, 0.026, boardSdf)) * 0.05;
+  return clamp((contactLine + ringFoam * energy * mix(0.88, 0.94, nightAmt)) * (1.0 - foamAlpha), 0.0, 1.0);
 }
 `;
 }

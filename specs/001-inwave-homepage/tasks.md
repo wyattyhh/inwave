@@ -7,7 +7,7 @@
 
 ## Conventions
 
-- **Roles**: Lucy orchestrates, lands files, runs verification, commits, deploys. WorkBuddy specialist models are called in parallel per slice where marked (visual: Kimi M3.2 Flash; logic: DeepSeek V4.1 Flash). Models never commit directly. Every specialist call is scored in `docs/agent-scorecard.md`; the setup is judged on that data after the M1 gate.
+- **Roles**: Lucy orchestrates, lands files, runs verification, commits, deploys. WorkBuddy specialist models are called in parallel per slice where marked (visual: Kimi K3.2 Flash; logic: DeepSeek V4.1 Flash). Models never commit directly. Every specialist call is scored in `docs/agent-scorecard.md`; the setup is judged on that data after the M1 gate.
 - **Definition of done (every slice)**: code landed, verification command output green, bundle size within budget, STATE.md and journal updated, commit message says why.
 - **Verification commands** (created in slice 1.1): `npm test`, `npm run build` (includes size check), `npm run dev` for manual/preview checks.
 - **Deterministic review**: `?seed=` and `?time=` freeze conditions for screenshots and Wyatt's review.
@@ -73,7 +73,7 @@
 
 Architecture: `docs/design-review-2026-12-30.md` + `docs/movement-inertia.md`.
 Logic slices go to DeepSeek V4.1 Flash (night discount preferred),
-visual slices to Kimi M3.2 Flash. Repo is private: briefs ship a
+visual slices to Kimi K3.2 Flash. Repo is private: briefs ship a
 source snapshot; agents return unified diffs; Lucy lands/verifies.
 
 ### P01 Wave geometry core — done 2026-12-30 (logic + scene integration; 24/24 tests, 179.3KB gzip / 300KB)

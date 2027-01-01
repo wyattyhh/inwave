@@ -40,9 +40,10 @@ function waveAt(arrival = 20, peakX = 10) {
   });
 }
 
-test("glance tuning defaults: cap ~100-120 deg, angle cap ~35-45 deg, subtle bias", () => {
+test("glance tuning defaults: cap ~100-120 deg, angle cap ~30 deg (funboard reef), subtle bias", () => {
   assert.ok(MAX_YAW >= (100 * Math.PI) / 180 && MAX_YAW <= (120 * Math.PI) / 180, `glanceMaxYaw ${MAX_YAW}`);
-  assert.ok(MAX_ANGLE >= (35 * Math.PI) / 180 && MAX_ANGLE <= (45 * Math.PI) / 180, `chaseAngleMax ${MAX_ANGLE}`);
+  const capDeg = (MAX_ANGLE * 180) / Math.PI;
+  assert.ok(capDeg >= 28 && capDeg <= 32, `chaseAngleMax ${capDeg.toFixed(1)} deg (want ~30)`);
   assert.ok(P.glanceBias >= 0.05 && P.glanceBias <= 0.45, `subtle bias ${P.glanceBias}`);
   assert.ok(Number.isFinite(P.glanceBias), "bias can be tuned to 0");
 });
@@ -139,7 +140,7 @@ test("chaseLook: one drag angles the board and turns the gaze further over the s
   assert.ok(Math.abs(full.glance - MAX_YAW) < 1e-9);
   // Angled board + capped head glance looks almost straight back over the
   // shoulder (well past sideways) so the approaching wave is in view.
-  assert.ok(full.look > (150 * Math.PI) / 180 && full.look < Math.PI, `full look-back ${full.look}`);
+  assert.ok(full.look > (135 * Math.PI) / 180 && full.look < Math.PI, `full look-back ${full.look}`);
 
   // An automatic bias on the opposite side never flips the manual look and
   // never pulls a committed full look-back off the wave.
@@ -174,7 +175,7 @@ test("angle cap independence: the board angle channel is capped by chaseAngleMax
   // Defaults are unaffected: angle cap < glance cap, full look-back contract intact.
   const d = chaseLook(9, 0, MAX_YAW, MAX_ANGLE);
   assert.equal(d.angle, MAX_ANGLE);
-  assert.ok(d.look > (150 * Math.PI) / 180 && d.look < Math.PI);
+  assert.ok(d.look > (135 * Math.PI) / 180 && d.look < Math.PI);
 });
 
 test("no snap: the automatic bias fades out as the crest passes behind", () => {

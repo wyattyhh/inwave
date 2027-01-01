@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initialBoardState, stepBoard } from "../src/wave.ts";
+import { initialBoardState, stepBoard } from "../src/board-physics.ts";
 
 test("nose stays on the water in steep chop", () => {
   let s = initialBoardState();

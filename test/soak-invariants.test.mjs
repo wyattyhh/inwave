@@ -25,8 +25,6 @@ import {
   WaveField,
   MAX_ACTIVE_WAVES,
   waveCrestZ,
-  initialBoardState as initialClampedBoard,
-  stepBoard as stepClampedBoard,
 } from "../src/wave.ts";
 import { createSurfer, stepSurfer } from "../src/surfer.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
@@ -103,6 +101,14 @@ function makePolicy(seed, field) {
       ) {
         plan = null;
       } else {
+        // Owner turn scheme: one continuous pull-back hold sits up on the
+        // 0.8 s beat and triggers the pivot out of the same motion. Plan
+        // frames keep holding through TURNING / chase as before.
+        if (plan.kind === "turn" || plan.kind === "clean-turn") {
+          if (mode === "LINEUP" || mode === "TURNING") return down(0);
+          if (mode === "SITTING" && state.turnDisconnected) return idle();
+          return plan.frame();
+        }
         return plan.frame();
       }
     }
@@ -251,7 +257,6 @@ function runSoak(seed) {
   const policy = makePolicy(seed, field);
   let state = createSurfer();
   let board = initialBoardState();
-  let clampedBoard = initialClampedBoard();
   let t = 0;
 
   const framesByMode = {};
@@ -272,7 +277,6 @@ function runSoak(seed) {
   let maxYawRate = 0;
   let maxYawAccel = 0;
   let minNoseClearance = Infinity;
-  let minClampedNoseClearance = Infinity;
   let noseFramesBelow = 0;
   let settleCount = 0;
   let maxSettleSeconds = 0;
@@ -422,16 +426,7 @@ function runSoak(seed) {
     };
     const boardHeightAt = (lx, lz) =>
       heightAt(px + lx * cos - lz * sin, pz + lx * sin + lz * cos);
-    board = stepBoard(board, boardHeightAt, DT, BOARD_DIMS);
-    // The older nose-clamped board integrator in src/wave.ts (used by
-    // test/board-nose.test.mjs) is tracked alongside for comparison.
-    clampedBoard = stepClampedBoard(clampedBoard, (x, z) => heightAt(px + x, pz + z), DT);
-    const clampedDeck =
-      clampedBoard.heave + Math.sin(clampedBoard.pitch) * 1.08 + 0.075;
-    minClampedNoseClearance = Math.min(
-      minClampedNoseClearance,
-      clampedDeck - heightAt(px, pz - 0.96),
-    );
+    board = stepBoard(board, boardHeightAt, DT, BOARD_DIMS, state.mode);
 
     const noseWaterY = boardHeightAt(0, -BOARD_DIMS.length / 2);
     const effectivePitch = board.pitch + state.pose.popUp * 0.07;
@@ -496,7 +491,6 @@ function runSoak(seed) {
     maxYawRate,
     maxYawAccel,
     minNoseClearance,
-    minClampedNoseClearance,
     noseFramesBelow,
     settleCount,
     maxSettleSeconds,
@@ -550,16 +544,7 @@ test("soak: state machine never sticks (every state exits within bounded time)",
   assert.equal(violations.length, 0, formatViolation("State dwell bound violations", violations));
 });
 
-test("soak: clamped wave.ts board model keeps its nose above water", () => {
-  for (const r of reports) {
-    assert.ok(
-      r.minClampedNoseClearance >= -NOSE_TOLERANCE_M,
-      `${r.seed}: clamped board nose clearance ${r.minClampedNoseClearance}`,
-    );
-  }
-});
-
-test("soak: renderer board-physics.ts nose stays above water outside pearl/turtle states", () => {
+test("soak: unified board-physics.ts nose stays above water outside pearl/turtle states", () => {
   const violations = all("noseViolations");
   assert.equal(violations.length, 0, formatViolation("Board nose submersion", violations));
 });
@@ -589,7 +574,6 @@ const summary = {
     settleCount: r.settleCount,
     maxSettleSeconds: Number(r.maxSettleSeconds.toFixed(2)),
     minNoseClearance: Number(r.minNoseClearance.toFixed(4)),
-    minClampedNoseClearance: Number(r.minClampedNoseClearance.toFixed(4)),
     noseFramesBelowWater: r.noseFramesBelow,
   })),
   totals: {

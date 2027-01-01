@@ -5,13 +5,39 @@
 //
 // Head look-back glance is a separate head-only offset: it never feeds the
 // movement layer or the body/board chain, so looking back can never turn the
-// board. Sitting (0 prone .. 1 sitting) and the kick-start activity blend
-// with inertia for the sit -> lie-down -> paddle -> sit-up sequence.
+// board. Sitting (0 prone .. 1 sitting) executes immediately on input (body
+// action, no slow ramp); the kick-start activity and the pivot weight-back
+// blend flow for the fluid prone -> sit-up -> seated pivot -> auto-lie prone
+// sequence: the hold feedback ramps pivot, the pivot carries it high without
+// a dip at the trigger, and READY auto-lies prone with no segmented stop.
 
 import type { SurferState } from "./state-machine.ts";
 import type { CatchPhase } from "./catch-window.ts";
 import { GLANCE } from "./glance.ts";
 import { wrapAngle } from "./state-machine.ts";
+
+/** Internal 3-stage cascade memory for one smoothed pose channel. */
+interface CascadeStage {
+  s1: number;
+  s2: number;
+  /** Last output written by the cascade (detects external pose overrides). */
+  last: number;
+}
+
+interface GlanceTracker {
+  v: number;
+  a: number;
+  last: number;
+}
+
+interface PoseFilters {
+  baseGaze: CascadeStage;
+  glance: GlanceTracker;
+  body: CascadeStage;
+  gazePitch: CascadeStage;
+  popUp: CascadeStage;
+  kick: CascadeStage;
+}
 
 export interface PoseState {
   /** Leading look direction including the head-only glance (rad, world yaw). */
@@ -50,10 +76,13 @@ export interface PoseState {
   kick: number;
   /**
    * 0..1 weight-back / nose-lift blend: ramps subtly while a pull-back hold
-   * builds toward the pivot commit, then holds high through the seated pivot
-   * turn (nose rises, tail sinks) and eases out as the turn completes.
+   * builds the seated anticipation (0.8 s), carries the nose-high pivot
+   * through the seated turn without dipping at the trigger, and eases out as
+   * the turn completes into the automatic prone lie-down (READY).
    */
   pivot: number;
+  /** @internal Smoothing memory; absent in hand-built test poses. */
+  filters?: PoseFilters;
 }
 
 export interface PoseStepInput {
@@ -91,10 +120,28 @@ export const BODY_TAU = 0.34;
 export const LEAN_TAU = 0.4;
 export const POPUP_RISE_TAU = 0.55;
 export const POPUP_FALL_TAU = 0.9;
-export const SIT_TAU = 0.42;
+export const SIT_TAU = 0.28;
 export const KICK_TAU = 0.07;
 export const PIVOT_TAU_UP = 0.3;
 export const PIVOT_TAU_DOWN = 0.55;
+
+// Critically smooth 3-stage cascade time constants. A cascade of three
+// equal first-order lags is C2: position, velocity and acceleration are
+// continuous even when the target jumps, so jerk stays finite and bounded at
+// every frame rate. Each stage is dt-correct (exp), so 30/60/120 Hz and
+// variable frame times trace the same continuous curve.
+export const GAZE_CASCADE_TAU = 0.1;
+export const GLANCE_TRACK_TAU = 0.2; // s, head glance pose lag
+/** Bounds on the head-only glance tracker (rad/s, rad/s^2, rad/s^3). */
+export const GLANCE_MAX_RATE = 4.0;
+export const GLANCE_MAX_ACCEL = 80.0;
+export const GLANCE_MAX_JERK = 2000.0;
+export const GLANCE_VEL_TAU = 0.05;
+export const BODY_CASCADE_TAU = 0.08;
+export const GAZE_PITCH_CASCADE_TAU = 0.09;
+export const POPUP_RISE_CASCADE_TAU = 0.36;
+export const POPUP_FALL_CASCADE_TAU = 0.55;
+export const KICK_CASCADE_TAU = 0.055;
 
 export function createPose(): PoseState {
   return {
@@ -116,6 +163,14 @@ export function createPose(): PoseState {
     sit: 0,
     kick: 0,
     pivot: 0,
+    filters: {
+      baseGaze: { s1: 0, s2: 0, last: 0 },
+      glance: { v: 0, a: 0, last: 0 },
+      body: { s1: 0, s2: 0, last: 0 },
+      gazePitch: { s1: BASE_GAZE_PITCH, s2: BASE_GAZE_PITCH, last: BASE_GAZE_PITCH },
+      popUp: { s1: 0, s2: 0, last: 0 },
+      kick: { s1: 0, s2: 0, last: 0 },
+    },
   };
 }
 
@@ -123,32 +178,92 @@ function clamp(x: number, lo: number, hi: number): number {
   return x < lo ? lo : x > hi ? hi : x;
 }
 
+/**
+ * One dt-correct step of a 3-stage cascade. Every stage follows the previous
+ * one with the same exponential time constant; the target is approached
+ * monotonically (no overshoot) while position, velocity and acceleration stay
+ * continuous across target steps. `wrap` keeps angular channels continuous
+ * across the +/-PI branch cut. If the visible value was set from outside
+ * (tests / encounter roll), the stages re-seed from it instead of dragging it
+ * backwards.
+ */
+function cascade(
+  prev: CascadeStage | undefined,
+  visible: number,
+  target: number,
+  tau: number,
+  dt: number,
+  wrap: boolean,
+): { value: number; stage: CascadeStage } {
+  let s1: number;
+  let s2: number;
+  if (prev) {
+    const drift = wrap ? wrapAngle(visible - prev.last) : visible - prev.last;
+    if (Math.abs(drift) <= 1e-9) {
+      s1 = prev.s1;
+      s2 = prev.s2;
+    } else {
+      s1 = visible;
+      s2 = visible;
+    }
+  } else {
+    s1 = visible;
+    s2 = visible;
+  }
+  const k = 1 - Math.exp(-dt / Math.max(1e-4, tau));
+  const e1 = wrap ? wrapAngle(target - s1) : target - s1;
+  s1 += e1 * k;
+  const e2 = wrap ? wrapAngle(s1 - s2) : s1 - s2;
+  s2 += e2 * k;
+  const e3 = wrap ? wrapAngle(s2 - visible) : s2 - visible;
+  const value = visible + e3 * k;
+  return { value, stage: { s1, s2, last: value } };
+}
+
 export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const dt = Math.max(0, input.dt);
   if (dt <= 0) return { ...prev };
-  const kGaze = 1 - Math.exp(-dt / GAZE_TAU);
-  const kBody = 1 - Math.exp(-dt / BODY_TAU);
 
-  // Head-only glance: engages quickly (gaze leads), eases back slowly on release.
+  // Head-only glance: a bounded 3rd-order tracker (velocity soft-capped by a
+  // tanh, acceleration and jerk hard-limited) so a left/right swipe reversal
+  // or a sudden release turns the head along one graceful, monotonic arc
+  // instead of whipping across in one frame. It never feeds the body chain.
   const glanceTarget = input.glanceTarget ?? 0;
-  const engaging = Math.abs(glanceTarget) > Math.abs(prev.glanceYaw) &&
-    (prev.glanceYaw === 0 || Math.sign(glanceTarget) === Math.sign(prev.glanceYaw));
-  const glanceTau = engaging ? GLANCE.engageTau : GLANCE.returnTau;
-  const glanceYaw = prev.glanceYaw + (glanceTarget - prev.glanceYaw) * (1 - Math.exp(-dt / glanceTau));
+  const gPrev = prev.filters?.glance;
+  let gV = 0;
+  let gA = 0;
+  if (gPrev && Math.abs(prev.glanceYaw - gPrev.last) <= 1e-9) {
+    gV = gPrev.v;
+    gA = gPrev.a;
+  }
+  const gVDes = GLANCE_MAX_RATE * Math.tanh((glanceTarget - prev.glanceYaw) / (GLANCE_TRACK_TAU * GLANCE_MAX_RATE));
+  const gADes = clamp((gVDes - gV) / GLANCE_VEL_TAU, -GLANCE_MAX_ACCEL, GLANCE_MAX_ACCEL);
+  gA += clamp(gADes - gA, -GLANCE_MAX_JERK * dt, GLANCE_MAX_JERK * dt);
+  gV += gA * dt;
+  if (gV > GLANCE_MAX_RATE) {
+    gV = GLANCE_MAX_RATE;
+    if (gA > 0) gA = 0;
+  } else if (gV < -GLANCE_MAX_RATE) {
+    gV = -GLANCE_MAX_RATE;
+    if (gA < 0) gA = 0;
+  }
+  const glanceYaw = prev.glanceYaw + gV * dt;
 
   // Base gaze leads the desired direction; the head-only glance adds on top
   // without feeding the body chain. The body follows the base gaze (or an
   // explicit non-glance target) with a slower lag, so a look-back never
-  // twists the torso or board.
+  // twists the torso or board. The board heading is the locomotion output.
   const prevBaseGaze = prev.gazeYaw - prev.glanceYaw;
-  const baseGaze = prevBaseGaze + wrapAngle(input.desiredYaw - prevBaseGaze) * kGaze;
+  const baseRes = cascade(prev.filters?.baseGaze, prevBaseGaze, input.desiredYaw, GAZE_CASCADE_TAU, dt, true);
+  const baseGaze = baseRes.value;
   const bodyTarget = input.bodyTargetYaw ?? baseGaze;
-  const bodyYaw = prev.bodyYaw + wrapAngle(bodyTarget - prev.bodyYaw) * kBody;
+  const bodyRes = cascade(prev.filters?.body, prev.bodyYaw, bodyTarget, BODY_CASCADE_TAU, dt, true);
+  const bodyYaw = bodyRes.value;
   const gazeYaw = baseGaze + glanceYaw;
-  // Board heading is the locomotion output (already rate/accel limited).
 
   const gazePitchTarget = input.gazePitchTarget ?? BASE_GAZE_PITCH;
-  const gazePitch = prev.gazePitch + (gazePitchTarget - prev.gazePitch) * (1 - Math.exp(-dt / GAZE_PITCH_TAU));
+  const pitchRes = cascade(prev.filters?.gazePitch, prev.gazePitch, gazePitchTarget, GAZE_PITCH_CASCADE_TAU, dt, false);
+  const gazePitch = pitchRes.value;
 
   const leanTarget = clamp(input.yawRate / Math.max(0.1, input.maxTurnRate), -1, 1) * 0.7;
   const lean = prev.lean + (leanTarget - prev.lean) * (1 - Math.exp(-dt / LEAN_TAU));
@@ -163,13 +278,29 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const turnRate = prev.turnRate + (input.yawRate - prev.turnRate) * (1 - Math.exp(-dt / 0.28));
 
   const popTarget = input.mode === "TAKEOFF" || input.mode === "RIDING" || input.catchPhase === "takeoff" ? 1 : 0;
-  const popTau = popTarget > prev.popUp ? POPUP_RISE_TAU : POPUP_FALL_TAU;
-  const popUp = prev.popUp + (popTarget - prev.popUp) * (1 - Math.exp(-dt / popTau));
+  const popTau = popTarget > prev.popUp ? POPUP_RISE_CASCADE_TAU : POPUP_FALL_CASCADE_TAU;
+  const popRes = cascade(prev.filters?.popUp, prev.popUp, popTarget, popTau, dt, false);
+  const popUp = clamp(popRes.value, 0, 1);
+  const popStage = { ...popRes.stage, last: popUp };
 
   const sitTarget = clamp(input.sitTarget ?? 0, 0, 1);
-  const sit = prev.sit + (sitTarget - prev.sit) * (1 - Math.exp(-dt / SIT_TAU));
+  // Owner decision: sitting UP executes immediately on input (the body action
+  // answers the swipe at once). Lying back down - including the automatic
+  // READY lie-down and the post-ride return - eases from the current pose so
+  // the seated posture never snaps flat in one frame.
+  let sit: number;
+  if (sitTarget > prev.sit) {
+    sit = sitTarget;
+  } else if (prev.sit > 0) {
+    const kSit = 1 - Math.exp(-dt / SIT_TAU);
+    sit = prev.sit + (sitTarget - prev.sit) * kSit;
+    if (Math.abs(sit - sitTarget) < 0.004) sit = sitTarget;
+  } else {
+    sit = sitTarget;
+  }
   const kickTarget = clamp(input.kickTarget ?? 0, 0, 1);
-  const kick = prev.kick + (kickTarget - prev.kick) * (1 - Math.exp(-dt / KICK_TAU));
+  const kickRes = cascade(prev.filters?.kick, prev.kick, kickTarget, KICK_CASCADE_TAU, dt, false);
+  const kick = kickRes.value;
   // Weight-back / nose-lift blend: engages quickly while the hold builds or
   // the pivot turns, eases out slowly when it releases (no snap).
   const pivotTarget = clamp(input.pivotTarget ?? 0, 0, 1);
@@ -203,5 +334,13 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     sit,
     kick,
     pivot,
+    filters: {
+      baseGaze: baseRes.stage,
+      glance: { v: gV, a: gA, last: glanceYaw },
+      body: bodyRes.stage,
+      gazePitch: pitchRes.stage,
+      popUp: popStage,
+      kick: kickRes.stage,
+    },
   };
 }

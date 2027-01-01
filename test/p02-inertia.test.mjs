@@ -118,21 +118,32 @@ test("idle lineup anchor: no input means no drift forever", () => {
 });
 
 test("inertia layers: gaze leads, body delays, board follows by inertia", () => {
-  // Hold the pull-back to commit the seated pivot; the yaw then sweeps with
-  // the documented lag chain (gaze > body > board).
+  // Hold the pull-back past the 0.8 s anticipation to trigger the seated
+  // pivot; the yaw then sweeps with the documented lag chain (gaze > body >
+  // board).
   let state = createSurfer();
   state = stepSurfer(state, drag(0, 200), DT, 0, null, DEFAULT_PARAMS).state;
-  assert.equal(state.mode, "LINEUP");
-  for (let i = 1; i <= 153; i++) {
+  assert.equal(state.mode, "SITTING", "down swipe sits up immediately");
+  assert.equal(state.pose.sit, 1, "body action is immediate on input");
+  let triggerStep = -1;
+  for (let i = 1; i <= 180; i++) {
     state = stepSurfer(state, drag(0, 200), DT, i * DT, null, DEFAULT_PARAMS).state;
+    if (state.mode === "TURNING") {
+      triggerStep = i;
+      break;
+    }
   }
-  assert.equal(state.mode, "TURNING", "held pull commits the pivot");
+  assert.ok(triggerStep > 0, "held pull triggers the pivot");
+  assert.ok(
+    Math.abs(triggerStep * DT - DEFAULT_PARAMS.turnHold) <= 2 * DT + 1e-9,
+    `pivot triggers on the 0.8 s anticipation beat (${(triggerStep * DT).toFixed(3)} s)`,
+  );
   // Board heading cannot snap: the entry frame yaw/rate are small.
   assert.ok(state.locomotion.yaw > 0 && state.locomotion.yaw < 0.02, `first yaw ${state.locomotion.yaw}`);
   assert.ok(state.locomotion.yawRate < DEFAULT_PARAMS.turnRate * 0.15, `first yawRate ${state.locomotion.yawRate}`);
   // Step 0.2 s into the pivot and compare the lag chain.
-  for (let i = 154; i <= 166; i++) {
-    state = stepSurfer(state, drag(0, 200), DT, i * DT, null, DEFAULT_PARAMS).state;
+  for (let k = 1; k <= 12; k++) {
+    state = stepSurfer(state, drag(0, 200), DT, (triggerStep + k) * DT, null, DEFAULT_PARAMS).state;
   }
   const gaze = Math.abs(state.pose.gazeYaw);
   const body = Math.abs(state.pose.bodyYaw);
@@ -141,7 +152,7 @@ test("inertia layers: gaze leads, body delays, board follows by inertia", () => 
   assert.equal(state.pose.boardYaw, state.locomotion.yaw);
   // Velocity/heading are outputs of actual movement, so pose effort is delayed too.
   const poseEffortBefore = state.pose.effort;
-  state = stepSurfer(state, drag(0, 200), DT, 1, null, DEFAULT_PARAMS).state;
+  state = stepSurfer(state, drag(0, 200), DT, (triggerStep + 13) * DT, null, DEFAULT_PARAMS).state;
   assert.ok(state.pose.effort >= poseEffortBefore - 1e-9);
 });
 
@@ -184,13 +195,17 @@ const loco = (prev, overrides = {}) =>
   });
 
 test("movement time constants match the documented exponential accel/glide law", () => {
-  const target = DEFAULT_PARAMS.paddleSpeed; // paddle with forward = 1
+  const target = DEFAULT_PARAMS.paddleSpeed; // constant drive at full paddle speed
   const nAccel = Math.round(ACCEL_TAU / DT);
   assert.ok(Math.abs(nAccel * DT - ACCEL_TAU) < 1e-9, "ACCEL_TAU aligns with a frame count");
 
+  // The speed law itself is a pure exponential with ACCEL_TAU. Manual arm
+  // paddling multiplies its target by the periodic stroke curve (covered in
+  // paddling-stroke-curve.test.mjs), so the bare law is checked with a
+  // constant prescribed drive (assist path, which is never stroke-modulated).
   let s = createLocomotion();
-  const paddle = held("paddle", { forward: 1 });
-  for (let i = 0; i < nAccel; i++) s = loco(s, { intent: paddle, mode: "PADDLE" });
+  const drive = { targetSpeed: target, desiredYaw: 0, maxYawRate: 0, effort: 1 };
+  for (let i = 0; i < nAccel; i++) s = loco(s, { mode: "PADDLE", assist: drive });
   assert.ok(
     Math.abs(s.speed / target - (1 - Math.exp(-1))) < 1e-9,
     `speed after ACCEL_TAU is 63.2% of target (${(s.speed / target).toFixed(6)})`,

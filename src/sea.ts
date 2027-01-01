@@ -1,57 +1,62 @@
-// Gerstner sea layer: swell heave, glitter normals, board bobbing.
-// Constants are shared between CPU (bobbing) and GPU (vertex shader)
-// from this one definition so they cannot drift apart.
+// Live sea swell compatibility module.
+//
+// The single sea model (SEA_HEAVE_TERMS + seaHeight) is defined in
+// src/wave.ts and mirrored to GLSL by src/render/wave-glsl.ts. The old
+// standalone swell layer that used to live here was not used by the live
+// scene and has been removed so rendering, gameplay and board buoyancy all
+// sample the same swell.
+//
+// Wind and current come from a time-indexed forecast (see forecast.ts):
+//   - current (plus wind-driven surface drift) advects the whole wave field
+//     horizontally through the time integral of surface velocity;
+//   - wind raises a short, direction-aligned chop on top of the swell.
+// A calm or absent forecast reproduces the original sea exactly.
 
-export interface GerstnerWave {
-  dirX: number;
-  dirZ: number;
-  wavelength: number; // metres
-  amplitude: number; // metres
-  steepness: number; // 0..1
-}
+import { SEA_HEAVE_TERMS, seaHeight } from "./wave.ts";
+import { seaHeightGlsl } from "./render/wave-glsl.ts";
+import {
+  sampleSurfaceWithTerms,
+  type ForecastInput,
+  type SurfaceSample,
+} from "./forecast.ts";
 
-export const GERSTNER_WAVES: readonly GerstnerWave[] = [
-  { dirX: 0.08, dirZ: 1, wavelength: 62, amplitude: 0.16, steepness: 0.32 },
-  { dirX: -0.22, dirZ: 1, wavelength: 37, amplitude: 0.1, steepness: 0.28 },
-  { dirX: 0.45, dirZ: 1, wavelength: 21, amplitude: 0.055, steepness: 0.22 },
-  { dirX: -0.7, dirZ: 1, wavelength: 11, amplitude: 0.028, steepness: 0.16 },
-];
+export { SEA_HEAVE_TERMS, seaHeight };
+export {
+  WIND_CHOP,
+  WIND_DRIFT_RATIO,
+  createForecast,
+  currentAt,
+  normalizeForecast,
+  sampleForecast,
+  surfaceAdvectionAt,
+  surfaceDriftAt,
+  surfaceDriftVelocity,
+  windAt,
+  windChopAmplitude,
+  windChopHeight,
+} from "./forecast.ts";
+export type {
+  Forecast,
+  ForecastInput,
+  ForecastPointInput,
+  ForecastSample,
+  SurfaceSample,
+  SurfaceVector,
+} from "./forecast.ts";
 
-const G = 9.81;
+/**
+ * @deprecated Legacy name kept only for the retired src/render/scene.ts
+ * import. Returns the generated GLSL mirror of the live SEA_HEAVE_TERMS sea.
+ */
+export const gerstnerGlsl = seaHeightGlsl;
 
-/** CPU sea height at (x, z, t), matching the vertex shader's Gerstner sum. */
-export function seaHeight(x: number, z: number, t: number, heaveScale = 1): number {
-  let y = 0;
-  for (const w of GERSTNER_WAVES) {
-    const len = Math.hypot(w.dirX, w.dirZ);
-    const dx = w.dirX / len;
-    const dz = w.dirZ / len;
-    const k = (2 * Math.PI) / w.wavelength;
-    const speed = Math.sqrt(G / k);
-    const phase = k * (dx * x + dz * z - speed * t);
-    y += w.amplitude * heaveScale * Math.sin(phase);
-  }
-  return y;
-}
-
-/** GLSL snippet: same Gerstner sum for the vertex shader. */
-export function gerstnerGlsl(): string {
-  const lines = GERSTNER_WAVES.map((w) => {
-    const len = Math.hypot(w.dirX, w.dirZ);
-    const dx = (w.dirX / len).toFixed(5);
-    const dz = (w.dirZ / len).toFixed(5);
-    return `  y += gerstner(vec2(${dx}, ${dz}), ${w.wavelength.toFixed(2)}, ${w.amplitude.toFixed(4)}, p, t);`;
-  });
-  return /* glsl */ `
-float gerstner(vec2 dir, float wavelength, float amplitude, vec2 p, float t) {
-  float k = 6.2831853 / wavelength;
-  float speed = sqrt(9.81 / k);
-  return amplitude * sin(k * (dot(dir, p) - speed * t));
-}
-float seaHeightGlsl(vec2 p, float t) {
-  float y = 0.0;
-${lines.join("\n")}
-  return y;
-}
-`;
+/** Full surface state at a point: height plus the wind/current driving it. */
+export function sampleSurface(
+  x: number,
+  z: number,
+  t: number,
+  heaveScale = 1,
+  forecast: ForecastInput | null | undefined = null,
+): SurfaceSample {
+  return sampleSurfaceWithTerms(SEA_HEAVE_TERMS, x, z, t, heaveScale, forecast);
 }

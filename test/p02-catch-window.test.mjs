@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS, cloneParams } from "../src/params.ts";
-import { createWave, sampleWave } from "../src/wave.ts";
+import { createWave, generateWaves, sampleWave, waveSpeed } from "../src/wave.ts";
+import { rngFromSeed } from "../src/rng.ts";
 import {
   CATCH,
   createCatchState,
@@ -231,4 +232,74 @@ test("catch propulsion reads wave steepness: flat faces take longer to establish
   const steepSample = sampleWave(steep, 0, 2, 99.8);
   assert.ok(Math.abs(flatSample.face - steepSample.face) < 0.01, "matched face band");
   assert.ok(steepSample.steepness > flatSample.steepness + 0.25, "distinct face steepness");
+});
+
+test("requiredCatchSpeed stays within paddle reach and monotonic over g in [0.5, 2]", () => {
+  // `?tune` exposes catchGenerosity 0.5..2 and paddleSpeed 0.4..3.5; the
+  // requirement must never exceed full-throttle reach on any wave in the
+  // real deterministic field (incl. the longest-period set waves).
+  const field = generateWaves(DEFAULT_PARAMS, rngFromSeed("naive-player"), 160, 20);
+  const waves = [WAVE, makeWave({ period: 14, id: "long-wave" }), ...field];
+  const gs = [0.5, 0.65, 0.85, 1, 1.5, 2];
+  const reach = (params) => Math.max(CATCH.minSpeed, CATCH.reachRatio * params.paddleSpeed);
+
+  for (const paddleSpeed of [0.4, 1.6, 3.5]) {
+    const byG = gs.map((g) => {
+      const params = cloneParams(DEFAULT_PARAMS);
+      params.paddleSpeed = paddleSpeed;
+      params.catchGenerosity = g;
+      return { g, params, reachable: reach(params) };
+    });
+    for (const wave of waves) {
+      let prev = Infinity;
+      for (const { g, params, reachable } of byG) {
+        const req = requiredCatchSpeed(wave, params);
+        assert.ok(Number.isFinite(req), `finite requirement at g=${g}, paddle=${paddleSpeed}`);
+        assert.ok(req <= reachable + 1e-12, `required ${req} > reachable ${reachable} at g=${g}, paddle=${paddleSpeed}`);
+        assert.ok(req <= prev + 1e-12, `required speed must not rise as generosity grows (g=${g})`);
+        prev = req;
+        if (g === 1) {
+          const demand = Math.max(CATCH.minSpeed, waveSpeed(wave) * CATCH.speedRatio);
+          assert.equal(req, Math.min(demand, reachable), "g=1 anchor formula unchanged");
+        }
+        if (g < 1) {
+          // Full reachable speed always clears the speed gate, even at g=0.5.
+          assert.equal(
+            evaluateCatchGates({ ...PLAYER, speed: reachable }, wave, SAMPLE, params).speed,
+            true,
+            `wave stays catchable at reachable speed (g=${g}, paddle=${paddleSpeed})`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test("tighter generosity is monotonically harder yet still catchable", () => {
+  const reachable = Math.max(CATCH.minSpeed, CATCH.reachRatio * DEFAULT_PARAMS.paddleSpeed);
+  const fullStroke = { ...PLAYER, speed: reachable };
+  const takeoffAt = (g) => {
+    const params = cloneParams(DEFAULT_PARAMS);
+    params.catchGenerosity = g;
+    let state = createCatchState();
+    for (let i = 0; i < 600; i++) {
+      const res = stepCatchWindow(state, {
+        dt: DT, t: i * DT, player: fullStroke, wave: WAVE, sample: SAMPLE, params,
+      });
+      state = res.state;
+      if (res.takeoff) return (i + 1) * DT;
+    }
+    return Infinity;
+  };
+  const gs = [0.5, 0.85, 1, 2];
+  const times = gs.map(takeoffAt);
+  for (let i = 0; i < gs.length; i++) {
+    assert.ok(Number.isFinite(times[i]), `g=${gs[i]} still reaches takeoff at reachable speed`);
+    if (i > 0) {
+      assert.ok(
+        times[i] < times[i - 1],
+        `g=${gs[i]} (${times[i].toFixed(3)}s) must take off no later than g=${gs[i - 1]} (${times[i - 1].toFixed(3)}s)`,
+      );
+    }
+  }
 });

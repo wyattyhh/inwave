@@ -1,15 +1,15 @@
 // Naive first-time player simulation.
 //
 // Owner control scheme (2026-12-31): the naive player never repositions
-// laterally and holds the pull-back when the wave is ~8.5 s out - the learned
-// lead of the manual flow, since the hold -> pivot -> lie-down sequence takes
-// ~5.5 s before the chase can meet the face. Their hold timing wobbles
-// uniformly +/-1.2 s (later than ~7 s out the whitewater wins and the attempt
-// is a wipeout - the readable too-late edge), they start the catch paddle
-// with a forward drag once the turn completes (READY), and release once the
-// chase runs hands-free. Lateral takeoff angle error uniform +/-0.35 rad
-// around straight-to-shore. Waves come from the real deterministic wave field
-// at default parameters.
+// laterally and holds the pull-back when the wave is ~6.8 s out - the learned
+// lead of the manual flow, since the 0.8 s hold anticipation -> pivot ->
+// auto-lie READY -> forward-drag sequence takes ~5.4 s before the chase can
+// meet the face. Their hold timing wobbles uniformly +/-1.2 s (later than
+// ~5.5 s out the whitewater wins and the attempt is a wipeout - the readable
+// too-late edge), they start the catch paddle with a forward drag once the
+// turn completes (READY), and release once the chase runs hands-free. Lateral
+// takeoff angle error uniform +/-0.35 rad around straight-to-shore. Waves
+// come from the real deterministic wave field at default parameters.
 //
 // The catch is probabilistic (owner, 2026-12-31): the deterministic window
 // decides when a catch is possible; a seeded sample of the smooth probability
@@ -71,8 +71,11 @@ function runNaiveAttempt({ wave, trigger, angle, params = P }) {
   for (let i = 0; i < 60 * 50; i++) {
     let frame = idle();
     if (phase === "turn") {
-      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") {
+      if (state.mode === "LINEUP" || state.mode === "TURNING") {
         frame = down(dx);
+      } else if (state.mode === "SITTING") {
+        // Sit-up beat: keep the same pull held to trigger the pivot.
+        frame = state.turnDisconnected ? idle() : down(dx);
       } else {
         phase = "chase";
       }
@@ -117,7 +120,7 @@ test("naive first-time player: per-quality catch rates hit the tuned targets", (
       const angleErr = range(rng, -0.35, 0.35);
       const ok = runNaiveAttempt({
         wave,
-        trigger: wave.arrival - 8.5 + timingErr,
+        trigger: wave.arrival - 6.8 + timingErr,
         angle: angleErr,
       });
       stats[q].total++;
@@ -160,14 +163,14 @@ test("naive player: window is forgiving but too-early and too-late stay readable
     }
     return ok / total;
   };
-  // Naive lead: the wave is ~8 s out when the naive player holds the pull.
+  // Naive lead: the wave is ~6.3 s out when the naive player holds the pull.
   // The early side of the window is wide and forgiving.
-  const earlyForgiving = rateAtLead(-8);
-  assert.ok(earlyForgiving >= 0.65, `good at arrival-8s: ${(earlyForgiving * 100).toFixed(0)}% (want >= 65%)`);
+  const earlyForgiving = rateAtLead(-6.3);
+  assert.ok(earlyForgiving >= 0.65, `good at arrival-6.3s: ${(earlyForgiving * 100).toFixed(0)}% (want >= 65%)`);
   // Clearly too early (20 s ahead of arrival) times out instead of catching.
   const tooEarly = rateAtLead(-20);
   assert.ok(tooEarly <= 0.05, `good at arrival-20s: ${(tooEarly * 100).toFixed(0)}% (want <= 5%)`);
-  // Clearly too late (2 s ahead of arrival) is missed, not caught.
-  const tooLate = rateAtLead(-2);
-  assert.ok(tooLate <= 0.05, `good at arrival-2s: ${(tooLate * 100).toFixed(0)}% (want <= 5%)`);
+  // Clearly too late (0.3 s ahead of arrival) is missed, not caught.
+  const tooLate = rateAtLead(-0.3);
+  assert.ok(tooLate <= 0.05, `good at arrival-0.3s: ${(tooLate * 100).toFixed(0)}% (want <= 5%)`);
 });

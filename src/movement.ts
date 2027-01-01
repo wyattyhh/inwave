@@ -7,6 +7,11 @@
 // hard-limited, the target rate is low-passed and the follow is critically
 // damped (exponential, no overshoot), so mode changes and noisy input can
 // never twitch or snap the board.
+//
+// Prone paddling thrust comes from a periodic stroke curve: each stroke pulls
+// through a power phase (catch/pull) and eases through recovery. The curve is
+// C-infinity periodic and mean-preserving, so the board surges gently with
+// every stroke while the speed law keeps its inertia and mean cruise speed.
 
 import type { IntentState } from "./intent.ts";
 import type { SurferState } from "./state-machine.ts";
@@ -35,6 +40,12 @@ export interface LocomotionState {
   acceleration: number;
   /** Smoothed actual paddling/turn effort 0..1 (drives posture, not raw input). */
   effort: number;
+  /** Continuous paddle-stroke cycle 0..1 (advances only while manually paddling). */
+  strokePhase: number;
+  /** Current stroke cadence (strokes/s); 0 when not manually paddling. */
+  strokeRate: number;
+  /** Thrust multiplier from the stroke curve (0 when not manually paddling). */
+  propulsion: number;
   /** Set when the turn reaches its target this step (edge-disconnect signal). */
   turnCompleted: boolean;
 }
@@ -84,8 +95,40 @@ export const TURN_COMPLETE_RATE = 0.035; // rad/s
 export const ASSIST_TURN_GAIN = 6.0; // proportional steering gain toward assist desiredYaw
 export const STOP_SPEED = 0.012;
 
+// --- Paddling propulsion stroke curve ---------------------------------------
+// One stroke = catch -> pull (power) -> release -> recovery. The cycle phase
+// is a fraction 0..1; the thrust factor is mean-preserving so full-throttle
+// cruising stays at STROKE_MEAN * paddleSpeed while each stroke adds a gentle
+// surge. Peak (pull) at STROKE_PEAK_PHASE, trough (mid-recovery) near 0.68.
+export const STROKE_MEAN = 0.95; // mean thrust factor at full throttle
+export const STROKE_SWING = 0.13; // peak thrust factor above the mean
+export const STROKE_PEAK_PHASE = 0.27; // cycle fraction of the pull power peak
+export const STROKE_HARMONIC = 0.3; // 2nd-harmonic skew: sharper pull, longer recovery
+export const STROKE_RATE_MIN = 0.72; // strokes/s at the lightest paddle
+export const STROKE_RATE_MAX = 1.25; // strokes/s at full throttle
+export const STROKE_REST_PHASE = 0.12; // cycle fraction where a rested board starts
+
 function clamp(x: number, lo: number, hi: number): number {
   return x < lo ? lo : x > hi ? hi : x;
+}
+
+/**
+ * Periodic propulsion curve for the paddle stroke. Returns the thrust factor
+ * applied to the manual paddle target speed: 1.08 at the pull peak, ~0.878 at
+ * mid-recovery, averaging exactly STROKE_MEAN over a cycle. Smooth (cosine
+ * harmonics), so thrust, acceleration and jerk stay continuous at every phase
+ * including the cycle wrap.
+ */
+export function strokePropulsion(phase: number): number {
+  const t = 2 * Math.PI * (phase - STROKE_PEAK_PHASE);
+  const wave = Math.cos(t) + STROKE_HARMONIC * Math.cos(2 * t);
+  return STROKE_MEAN + (STROKE_SWING * wave) / (1 + STROKE_HARMONIC);
+}
+
+/** Stroke cadence (strokes/s) for a paddle throttle 0..1.15. */
+export function strokeCadence(throttle: number): number {
+  const t = clamp(throttle, 0, 1);
+  return STROKE_RATE_MIN + (STROKE_RATE_MAX - STROKE_RATE_MIN) * t;
 }
 
 export function createLocomotion(): LocomotionState {
@@ -98,6 +141,9 @@ export function createLocomotion(): LocomotionState {
     speed: 0,
     acceleration: 0,
     effort: 0,
+    strokePhase: STROKE_REST_PHASE,
+    strokeRate: 0,
+    propulsion: 0,
     turnCompleted: false,
   };
 }
@@ -110,6 +156,8 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   const maxTurn = Math.max(0.05, params.turnRate);
   let targetYawRate = 0;
   let targetSpeed = 0;
+  // Manual paddle throttle (0 = no arm stroke this step).
+  let paddleThrottle = 0;
 
   if (assist) {
     targetSpeed = Math.max(0, assist.targetSpeed);
@@ -126,11 +174,12 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
       assist.maxYawRate,
     );
   } else if (mode === "PADDLE") {
-    targetSpeed = paddleSpeed * Math.min(1.15, intent.forward);
+    paddleThrottle = clamp(intent.forward, 0, 1.15);
+    targetSpeed = paddleSpeed * paddleThrottle;
   } else if (mode === "POSITIONING") {
     // Diagonal paddle: forward component plus lateral steering by inertia.
-    const throttle = Math.min(1, intent.forward + 0.4 * Math.abs(intent.lateral));
-    targetSpeed = paddleSpeed * 0.85 * throttle;
+    paddleThrottle = Math.min(1, Math.max(0, intent.forward) + 0.4 * Math.abs(intent.lateral));
+    targetSpeed = paddleSpeed * 0.85 * paddleThrottle;
     targetYawRate = intent.lateral * maxTurn * 0.65;
   } else if (mode === "TURNING") {
     // Critically damped approach to the turn target: decelerates smoothly as
@@ -152,6 +201,21 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   } else {
     targetSpeed = 0;
     targetYawRate = 0;
+  }
+
+  // Prone paddling propulsion follows the stroke curve. Phase advances with
+  // the cadence set by throttle (light paddle = slower cadence) and freezes
+  // whenever the arms stop, so resuming continues the cycle seamlessly.
+  // Assist drives (chase / riding / auto paddle) and wave drive are
+  // prescribed whole-board drives, not arm strokes, so they stay unmodulated.
+  let strokePhase = prev.strokePhase;
+  let strokeRate = 0;
+  let propulsion = 0;
+  if (paddleThrottle > 0) {
+    strokeRate = strokeCadence(paddleThrottle);
+    strokePhase = (strokePhase + dt * strokeRate) % 1;
+    propulsion = strokePropulsion(strokePhase);
+    targetSpeed *= propulsion;
   }
 
   // Wave propulsion carries the board once the catch window is active
@@ -226,6 +290,9 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     speed,
     acceleration,
     effort,
+    strokePhase,
+    strokeRate,
+    propulsion,
     turnCompleted,
   };
 }

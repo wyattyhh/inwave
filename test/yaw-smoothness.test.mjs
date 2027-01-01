@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
-import { createSurfer, stepSurfer, setOutcomeOverride } from "../src/surfer.ts";
+import {
+  BOARD_PROFILES,
+  createSurfer,
+  recommendedTakeoffAngle,
+  stepSurfer,
+  setOutcomeOverride,
+} from "../src/surfer.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 import { createWave, waveCrestZ, waveStartTime } from "../src/wave.ts";
 import { createIntent } from "../src/intent.ts";
@@ -53,9 +59,11 @@ function makeField(wave) {
 }
 
 /**
- * Scripted run: prone -> held pull (sit-up -> pivot commit) -> READY ->
+ * Scripted run: prone -> hold pull-back (sit up + pivot trigger in one motion)
+ * (pivot trigger) -> READY ->
  * forward drag starts the chase with look-back left, then look-back right
- * (reversing the angled takeoff line), then hands-free into the catch.
+ * (head only; the automatic profile takeoff line must not move), then
+ * hands-free into the catch.
  * `dts[i % dts.length]` gives the frame time (variable dt). Derivatives use
  * an effective frame time floored at 1/60 s so short frames do not amplify
  * finite-difference noise.
@@ -94,8 +102,11 @@ function run(dts, params = { ...DEFAULT_PARAMS, chaseMaxTime: 9 }) {
     let frame = idle();
     if (phase === "wait" && t >= 7 && state.mode === "LINEUP") phase = "pull";
     if (phase === "pull") {
-      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
-      else {
+      if (state.mode === "LINEUP" || state.mode === "TURNING") frame = down(0);
+      else if (state.mode === "SITTING") {
+        // Keep the pull held on the sit-up beat to trigger the pivot.
+        frame = state.turnDisconnected ? idle() : down(0);
+      } else {
         phase = "chase";
         dragUntil = t + 0.3;
       }
@@ -178,9 +189,15 @@ test("board yaw stays smooth through turn, look-back and angled takeoff at 60 fp
     assert.ok(r.modes.has(m), `sequence reaches ${m} (${[...r.modes].join(",")})`);
   }
   assert.ok(r.maxGlance > 1.0, `look-back actually glances over the shoulder (${r.maxGlance.toFixed(2)} rad)`);
-  // The right drag reverses the line: the surfer catches on a right angle.
-  assert.ok(r.lastChaseAngle > 0.6, `takeoff on an angled line (${r.lastChaseAngle.toFixed(2)})`);
-  assert.ok(r.endAngle > 0.3, `board heading angled at takeoff (${r.endAngle.toFixed(2)})`);
+  // Both look-back drags leave the board on the automatic profile takeoff
+  // line (15 deg funboard reef, capped at 30 deg): swipe never turns it.
+  const expected = recommendedTakeoffAngle(DEFAULT_PARAMS.peelDir, DEFAULT_PARAMS);
+  const cap = (BOARD_PROFILES.funboard.reef.maxTakeoffAngleDeg * Math.PI) / 180;
+  assert.ok(Math.abs(r.lastChaseAngle - expected) < 1e-9,
+    `auto profile takeoff line (${r.lastChaseAngle.toFixed(3)} vs ${expected.toFixed(3)})`);
+  assert.ok(Math.abs(r.endAngle) <= cap + 0.02, `board stays inside the 30 deg cap (${r.endAngle.toFixed(2)})`);
+  assert.ok(Math.abs(r.endAngle - expected) < 0.12,
+    `board heading matches the auto profile line at takeoff (${r.endAngle.toFixed(2)})`);
   // No single-frame yaw jump, no rate spike, bounded acceleration/jerk.
   assert.ok(r.maxDYaw < 0.04, `max yaw step per frame ${r.maxDYaw.toFixed(4)} rad`);
   assert.ok(r.maxRate <= DEFAULT_PARAMS.turnRate * 1.01, `yaw rate within limit ${r.maxRate.toFixed(3)} rad/s`);

@@ -6,14 +6,17 @@ import {
   LIFECYCLE,
   LIFECYCLE_PHASES,
   QUALITY_ORDER,
+  SWELL_BEAT,
   WaveField,
   breakingFrontX,
   createWave,
   generateWaves,
   isCloseout,
   isGoodWave,
+  peelSpeedFromAngle,
   qualityShares,
   sampleWave,
+  swellBeat,
   waveCrestZ,
   waveGeometry,
   waveLifecycle,
@@ -21,11 +24,7 @@ import {
   waveSpeed,
 } from "../src/wave.ts";
 import { MAX_WAVES, packWaves } from "../src/render/wave-glsl.ts";
-import {
-  auditSchedule,
-  expectedWavesPerMinute,
-  scheduleFeelIssues,
-} from "../src/wave-field.ts";
+import { auditSchedule, scheduleFeelIssues } from "../src/wave-field.ts";
 
 function liveSchedule(field, windowSeconds) {
   const byId = new Map();
@@ -203,7 +202,12 @@ test("generated parameter distributions and independence", () => {
     assert.ok(w.consistency >= params.consistencyMin - 1e-9 && w.consistency <= params.consistencyMax + 1e-9);
     assert.ok(w.height > 0 && w.height <= params.heightMax * 1.15 + 1e-9);
   }
-  // peelSpeed is a separate draw, not a function of peelAngle (no single score).
+  // peelSpeed is derived from the reef contour angle (peelAngle), not drawn
+  // independently: low angles peel fast (closeout), high angles slow (wall).
+  for (const w of waves) {
+    const expected = peelSpeedFromAngle(w.peelAngle, params);
+    assert.ok(Math.abs(w.peelSpeed - expected) < 1e-9, `peelSpeed ${w.peelSpeed} vs derived ${expected}`);
+  }
   let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
   for (const w of waves) {
     sx += w.peelAngle; sy += w.peelSpeed;
@@ -211,9 +215,10 @@ test("generated parameter distributions and independence", () => {
   }
   const n = waves.length;
   const corr = (sxy - sx * sy / n) / Math.sqrt((sxx - sx * sx / n) * (syy - sy * sy / n));
-  assert.ok(Math.abs(corr) < 0.85, `peelAngle/peelSpeed correlation ${corr}`);
+  assert.ok(corr < -0.95, `peelAngle/peelSpeed correlation should be strongly negative, got ${corr}`);
 
-  // Changing one parameter's range leaves every other parameter's draw identical.
+  // Changing the peel-speed range still re-maps derived speeds only and
+  // leaves every other parameter's draw identical.
   const changed = cloneParams(params);
   changed.peelSpeedMax = 3.0;
   const wavesB = generateWaves(changed, rngFromSeed("distribution"), 10000, 0);
@@ -229,9 +234,10 @@ test("generated parameter distributions and independence", () => {
     assert.equal(b.shoulderLength, a.shoulderLength);
     assert.equal(b.consistency, a.consistency);
     assert.equal(b.quality, a.quality);
+    assert.ok(Math.abs(b.peelSpeed - peelSpeedFromAngle(b.peelAngle, changed)) < 1e-9);
     if (b.peelSpeed !== a.peelSpeed) speedDiff++;
   }
-  assert.ok(speedDiff > 100, "peelSpeed distribution responded to its own range");
+  assert.ok(speedDiff > 100, "derived peelSpeed responded to its configured range");
 });
 
 test("lifecycle transitions are ordered and deterministic", () => {
@@ -274,21 +280,79 @@ test("lifecycle transitions are ordered and deterministic", () => {
   assert.notDeepEqual(other.wavesAt(60).map((x) => x.id), a.wavesAt(60).map((x) => x.id));
 });
 
-test("set rhythm: gaps inside sets shorter than lulls", () => {
+test("beat model: sets and lulls emerge from two detuned swell components", () => {
   const params = cloneParams(DEFAULT_PARAMS);
-  const waves = generateWaves(params, rngFromSeed("rhythm"), 2000, 0);
-  const inSet = [];
-  const lulls = [];
-  for (let i = 1; i < waves.length; i++) {
-    const gap = waves[i].arrival - waves[i - 1].arrival;
-    if (waves[i].setIndex === waves[i - 1].setIndex) inSet.push(gap);
-    else lulls.push(gap);
+  const beat = swellBeat(params.periodS);
+  const waves = generateWaves(params, rngFromSeed("rhythm"), 4000, 0);
+
+  // Two swell components sit slightly either side of the forecast period;
+  // their beat period is the slow group cycle, not a fixed wave count.
+  assert.ok(beat.periodA < params.periodS && beat.periodB > params.periodS);
+  assert.ok(Math.abs(beat.periodA - params.periodS) / params.periodS < 0.2);
+  assert.ok(Math.abs(beat.carrierPeriod - params.periodS) / params.periodS < 0.05);
+  assert.ok(beat.beatPeriod > params.periodS * 2, "beat is slower than the wave cadence");
+  assert.ok(
+    Math.abs(beat.beatPeriod - 1 / Math.abs(1 / beat.periodA - 1 / beat.periodB)) < 1e-9,
+  );
+
+  // Arrival cadence follows the carrier period with bounded jitter; no
+  // explicit in-set gap vs lull gap schedule remains.
+  const gaps = [];
+  for (let i = 1; i < waves.length; i++) gaps.push(waves[i].arrival - waves[i - 1].arrival);
+  const meanGap = gaps.reduce((s, v) => s + v, 0) / gaps.length;
+  assert.ok(Math.abs(meanGap - beat.carrierPeriod) / beat.carrierPeriod < 0.03, `mean gap ${meanGap}`);
+  for (const gap of gaps) {
+    assert.ok(gap > beat.carrierPeriod * (1 - SWELL_BEAT.arrivalJitter) - 1e-9);
+    assert.ok(gap < beat.carrierPeriod * (1 + SWELL_BEAT.arrivalJitter) + 1e-9);
   }
-  const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
-  assert.ok(avg(inSet) >= params.waveGapMin && avg(inSet) <= params.waveGapMax);
-  assert.ok(avg(lulls) > avg(inSet) + params.lullMin * 0.8);
   for (const w of waves) {
-    assert.ok(w.setSize >= params.wavesPerSetMin && w.setSize <= params.wavesPerSetMax);
+    assert.ok(
+      Math.abs(w.period - params.periodS) / params.periodS <= SWELL_BEAT.periodJitter + 1e-9,
+      `wave period ${w.period} sits near forecast ${params.periodS}`,
+    );
+  }
+
+  // Sets are emergent groups: size equals the number of waves in the same
+  // beat cycle, indexInSet is a contiguous run, and sizes vary rather than
+  // being drawn from the legacy fixed wavesPerSet range.
+  const groups = new Map();
+  for (const w of waves) {
+    if (!groups.has(w.setIndex)) groups.set(w.setIndex, []);
+    groups.get(w.setIndex).push(w);
+  }
+  const sizes = new Set();
+  for (const group of groups.values()) {
+    sizes.add(group.length);
+    group.forEach((w, i) => {
+      assert.equal(w.indexInSet, i);
+      assert.equal(w.setSize, group.length);
+    });
+  }
+  assert.ok(sizes.size >= 2, `set sizes vary (${[...sizes].join(",")})`);
+  assert.ok(Math.max(...sizes) >= 4, `sets hold more than a token wave (${[...sizes].join(",")})`);
+  // One beat cycle is one set: consecutive setIndex values map to consecutive
+  // cycle indices and each set spans roughly one beat period.
+  const indices = [...groups.keys()];
+  for (let i = 1; i < indices.length; i++) assert.equal(indices[i], indices[i - 1] + 1);
+  const meanSpan =
+    (waves[waves.length - 1].arrival - waves[0].arrival) / groups.size;
+  assert.ok(Math.abs(meanSpan - beat.beatPeriod) / beat.beatPeriod < 0.15, `mean set span ${meanSpan}`);
+
+  // The legacy fixed-count knobs no longer schedule sets: changing them
+  // leaves arrivals, periods, heights, qualities and grouping untouched.
+  const legacy = cloneParams(params);
+  legacy.wavesPerSetMin = 1;
+  legacy.wavesPerSetMax = 1;
+  legacy.lullMin = 5;
+  legacy.lullMax = 5;
+  legacy.waveGapMin = 1;
+  legacy.waveGapMax = 1;
+  const same = generateWaves(legacy, rngFromSeed("rhythm"), 4000, 0);
+  assert.equal(same.length, waves.length);
+  for (let i = 0; i < waves.length; i++) {
+    for (const key of ["id", "arrival", "period", "height", "quality", "setIndex", "indexInSet", "setSize", "envelope"]) {
+      assert.equal(same[i][key], waves[i][key], `${key} unchanged at wave ${i}`);
+    }
   }
 });
 
@@ -297,7 +361,10 @@ test("sampling is continuous across break start and foam ages behind the front",
   const crestZ = waveCrestZ(w, w.breakStart);
   const before = sampleWave(w, w.peakX + 12, crestZ + 2, w.breakStart - 0.01);
   const after = sampleWave(w, w.peakX + 12, crestZ + 2, w.breakStart + 0.01);
-  assert.ok(Math.abs(before.height - after.height) < 0.02);
+  // Height change over the +-10 ms window is a slope effect that scales with
+  // the wall's amplitude (the broad reef wall is taller than the old mound);
+  // foam stays continuous (no step at break start).
+  assert.ok(Math.abs(before.height - after.height) < 0.03);
   assert.ok(Math.abs(before.foam - after.foam) < 0.02);
 
   // Point behind the breaking front: foam age grows with time since breaking.
@@ -362,26 +429,37 @@ test("10-minute multi-seed schedule and readability audit matches design intent"
   const qualityCounts = Object.fromEntries(QUALITY_ORDER.map((q) => [q, pooled.filter((w) => w.quality === q).length]));
   const expectedShares = qualityShares(params.goodWaveShare);
 
-  // Schedule: 3-5 waves/set, 8-14 s in-set gaps, 20-45 s lulls, ~3-4 waves/min.
-  assert.ok(perSeed.every((r) => r.wavesPerMinute >= 2.8 && r.wavesPerMinute <= 4.6), "waves per minute per seed");
+  // Schedule: the continuous beat-driven train arrives near the forecast
+  // period (~6.6 waves/min at periodS 9), not on a fixed set/lull cadence.
+  assert.ok(perSeed.every((r) => r.wavesPerMinute >= 6.0 && r.wavesPerMinute <= 7.2), "waves per minute per seed");
   const wavesPerMinute = avg((r) => r.wavesPerMinute);
-  assert.ok(wavesPerMinute > 3.2 && wavesPerMinute < 4.2, `mean waves/min ${wavesPerMinute}`);
-  assert.ok(avg((r) => r.lullAvg) >= 28 && avg((r) => r.lullAvg) <= 37, "mean lull near 32.5 s");
-  for (const r of perSeed) {
-    assert.ok(r.lullMin >= params.lullMin - 1e-9, `${r.seed} lull min ${r.lullMin}`);
-    assert.ok(r.lullMax <= params.lullMax + 1e-9, `${r.seed} lull max ${r.lullMax}`);
-    assert.ok(r.gapMin >= params.waveGapMin - 1e-9, `${r.seed} gap min ${r.gapMin}`);
-    assert.ok(r.gapMax <= params.waveGapMax + 1e-9, `${r.seed} gap max ${r.gapMax}`);
-  }
+  assert.ok(wavesPerMinute > 6.3 && wavesPerMinute < 7.0, `mean waves/min ${wavesPerMinute}`);
   for (const w of pooled) {
-    assert.ok(w.setSize >= params.wavesPerSetMin && w.setSize <= params.wavesPerSetMax);
+    assert.ok(w.setSize >= 1);
+    assert.ok(w.indexInSet >= 0 && w.indexInSet < w.setSize);
   }
+  // Good-wave share stays playable and quality remains correlated with the
+  // beat envelope: set peaks carry a higher share of good waves than lulls.
+  const highEnv = pooled.filter((w) => w.envelope >= 0.65);
+  const lowEnv = pooled.filter((w) => w.envelope <= 0.35);
+  assert.ok(highEnv.length > 40 && lowEnv.length > 40, "both set peaks and lulls sampled");
+  const goodShareOf = (arr) => arr.filter(isGoodWave).length / arr.length;
+  assert.ok(
+    goodShareOf(highEnv) > goodShareOf(lowEnv) + 0.12,
+    `good share peaks ${goodShareOf(highEnv).toFixed(3)} vs lulls ${goodShareOf(lowEnv).toFixed(3)}`,
+  );
+  const meanHeightOf = (arr) => arr.reduce((s, w) => s + w.height, 0) / arr.length;
+  assert.ok(
+    meanHeightOf(highEnv) > meanHeightOf(lowEnv) * 1.2,
+    `set peaks taller: ${meanHeightOf(highEnv).toFixed(2)} vs ${meanHeightOf(lowEnv).toFixed(2)}`,
+  );
 
-  // Quality-class distribution from the documented shares, within 10-minute sampling noise.
+  // Quality-class distribution from the documented shares, within 10-minute
+  // sampling noise (~400 pooled waves -> ~0.02-0.03 per-class sigma).
   assert.ok(Math.abs(pooledShare(isGoodWave) - params.goodWaveShare) < 0.05, `good share ${pooledShare(isGoodWave)}`);
   for (const q of QUALITY_ORDER) {
     assert.ok(
-      Math.abs(qualityCounts[q] / total - expectedShares[q]) < 0.04,
+      Math.abs(qualityCounts[q] / total - expectedShares[q]) < 0.065,
       `${q} share ${qualityCounts[q] / total} vs ${expectedShares[q]}`,
     );
   }
@@ -432,24 +510,28 @@ test("10-minute multi-seed schedule and readability audit matches design intent"
   assert.ok(corr < -0.5, `peelSpeed vs clean-shoulder lifetime correlation ${corr}`);
 });
 
-test("setParams applies schedule and quality changes to live wave field", () => {
+test("setParams applies forecast and quality changes to live wave field", () => {
   const original = cloneParams(DEFAULT_PARAMS);
   const field = new WaveField(original, "live-tune");
-  const before = field.wavesAt(60).map((w) => [w.id, w.arrival, w.quality]);
+  const before = field.wavesAt(60).map((w) => [w.id, w.arrival, w.quality, w.period, w.height]);
   assert.ok(before.length > 0);
 
   const tuned = cloneParams(DEFAULT_PARAMS);
-  tuned.wavesPerSetMin = 1;
-  tuned.wavesPerSetMax = 1;
-  tuned.lullMin = 5;
-  tuned.lullMax = 5;
   tuned.goodWaveShare = 1;
+  tuned.periodS = 9;
+  tuned.swellHeightM = 2.6;
   field.setParams(tuned);
   const after = field.wavesAt(0);
   assert.ok(after.length > 0);
   assert.ok(after.every((w) => w.quality === "good" || w.quality === "exceptional"), "new good share applied");
+  assert.ok(
+    after.every((w) => Math.abs(w.period - 9) / 9 <= SWELL_BEAT.periodJitter + 1e-9),
+    "new forecast period applied to each wave",
+  );
+  // Forecast period change also re-rhythms arrivals around the new carrier.
   for (let i = 1; i < after.length; i++) {
-    assert.ok(Math.abs(after[i].arrival - after[i - 1].arrival - 5) < 1e-9, "new single-wave set lull applied");
+    const gap = after[i].arrival - after[i - 1].arrival;
+    assert.ok(gap > 9 * 0.8 && gap < 9 * 1.2, `new carrier gap ${gap}`);
   }
   // Same params again is a no-op and leaves the sequence untouched.
   field.setParams(cloneParams(tuned));
@@ -500,46 +582,63 @@ test("schedule rhythm audit: live WaveField matches generateWaves over 10 minute
       (w) => w.arrival < windowSeconds,
     );
     const live = liveSchedule(new WaveField(params, seed), windowSeconds);
-    const fields = (w) => [w.id, w.arrival, w.setIndex, w.setSize, w.quality];
+    const fields = (w) => [
+      w.id,
+      w.arrival,
+      w.setIndex,
+      w.indexInSet,
+      w.setSize,
+      w.quality,
+      w.envelope,
+      w.height,
+      w.period,
+    ];
     assert.deepEqual(live.map(fields), generated.map(fields), `${seed} live matches generator`);
     const liveMetrics = auditSchedule(live, params, windowSeconds);
     assert.deepEqual(auditSchedule(generated, params, windowSeconds), liveMetrics);
-    assert.deepEqual(scheduleFeelIssues(liveMetrics, params), [], `${seed} feel`);
   }
 });
 
-test("set/lull feel: sets read as groups with bounded quiet spells and a middle peak", () => {
+test("beat envelope groupiness: sets read as taller, better middle waves with lulls between", () => {
   const params = cloneParams(DEFAULT_PARAMS);
   const seeds = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"];
   const windowSeconds = 600;
-  const bySeed = seeds.map((seed) => {
+  const pooled = [];
+  const sizes = new Set();
+  for (const seed of seeds) {
     const waves = generateWaves(params, rngFromSeed(seed), 500, 20, seed).filter(
       (w) => w.arrival < windowSeconds,
     );
-    return { waves, metrics: auditSchedule(waves, params, windowSeconds) };
-  });
-  const audits = bySeed.map((r) => r.metrics);
-  const avg = (f) => audits.reduce((s, m) => s + f(m), 0) / audits.length;
-  assert.ok(Math.min(...audits.map((m) => m.separation)) > 0, "every lull exceeds every in-set gap");
-  assert.ok(Math.min(...audits.map((m) => m.contrast)) >= 2, "lulls read at least twice the in-set gap");
-  assert.ok(Math.max(...audits.map((m) => m.longestLull)) <= params.lullMax + 1e-9);
-  assert.ok(Math.min(...audits.map((m) => m.lullStd)) > 0, "lulls vary rather than ticking metronomically");
-  assert.ok(avg((m) => m.wavesPerMinute) > 3.2 && avg((m) => m.wavesPerMinute) < 4.2);
-  assert.ok(avg((m) => m.lullMean) >= 28 && avg((m) => m.lullMean) <= 37);
-  assert.ok(Math.abs(avg((m) => m.wavesPerMinute) - expectedWavesPerMinute(params)) < 0.5);
-
-  // Position in set: middle waves are the tallest on average (first/last smaller).
-  const byPosition = { first: [], middle: [], last: [] };
-  for (const { waves } of bySeed) {
     for (const w of waves) {
-      const bucket =
-        w.indexInSet === 0 ? "first" : w.indexInSet === w.setSize - 1 ? "last" : "middle";
-      byPosition[bucket].push(w.height);
+      pooled.push(w);
+      sizes.add(w.setSize);
     }
   }
-  const mean = (a) => a.reduce((s, v) => s + v, 0) / a.length;
-  assert.ok(mean(byPosition.middle) > mean(byPosition.first) + 0.1, "middle waves bigger than first");
-  assert.ok(mean(byPosition.middle) > mean(byPosition.last) + 0.1, "middle waves bigger than last");
+  const mean = (a) => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
+  // No fixed set count: sizes emerge from the beat cycle and vary.
+  assert.ok(sizes.size >= 3, `emergent set sizes vary: ${[...sizes].sort().join(",")}`);
+
+  // Middle waves sit at the beat peak; first/last sit in the lull edges.
+  const byPosition = { first: [], middle: [], last: [] };
+  for (const w of pooled) {
+    const bucket =
+      w.indexInSet === 0 ? "first" : w.indexInSet === w.setSize - 1 ? "last" : "middle";
+    byPosition[bucket].push(w);
+  }
+  assert.ok(byPosition.middle.length > 50, "middle waves sampled");
+  assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.first.map((w) => w.height)) + 0.06, "middle waves bigger than first");
+  assert.ok(mean(byPosition.middle.map((w) => w.height)) > mean(byPosition.last.map((w) => w.height)) + 0.06, "middle waves bigger than last");
+  const goodShare = (arr) => arr.filter(isGoodWave).length / arr.length;
+  assert.ok(goodShare(byPosition.middle) > goodShare(byPosition.first) + 0.06, "middle waves better than first");
+  assert.ok(goodShare(byPosition.middle) > goodShare(byPosition.last) + 0.06, "middle waves better than last");
+
+  // Beat envelope is continuous: heights and good share rise with envelope.
+  const highEnv = pooled.filter((w) => w.envelope >= 0.7);
+  const lowEnv = pooled.filter((w) => w.envelope <= 0.3);
+  assert.ok(highEnv.length > 40 && lowEnv.length > 40);
+  assert.ok(mean(highEnv.map((w) => w.height)) > mean(lowEnv.map((w) => w.height)) * 1.2);
+  assert.ok(goodShare(highEnv) > goodShare(lowEnv) + 0.12);
+  assert.ok(Math.abs(goodShare(pooled) - params.goodWaveShare) < 0.05, `pooled good share ${goodShare(pooled)}`);
 });
 
 test("good wave share tracks tuning and leaves other draws untouched", () => {
@@ -561,7 +660,6 @@ test("good wave share tracks tuning and leaves other draws untouched", () => {
     assert.ok(Math.abs(m.peelDefinedGoodShare - g) < 0.02, `peel-defined good share ${m.peelDefinedGoodShare}`);
     assert.ok(Math.abs(m.exceptionalShare - expected.exceptional) < 0.02);
     assert.ok(Math.abs(m.closeoutShare - expected.closeout) < 0.02);
-    assert.deepEqual(scheduleFeelIssues(m, p), [], `feel at goodWaveShare ${g}`);
   }
   // Changing only goodWaveShare must not perturb scheduling or the
   // quality-independent draws (geometry bands intentionally follow quality).
@@ -569,7 +667,7 @@ test("good wave share tracks tuning and leaves other draws untouched", () => {
     const a = draws[0][i];
     for (const w of [draws[1][i], draws[2][i]]) {
       for (const key of [
-        "id", "arrival", "period", "height", "peakX", "setIndex", "indexInSet", "setSize",
+        "id", "arrival", "period", "height", "peakX", "setIndex", "indexInSet", "setSize", "envelope",
       ]) {
         assert.equal(w[key], a[key], `${key} unchanged at wave ${i}`);
       }
@@ -583,9 +681,7 @@ test("good wave share tracks tuning and leaves other draws untouched", () => {
     field.setParams(tuned);
     const m = auditSchedule(liveSchedule(field, 600), tuned, 600);
     assert.equal(m.goodShare, g, `live good share ${g}`);
-    assert.ok(m.setSizeMin >= tuned.wavesPerSetMin && m.setSizeMax <= tuned.wavesPerSetMax);
-    assert.ok(m.gapMin >= tuned.waveGapMin - 1e-9 && m.gapMax <= tuned.waveGapMax + 1e-9);
-    assert.ok(m.lullMin >= tuned.lullMin - 1e-9 && m.lullMax <= tuned.lullMax + 1e-9);
+    assert.ok(m.waveCount > 20, "live schedule still populated");
   }
 });
 

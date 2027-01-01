@@ -22,7 +22,7 @@ export interface IntentState {
   forward: number;
   /** Smoothed lateral positioning steer -1..1. */
   lateral: number;
-  /** Smoothed down-drag turn throttle 0..1. */
+  /** Smoothed down-drag (sit-up / turn hold) throttle 0..1. */
   turn: number;
   /** Smoothed overall effort 0..1. */
   effort: number;
@@ -95,7 +95,11 @@ export function stepIntent(prev: IntentState, input: DragFrame, dt: number): Int
   const pointerSpeed = prev.pointerSpeed + (input.speed - prev.pointerSpeed) * (1 - Math.exp(-step * 8));
   // Low-pass the horizontal offset so look-back / angle targets never inherit
   // per-frame pointer noise; the dead zone is applied later by glanceAmount.
-  const targetOffsetX = active && input.refPx > 0 ? input.dx / input.refPx : 0;
+  // Clamp the raw target to +/-1 reference widths: a swipe is a normalized
+  // 0..1 steering channel that scales within the matched takeoff cap instead
+  // of growing without bound on long drags.
+  const rawOffsetX = active && input.refPx > 0 ? input.dx / input.refPx : 0;
+  const targetOffsetX = rawOffsetX < -1 ? -1 : rawOffsetX > 1 ? 1 : rawOffsetX;
   const offsetX = prev.offsetX + (targetOffsetX - prev.offsetX) * (1 - Math.exp(-step * 10));
   const release = prev.release + ((active ? 0 : 1) - prev.release) * kr;
 

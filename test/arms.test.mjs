@@ -136,12 +136,17 @@ test("hands enter water in pull phase with foam and stay dry in aerial recovery"
     }
   }
 
-  // Idle / lineup rest blend (paddleBlend = 0): hands poise dry above the water.
+  // Idle / lineup rest blend (paddleBlend = 0): hands rest ON the water per
+  // the owner's prone-body brief — fingertips kiss or lightly pierce the
+  // surface (meniscus foam contact) but stay shallow, palm kept dry.
   for (let u = 0; u < 1; u += 0.1) {
     sampleArmCycle(u, 0, params);
     poseArmAndHand(right, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup);
+    assert.ok(right.palmCenterWorld.y > waterY(right.palmCenterWorld.x, right.palmCenterWorld.z), `rest palm stays dry above the surface (${right.palmCenterWorld.y})`);
     for (const tip of right.fingerTipWorld) {
-      assert.ok(tip.y > waterY(tip.x, tip.z) + 0.02, `rest pose fingertips must hover dry above water (${tip.y})`);
+      // Test rig uses waterRef 0; in-scene the smoothed waterline reference
+      // rides ~+0.02 higher, so this bounds the gentle rest pierce.
+      assert.ok(tip.y > waterY(tip.x, tip.z) - 0.045, `rest fingertips stay shallow at the surface (${tip.y})`);
     }
   }
 

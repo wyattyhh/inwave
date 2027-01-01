@@ -38,3 +38,22 @@ export function range(rng: Rng, min: number, max: number): number {
 export function intRange(rng: Rng, min: number, max: number): number {
   return Math.floor(range(rng, min, max + 1));
 }
+
+/**
+ * Rayleigh-distributed sample with scale `scale` (sigma):
+ *   p(x) = (x / scale^2) * exp(-x^2 / (2 scale^2)), x >= 0.
+ * Inverse-CDF form so the caller's seeded stream stays reproducible.
+ */
+export function rayleigh(rng: Rng, scale: number): number {
+  const u = Math.max(1 - rng(), Number.MIN_VALUE); // (0, 1]
+  return scale * Math.sqrt(-2 * Math.log(u));
+}
+
+/**
+ * Individual wave height for a sea state with significant wave height Hs.
+ * For a narrow-banded sea the Rayleigh scale is sigma = Hs / 2, so
+ * E[H] = 0.6267 Hs and P(H > Hs) = exp(-2) ~= 0.135.
+ */
+export function rayleighWaveHeight(rng: Rng, significantHeight: number): number {
+  return rayleigh(rng, Math.max(significantHeight, 0) / 2);
+}

@@ -150,7 +150,12 @@ export function requiredCatchSpeed(wave: Wave, params: Params): number {
   // so every wave in the set stays catchable at the stated capability.
   const waveDemand = Math.max(CATCH.minSpeed, waveSpeed(wave) * CATCH.speedRatio);
   const reachable = Math.max(CATCH.minSpeed, CATCH.reachRatio * params.paddleSpeed);
-  return Math.min(waveDemand, reachable) / g;
+  // Cap AFTER generosity: tightening the hidden slider below 1 must make the
+  // window harder without ever demanding more than full paddle throttle. For
+  // g >= 1 the cap is inert (min(waveDemand, reachable) / g <= reachable), so
+  // the g=1 catch anchors are bit-identical; for g < 1 the demand saturates
+  // smoothly at reachable while the other window gates keep tightening.
+  return Math.min(Math.min(waveDemand, reachable) / g, reachable);
 }
 
 export function headingAlignment(yaw: number): number {
@@ -351,10 +356,10 @@ export function sampleCatch(wave: Wave, x: number, z: number, t: number): WaveSa
 export const CATCH_LUCK = {
   /** Well-timed, aligned, at-speed success base per wave quality class. */
   qualityBase: {
-    closeout: 0.12,
-    weak: 0.30,
-    average: 0.55,
-    good: 0.92,
+    closeout: 0,
+    weak: 0.08,
+    average: 0.325,
+    good: 0.76,
     exceptional: 0.97,
   } as Readonly<Record<string, number>>,
   /** Probability curve on the 0..1 moment score (margins at the fire). */
@@ -366,7 +371,7 @@ export const CATCH_LUCK = {
   linePeakPenalty: 0.25,
   /** Smooth curve clamps: never exactly zero, never certain. */
   pFloor: 0.02,
-  pCeil: 0.97,
+  pCeil: 0.98,
 } as const;
 
 /**
@@ -382,6 +387,9 @@ export function catchProbability(
 ): number {
   const g = catchGenerosity(params);
   const base = CATCH_LUCK.qualityBase[wave.quality] ?? 0.4;
+  // A quality base of 0 is the explicit "never catchable" anchor (closeout):
+  // no floor applies, the probability is exactly 0.
+  if (base <= 0) return 0;
   // Steeper faces hold the wall under the paddler a touch longer.
   const steep = 0.85 + 0.3 * clamp((wave.steepness - 0.3) / 0.7, 0, 1);
   const gts = gates ?? evaluateCatchGates(player, wave, sample, params);

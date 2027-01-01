@@ -37,7 +37,8 @@ test("soak: nose never submerges outside pearl/turtle across seeds", () => {
       let frame = idle();
       if (phase === "wait" && t >= trig && state.mode === "LINEUP") phase = "pull";
       if (phase === "pull") {
-        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down();
+        if (state.mode === "LINEUP" || state.mode === "TURNING") frame = down();
+        else if (state.mode === "SITTING") frame = state.turnDisconnected ? idle() : down();
         else phase = "chase";
       }
       if (phase === "chase" && state.mode === "READY") frame = up();
@@ -103,7 +104,8 @@ test("soak: chase ease-off rests prone in place across seeds and idle never drif
       let frame = idle();
       if (phase === "wait" && t >= trig && state.mode === "LINEUP") phase = "pull";
       if (phase === "pull") {
-        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down();
+        if (state.mode === "LINEUP" || state.mode === "TURNING") frame = down();
+        else if (state.mode === "SITTING") frame = state.turnDisconnected ? idle() : down();
         else {
           phase = "chase";
           chasing = true;

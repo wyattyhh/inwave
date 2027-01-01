@@ -1,0 +1,126 @@
+# Verification feature map — inwave
+
+Maintained proof map (adapted from pstack create-verification-skill, MIT).
+Each feature: how a player reaches it, how the harness drives it, what observable
+end state proves it works. Never weaken a journey to make it pass; record blockers
+in Gotchas. New feature = new entry in the same slice.
+
+Launch: `npm run dev` (or preview https://preview.inwave-d3e.pages.dev).
+Doctor: page loads to calm sea + prone/sitting surfer, no console errors, first
+frame <= 2s. Drive: `?tune` script test first (real-time, visible, panel
+collapses), then player-view manual pass (landscape + portrait, noon + night).
+Evidence: script assertions with numbers, player-view screenshots by Lucy only
+(agents: max 1 final screenshot). Cleanup: none (static page); evidence kept
+with the merge report.
+
+## Sit / wait / read waves
+- Player: opens page, sits on board facing sea, watches sets arrive.
+- Drive: script idle phase + player view noon/night.
+- Proof: sitting body/legs visible, no clipping/vanishing; distant wave readable
+  by glitter/shape before it arrives; landmarks present day and night.
+- Gotchas: sitting body disappearing is a known open FAIL (gap queue).
+
+## Turn + chase
+- Player: drag down to turn toward shore, paddle chase, look back at wave.
+- Drive: script chase phase (real-time visible, no step skipping).
+- Proof: turn graceful (inertia, no snap), look-back does not break chase,
+  board heading/catch angle within caps.
+- Gotchas: swipe-down semantics change by state; assert per state.
+
+## Catch + pop-up
+- Player: paddles, wave lifts board, pop-up to half-squat.
+- Drive: script catch/pop-up phase; catch-balance simulation for rates.
+- Proof: pop-up continuous, no teleport; naive-player catch anchors approx
+  good 78% / exceptional 96% / average 31% / closeout 0% (simulation, method
+  stated); probabilistic, never guaranteed, never impossible on a good wave.
+- Gotchas: rendered wave and gameplay wave are the same equation; no faking.
+
+## Ride: free camera + sustained-look turn + kick-out (Wyatt 2027-01-01)
+- Player: half-squat ride; lower ~1/3 of screen = board + legs/feet, wave arm
+  on the right (right-hander), horizon upper, whitewater behind/left edge.
+  Drag any direction to look around and hold the offset; hold left/right to turn;
+  over-turn to leave the wave.
+- Drive: script ride phase with input assertions; p05-p07 tests
+  (test/p05-sustained-look-turn.test.mjs, test/p06-overturn-kickout.test.mjs,
+  test/p07-swipe-down-ride.test.mjs) drive the full stepSurfer pipeline on a
+  deterministic long wave.
+- Proof: brief look does not turn; sustained look past threshold starts gentle
+  carve; centre stops turn and auto trim resumes; below exit angle never lies
+  down; crossing + centre/release inside the grace cancels exit; sustained
+  over-turn completes kick-out; swipe-down while riding never lies down or
+  sits up. Measured numbers (p05/p06, reported 2027-01-01):
+  - camera-only hold: a ~37 deg lateral look (dx 90 px @ 320 px viewport,
+    steer 0.72) held 0.3 s moves the carve command exactly 0 rad; onset is
+    steerLookOnly 0.6 s (probe: 0.58 s).
+  - gentle carve: command slews at steerSlew 2.2 rad/s (0.037 rad/frame max
+    measured), heading rate peaks ~1.1-1.26 rad/s (cap turnRate 1.4), board
+    follows body (boardYawLag 0.55 s); re-centring slews the command back to
+    < 0.05 rad within 1.1 s and the heading settles to < 0.2 rad/s.
+  - kick-out band: exit angle 2.0 rad = 114.6 deg (owner band 110-130);
+    nose at confirmation ~2.26 rad = 129.5 deg; grace kickoutGrace 0.5 s;
+    saturated hold crosses at ~3.0 s and confirms ~0.5 s later; re-centring
+    0.25 s past the exit angle cancels (overTime resets, ride continues);
+    ends prone behind the crest (kickoutBehind 1.4 m) for manual paddling.
+- Gotchas: framing must hold in portrait too; whitewater must not fill screen.
+  On real fast field waves (peelSpeed ~2 m/s) a saturated over-turn takes
+  ~3 s to cross the exit angle and a rider stalling on the over-turned rail
+  can be caught gently by whitewater (designed end, whitewater catch) just
+  before the nose crosses — the kick-out still works, but the interplay is
+  wave-timing dependent (observed in the p09 probe; layer test uses a clean
+  deterministic wave).
+
+## Swipe-down during ride (camera-only + exit consumption)
+- Player: while standing on the wave, swipe down to look at the deck/feet.
+- Drive: test/p07-swipe-down-ride.test.mjs (fresh swipes x4, 1.5 s hold,
+  held through wave-done exit, held through kick-out exit).
+- Proof: RIDING persists; popUp >= 0.95, sit/pivot = 0; ride line stays
+  shore with trim 0 and targetYaw on the auto line; gaze pitch >= 0.65 rad
+  (deck view) and eases back on release; a swipe held at any gentle exit is
+  consumed (turnDisconnected) so the prone rider never sits up after.
+- Gotchas: pop-up decays over ~2.2 s after the hand-over — prone assertions
+  need a settle window.
+
+## Wave continuity along the ridden trajectory (Wyatt 2027-01-01)
+- Player: rides a wave to its end; the wall never vanishes under them and
+  the closeout whitewater keeps rolling past.
+- Drive: test/p08-wave-continuity-ride.test.mjs (real seeded WaveField,
+  scripted production journey on good + exceptional waves) plus the field
+  level tests in test/wave-continuity.test.mjs.
+- Proof: same rideWave id for every riding frame (no swap), field membership
+  contiguous (no cull), face+foam at the rider > 0.02 every frame, foam jump
+  <= 0.02 and height jump <= 0.05 m per frame under the rider; after the
+  gentle end the closeout whitewater behind the travelling break front keeps
+  running shoreward >= 5 board lengths (2.34 m/board) with gradual decay
+  (late-half foam <= early-half + 0.02) and no single-frame foam jump > 0.02.
+- Gotchas: the foam AT the rider's exit x may already be spent (decay began
+  when the front passed that point earlier) — continuity is measured behind
+  the moving front, not at a stale point.
+
+## Paddle back (manual only)
+- Player: after ride/kick-out, prone paddling back out manually.
+- Drive: script paddle-back phase; test/p09-manual-paddle-back.test.mjs
+  (kick-out, wave-done, weak-glide ends + fresh idle LINEUP).
+- Proof: no automatic paddle-back anywhere; the ride momentum glides out and
+  decays exponentially to a stop (probe: 4.07 -> 0.42 m/s over 4.5 s), the
+  heading never turns back (<= 0.2 rad over a 10-14 s idle), once stopped
+  (speed < 0.1 m/s) the position freezes (drift <= 0.3 m), rider prone; idle
+  LINEUP holds x/z/yaw exactly (0 drift over 20 s); player paddle strokes
+  are the only way to move (>= 1.0 m per 3 s of strokes).
+- Gotchas: any auto-return is a FAIL, however convenient.
+
+## Time of day / night
+- Player: browser clock sets scene; night is moonlight + stars, brightness floor.
+- Drive: `?time=` overrides (noon / sunset / night) + player view.
+- Proof: night readable and beautiful, landmarks not vanished, hint legible,
+  transitions smooth, no drawn sun/clouds per concept.
+- Gotchas: badge ghosting / corner wordmark legibility known open FAILs.
+
+## Performance / mobile
+- Player: opens on mid-range phone, portrait, touch drag only.
+- Drive: build size check + perf harness; real-device check when available.
+- Proof: gzip <= 300KB, first frame <= 2s, 60fps target, quality governor does
+  not oscillate, no page scroll / accidental gestures, backgrounding does not
+  jump time.
+- Gotchas: real-device 60fps not yet verified (gap queue); numbers need method — the repeatable
+  method + pass criteria now live in docs/perf-hillclimb-2027-01-01.md §3/§4 (first-frame marks,
+  4-run device matrix, what one sample is).

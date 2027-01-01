@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
-import { CHASE, createSurfer, stepSurfer, setOutcomeOverride } from "../src/surfer.ts";
+import {
+  BOARD_PROFILES,
+  createSurfer,
+  recommendedTakeoffAngle,
+  stepSurfer,
+  setOutcomeOverride,
+} from "../src/surfer.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 import { createWave, waveCrestZ, waveStartTime } from "../src/wave.ts";
 import { evaluateCatchGates, headingAlignment } from "../src/catch-window.ts";
@@ -16,8 +22,8 @@ const right = () => buildDragFrame(true, 160, 0, 180, VIEW);
 const left = () => buildDragFrame(true, -160, 0, 180, VIEW);
 const idle = () => idleFrame();
 const P = { ...DEFAULT_PARAMS };
-/** Held pull-back frames that sit up + commit the pivot from prone. */
-const HOLD_STEPS = Math.ceil(P.turnHoldProne / DT) + 3;
+/** Pull-back hold frames that sit up and trigger the pivot. */
+const HOLD_STEPS = Math.ceil(P.turnHold / DT) + 3;
 
 function makeWave(arrival = 20) {
   return createWave({
@@ -51,10 +57,10 @@ function makeField(wave) {
 
 /**
  * Scripted surfer run. `plan(t, state)` returns the drag frame for the step
- * at time t; the default plan performs the full hold-based sequence:
- * prone idle -> held pull-back (sit-up -> pivot commit) -> pivot completes
- * into READY -> forward drag starts the catch paddle -> chase -> catch ->
- * ride -> paddle back -> prone lineup.
+ * at time t; the default plan performs the full hold sequence:
+ * prone idle -> pull down and hold 0.8 s (sit up + pivot trigger in one
+ * continuous motion) -> pivot completes into READY -> forward swipe manually
+ * starts the catch paddle -> chase -> catch -> ride -> prone lineup.
  */
 function run({ trigT = 11, until = 60, dt = () => DT, params = P, wave = makeWave(), plan } = {}) {
   const field = makeField(wave);
@@ -88,8 +94,11 @@ function run({ trigT = 11, until = 60, dt = () => DT, params = P, wave = makeWav
         if (pullAt < 0) pullAt = t;
       }
       if (phase === "pull") {
-        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") {
+        if (state.mode === "LINEUP" || state.mode === "TURNING") {
           frame = down(0);
+        } else if (state.mode === "SITTING") {
+          // Keep the pull held on the sit-up beat to trigger the pivot.
+          frame = state.turnDisconnected ? idle() : down(0);
         } else {
           phase = "chase";
         }
@@ -151,7 +160,7 @@ test("prone start: idle LINEUP holds the prone zen pose facing the sea with no d
   assert.ok(Math.abs(r.state.pose.gazeYaw) < 0.01);
 });
 
-test("full sequence: PRONE -> SIT (hold) -> PIVOT -> READY -> manual chase -> RIDING -> prone where the ride ended", () => {
+test("full sequence: PRONE -> SIT (hold beat) -> PIVOT -> READY -> manual chase -> RIDING -> prone where the ride ended", () => {
   const r = run({ trigT: 9, until: 150 });
   const order = ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE", "TAKEOFF", "RIDING", "LINEUP"];
   let last = -1;
@@ -161,9 +170,11 @@ test("full sequence: PRONE -> SIT (hold) -> PIVOT -> READY -> manual chase -> RI
     assert.ok(t > last, `${k} out of order`);
     last = t;
   }
-  // Sit-up lands at the hold threshold; the pivot commits at the full hold.
-  assert.ok(r.at("SITTING") - r.pullAt >= P.sitUpHold - 0.05, "sit-up after the held threshold");
-  assert.ok(r.at("TURNING") - r.pullAt >= P.turnHoldProne - 0.05, "pivot commit at the full hold");
+  // Sit-up is immediate on the down swipe; keeping the pull held still
+  // triggers the pivot on the 0.8 s anticipation beat out of the same motion.
+  assert.ok(r.at("SITTING") - r.pullAt <= 1.5 * DT, "sit-up executes immediately on input");
+  assert.ok(r.at("TURNING") - r.pullAt >= P.turnHold - 0.05, "pivot triggers on the anticipation beat");
+  assert.ok(r.at("TURNING") - r.pullAt <= P.turnHold + 0.1, "no 2.5 s seated stop before the pivot");
   // The pivot completes into READY (no lie-down, no auto chase) and waits.
   assert.ok(r.at("READY") - r.at("TURNING") > 2 && r.at("READY") - r.at("TURNING") < 4.5, "pivot duration");
   assert.ok(r.at("LIE_DOWN") > r.at("READY"), "the chase waits for the player");
@@ -203,17 +214,27 @@ test("auto chase continues hands-free after release and catch window fires on th
   const late = ch[Math.min(ch.length - 1, 100)];
   assert.ok(late.state.locomotion.speed > early.state.locomotion.speed + 0.4, "speed ramps up hands-free");
   assert.ok(late.state.locomotion.z > early.state.locomotion.z + 0.5, "advances toward shore");
-  // Auto chase adds only a slight shoulder-ward line bias, not a turn away.
+  // Auto chase applies the funboard reef profile takeoff angle toward the
+  // right-hander's wave side (15 deg, capped at 30 deg), never turning away.
+  const profileAngle = recommendedTakeoffAngle(P.peelDir, P);
+  assert.ok(Math.abs(profileAngle - (15 * Math.PI) / 180) < 1e-9, `profile takeoff ${profileAngle}`);
   const yawOff = wrapAngle(late.state.locomotion.yaw - Math.PI);
-  assert.ok(yawOff > 0.05 && yawOff <= CHASE.shoulderAssist + 0.03, `slight shoulder assist heading ${yawOff.toFixed(3)}`);
+  assert.ok(
+    Math.abs(yawOff - profileAngle) < 0.03,
+    `chase heading settles on the profile takeoff angle (${yawOff.toFixed(3)} vs ${profileAngle.toFixed(3)})`,
+  );
+  assert.ok(Math.abs(late.state.chaseAngle - profileAngle) < 1e-9, "state carries the auto profile angle");
   assert.ok(r.at("TAKEOFF") > 0 && r.at("RIDING") > 0, "caught the wave");
   assert.ok(r.ridePop > 0.9, `standing pop-up ${r.ridePop}`);
 });
 
-test("angled chase left/right: signed angle cap, gaze over the same shoulder, release keeps the line", () => {
+test("chase swipe left/right: head look-back only, board stays on the auto profile line", () => {
   const params = { ...P };
-  const maxAngle = params.chaseAngleMax;
   const maxYaw = params.glanceMaxYaw;
+  const profileAngle = recommendedTakeoffAngle(params.peelDir, params);
+  const profileCap = (BOARD_PROFILES.funboard.reef.maxTakeoffAngleDeg * Math.PI) / 180;
+  assert.ok(Math.abs(profileAngle - (BOARD_PROFILES.funboard.reef.recommendedTakeoffAngleDeg * Math.PI) / 180) < 1e-9);
+  assert.ok(Math.abs(profileAngle) <= profileCap + 1e-9, "profile recommendation stays under the 30 deg cap");
   const field = makeField(makeWave());
   // Get into CHASE with the wave still far (trigger early, no catch yet).
   const startChase = () => {
@@ -226,7 +247,8 @@ test("angled chase left/right: signed angle cap, gaze over the same shoulder, re
       let frame = idle();
       if (phase === "wait" && t >= 7) phase = "pull";
       if (phase === "pull") {
-        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
+        if (state.mode === "LINEUP" || state.mode === "TURNING") frame = down(0);
+        else if (state.mode === "SITTING") frame = state.turnDisconnected ? idle() : down(0);
         else phase = "chase";
       }
       if (phase === "chase") {
@@ -248,34 +270,36 @@ test("angled chase left/right: signed angle cap, gaze over the same shoulder, re
   };
   const r = startChase();
   assert.equal(r.state.mode, "CHASE");
-  // Right drag: positive angle capped, gaze further over the right shoulder.
-  assert.ok(Math.abs(r.state.chaseAngle - maxAngle) < 1e-6, `chaseAngle ${r.state.chaseAngle}`);
+  // Right swipe: board line stays on the automatic profile angle (not manual).
+  assert.ok(Math.abs(r.state.chaseAngle - profileAngle) < 1e-6, `chaseAngle ${r.state.chaseAngle}`);
   const boardAngle = wrapAngle(r.state.locomotion.yaw - Math.PI);
   const gazeAngle = wrapAngle(r.state.pose.gazeYaw - Math.PI);
-  const glanceTarget = wrapAngle(r.state.pose.gazeYaw - (Math.PI + r.state.chaseAngle));
-  const glanceRel = wrapAngle(r.state.pose.gazeYaw - r.state.locomotion.yaw);
-  assert.ok(boardAngle > 0.2, `board angled right ${boardAngle}`);
+  assert.ok(Math.abs(boardAngle - profileAngle) < 0.05, `board stays on profile line ${boardAngle}`);
   assert.ok(gazeAngle > boardAngle + 0.3, `gaze ${gazeAngle} leads the board ${boardAngle}`);
-  assert.ok(Math.abs(glanceTarget) <= maxYaw + 1e-6, `head glance capped ${glanceTarget}`);
-  assert.ok(glanceRel > 0 && glanceRel <= maxYaw + 0.35, `gaze leads the slower board ${glanceRel}`);
+  // Head glance is relative to the board line and capped at glanceMaxYaw.
+  const glanceRel = wrapAngle(r.state.pose.gazeYaw - r.state.locomotion.yaw);
+  assert.ok(glanceRel > 0 && glanceRel <= maxYaw + 0.35, `gaze looks back over the shoulder ${glanceRel}`);
   // Board angle + capped glance looks almost straight back over the shoulder.
   assert.ok(gazeAngle > 2.2 && gazeAngle < Math.PI, `looks back over the right shoulder ${gazeAngle}`);
-  // Release: board keeps its committed angle, gaze eases forward toward the board line.
+  // Release: board keeps the profile line, gaze eases back toward it.
   {
     let state = r.state;
     let t = r.t;
-    let gazeStart = Math.abs(wrapAngle(state.pose.gazeYaw - state.locomotion.yaw));
+    const gazeStart = Math.abs(wrapAngle(state.pose.gazeYaw - state.locomotion.yaw));
     for (let i = 0; i < 36; i++) {
       state = stepSurfer(state, idle(), DT, t, field, params).state;
       t += DT;
     }
     const keptAngle = wrapAngle(state.locomotion.yaw - Math.PI);
     assert.equal(state.mode, "CHASE");
-    assert.ok(Math.abs(state.chaseAngle - maxAngle) < 1e-6, "angle kept after release");
-    assert.ok(keptAngle > 0.45, `board keeps angled line ${keptAngle}`);
+    assert.ok(Math.abs(state.chaseAngle - profileAngle) < 1e-6, "profile angle kept after release");
+    assert.ok(Math.abs(keptAngle - profileAngle) < 0.05, `board keeps profile line ${keptAngle}`);
     const gazeGap = Math.abs(wrapAngle(state.pose.gazeYaw - state.locomotion.yaw));
     assert.ok(gazeGap < gazeStart - 0.3, `gaze eases back toward the board line ${gazeGap} < ${gazeStart}`);
-    // Opposite drag reverses the angle and the gaze side.
+    // Opposite (left) swipe only looks back over the left shoulder: the board
+    // heading and profile angle are untouched (no reversal, no turn).
+    const beforeYaw = state.locomotion.yaw;
+    const beforeGlance = state.pose.glanceYaw;
     let t2 = t;
     let rev = state;
     for (let i = 0; i < 126; i++) {
@@ -283,16 +307,24 @@ test("angled chase left/right: signed angle cap, gaze over the same shoulder, re
       t2 += DT;
     }
     assert.equal(rev.mode, "CHASE");
-    assert.ok(rev.chaseAngle < -maxAngle + 1e-6, `reversed angle ${rev.chaseAngle}`);
-    assert.ok(wrapAngle(rev.locomotion.yaw - Math.PI) < -0.2, `board yaw reverses ${wrapAngle(rev.locomotion.yaw - Math.PI)}`);
+    assert.ok(Math.abs(rev.chaseAngle - profileAngle) < 1e-6, `swipe left does not change angle ${rev.chaseAngle}`);
     assert.ok(
-      wrapAngle(rev.pose.gazeYaw - Math.PI) < wrapAngle(rev.locomotion.yaw - Math.PI) - 0.2,
-      "gaze over the left shoulder",
+      Math.abs(wrapAngle(rev.locomotion.yaw - beforeYaw)) < 0.02,
+      `board heading stays put on left look-back (${wrapAngle(rev.locomotion.yaw - beforeYaw).toFixed(4)} rad)`,
+    );
+    assert.ok(wrapAngle(rev.pose.gazeYaw - Math.PI) < wrapAngle(rev.locomotion.yaw - Math.PI) - 0.2,
+      "gaze looks back over the left shoulder");
+    assert.ok(rev.pose.glanceYaw < beforeGlance - 0.5, "head glance flips side with the swipe");
+    // Body follows the board, never the glance.
+    assert.ok(
+      Math.abs(wrapAngle(rev.pose.bodyYaw - rev.locomotion.yaw)) < 0.05,
+      "body stays aligned with the board line, not the glance",
     );
   }
 });
 
-test("angled chase: left/right swipe catches the wave on the angled line", () => {
+test("chase left/right look-back: swipe catches on the automatic profile line for both directions", () => {
+  const expected = recommendedTakeoffAngle(P.peelDir, P);
   for (const [name, drag] of [["right", right], ["left", left]]) {
     let state = createSurfer();
     let t = 0;
@@ -304,9 +336,10 @@ test("angled chase: left/right swipe catches the wave on the angled line", () =>
     const field = makeField(makeWave());
     for (let i = 0; i < 60 * 25; i++) {
       let frame = idle();
-      if (phase === "wait" && t >= 12) phase = "turn";
+      if (phase === "wait" && t >= 13.7) phase = "turn";
       if (phase === "turn") {
-        if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
+        if (state.mode === "LINEUP" || state.mode === "TURNING") frame = down(0);
+        else if (state.mode === "SITTING") frame = state.turnDisconnected ? idle() : down(0);
         else phase = "chase";
       }
       if (phase === "chase") {
@@ -326,8 +359,11 @@ test("angled chase: left/right swipe catches the wave on the angled line", () =>
       if (state.mode === "RIDING" && pop > 0.9) break;
     }
     assert.ok(caught, `${name}: caught the wave`);
-    assert.equal(Math.sign(angleAtTakeoff), name === "right" ? 1 : -1, `${name}: signed angle at takeoff`);
-    assert.ok(Math.abs(angleAtTakeoff) > 0.6, `${name}: angled heading at takeoff ${angleAtTakeoff}`);
+    assert.ok(
+      Math.abs(angleAtTakeoff - expected) < 1e-6,
+      `${name}: board stayed on the auto profile line at takeoff ${angleAtTakeoff}`,
+    );
+    assert.ok(angleAtTakeoff > 0, `${name}: right-hander takeoff angles right`);
     assert.ok(pop > 0.9, `${name}: standing pop-up`);
   }
 });
@@ -361,7 +397,8 @@ test("abort: pulling down during the chase turns back seaward and returns to sit
     let frame = idle();
     if (phase === "wait" && t >= 7) phase = "pull";
     if (phase === "pull") {
-      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") frame = down(0);
+      if (state.mode === "LINEUP" || state.mode === "TURNING") frame = down(0);
+      else if (state.mode === "SITTING") frame = state.turnDisconnected ? idle() : down(0);
       else phase = "chase";
     }
     if (phase === "chase") {
@@ -430,7 +467,7 @@ test("too late: gentle wipeout (no penalty), then prone where the water left the
   assert.equal(r.state.locomotion.speed, 0, "no drift after recovery");
 });
 
-test("preset angle: left/right drag during the seated turn pre-sets the takeoff side", () => {
+test("turn swipe never presets a manual line; chase auto-applies the profile angle", () => {
   const field = makeField(makeWave());
   let state = createSurfer();
   let t = 0;
@@ -439,16 +476,19 @@ test("preset angle: left/right drag during the seated turn pre-sets the takeoff 
   let angleDuringTurn = 0;
   let yawAtLieDown = null;
   let chaseStartT = 0;
+  const expected = recommendedTakeoffAngle(P.peelDir, P);
   for (let i = 0; i < 60 * 34; i++) {
     let frame = idle();
     if (phase === "wait" && t >= 4) phase = "pull";
     if (phase === "pull") {
-      if (state.mode === "LINEUP" || state.mode === "SITTING" || state.mode === "TURNING") {
+      if (state.mode === "LINEUP" || state.mode === "TURNING") {
         frame = buildDragFrame(true, 80, 200, 180, VIEW); // pull down-right
-        if (state.mode === "TURNING" && state.locomotion.yaw > 1.5) angleDuringTurn = state.chaseAngle;
+      } else if (state.mode === "SITTING") {
+        frame = state.turnDisconnected ? idle() : buildDragFrame(true, 80, 200, 180, VIEW);
       } else {
         phase = "chase";
       }
+      if (state.mode === "TURNING" && state.locomotion.yaw > 1.5) angleDuringTurn = state.chaseAngle;
     }
     if (phase === "chase") {
       if (state.mode === "READY") frame = up();
@@ -463,10 +503,12 @@ test("preset angle: left/right drag during the seated turn pre-sets the takeoff 
     if (sawChase && t - chaseStartT > 2.0) break;
     t += DT;
   }
-  assert.ok(angleDuringTurn > 0.5, `angle pre-set during the turn ${angleDuringTurn}`);
-  assert.ok(Math.abs(angleDuringTurn - P.chaseAngleMax) < 1e-6);
-  // The board heading after the turn commits to the pre-set side (not straight to shore).
-  assert.ok(wrapAngle(state.locomotion.yaw - Math.PI) > 0.45, `chase heading keeps the pre-set side ${state.locomotion.yaw}`);
+  assert.equal(angleDuringTurn, 0, "sideways drag during the seated turn does not set a manual angle");
+  // The chase applies the profile takeoff angle automatically and the board
+  // heading settles on that line, independent of the sideways drag offset.
+  assert.ok(Math.abs(state.chaseAngle - expected) < 1e-9, `auto profile angle ${state.chaseAngle}`);
+  assert.ok(Math.abs(wrapAngle(state.locomotion.yaw - Math.PI) - expected) < 0.05,
+    `chase heading on auto profile angle ${wrapAngle(state.locomotion.yaw - Math.PI)}`);
   assert.ok(yawAtLieDown !== null, "lie-down reached");
   assert.ok(Math.abs(wrapAngle(yawAtLieDown - Math.PI)) < 0.1, "turn itself finishes straight at the shore line");
 });

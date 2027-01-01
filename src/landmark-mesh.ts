@@ -13,8 +13,10 @@ import {
   landmarkColor,
   landmarkNight,
   landmarkPlacements,
+  pierLayout,
   shoreBuildingLayout,
   shoreNightLights,
+  type PierSpec,
 } from "./landmarks.ts";
 import { range, rngFromSeed } from "./rng.ts";
 
@@ -319,6 +321,54 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
   add(land, materials.land);
   add(buildings, materials.building);
   add(palms, materials.palm);
+  // Timber pier on the right side of the shore: a focal silhouette running
+  // out over the water, with warm lanterns at night.
+  group.add(buildPier(pierLayout(shoreDistance, shoreSize), lightsOut));
+  return group;
+}
+
+/** Timber pier: deck slab, paired pilings to the seabed, lantern posts. */
+function buildPier(spec: PierSpec, lightsOut: Builder): THREE.Group {
+  const b = new Builder();
+  const len = spec.zStart - spec.zEnd;
+  const deckH = 0.45;
+  // Deck slab: one long box from the sand out over the water, with a thin
+  // darker edge band on the seaward face so the tip reads at distance.
+  b.box(spec.x, spec.deckY - deckH, (spec.zStart + spec.zEnd) / 2, spec.deckW, deckH, len);
+  // Paired pilings under each station, from deck down to below the surface.
+  const pW = 0.42;
+  for (const pz of spec.pilingZs) {
+    const half = spec.deckW / 2 - pW;
+    b.box(spec.x - half, -1.2, pz, pW, spec.deckY + 1.2, pW);
+    b.box(spec.x + half, -1.2, pz, pW, spec.deckY + 1.2, pW);
+  }
+  // Handrail posts along both edges (skip near the lantern stations).
+  const postH = 0.9;
+  for (const pz of spec.pilingZs) {
+    if (spec.lanterns.some((l) => Math.abs(l.z - pz) < 3)) continue;
+    const half = spec.deckW / 2 - 0.25;
+    b.box(spec.x - half, spec.deckY, pz, 0.16, postH, 0.16);
+    b.box(spec.x + half, spec.deckY, pz, 0.16, postH, 0.16);
+  }
+  // Lantern posts: slim mast up from the deck edge with a small cross arm.
+  for (const l of spec.lanterns) {
+    const mastH = l.y - spec.deckY;
+    b.box(l.x, spec.deckY, l.z, 0.16, mastH, 0.16);
+    // Lantern pane quad into the shared night-lights geometry.
+    const w = 0.5;
+    const h = 0.45;
+    lightsOut.quad(
+      [l.x - w / 2, l.y - h / 2, l.z - 0.3],
+      [l.x + w / 2, l.y - h / 2, l.z - 0.3],
+      [l.x + w / 2, l.y + h / 2, l.z - 0.3],
+      [l.x - w / 2, l.y + h / 2, l.z - 0.3],
+      l.color,
+    );
+  }
+  const mesh = new THREE.Mesh(b.build(), materials.pier);
+  mesh.frustumCulled = false;
+  const group = new THREE.Group();
+  group.add(mesh);
   return group;
 }
 
@@ -406,6 +456,7 @@ const materials = {
   land: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
   building: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
   palm: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  pier: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   headland: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   headlandMid: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   headlandBack: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
@@ -515,6 +566,9 @@ export function createLandmarkField(): LandmarkField {
       setColor(materials.sand, LANDMARK_BASE.sand, p.shore.distance + 2, palette, haze);
       setColor(materials.palm, LANDMARK_BASE.palm, p.shore.distance + 10, palette, haze, LANDMARK_BASE.nightPalm);
       setColor(materials.building, LANDMARK_BASE.building, p.shore.distance + 24, palette, haze, LANDMARK_BASE.nightBuilding);
+      // The pier sits at the shoreline reaching a little seaward: slightly
+      // nearer than the sand, so it keeps a touch more clarity than the beach.
+      setColor(materials.pier, LANDMARK_BASE.pier, p.shore.distance - 6, palette, haze, LANDMARK_BASE.nightBuilding);
       // The land band sits behind the coast so it stays hazier/lighter at night,
       // giving buildings and palms a readable dark silhouette against it.
       setColor(materials.land, LANDMARK_BASE.land, p.shore.distance + 42, palette, haze, LANDMARK_BASE.nightLand);

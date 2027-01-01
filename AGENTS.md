@@ -89,3 +89,44 @@ Keep working through milestones without waiting to be told: dispatch next slice 
 
 ## Kimi ban (owner, 2026-12-31)
 Kimi is permanently fired from this project. Never dispatch Kimi models again; use DeepSeek / GLM / Hy free models.
+
+## Swarm verification discipline (adapted from cursor/plugins pstack, MIT, 2027-01-01 Wyatt)
+Adapted, not installed: pstack targets Cursor/Claude Code with paid model routing; here the same
+playbooks run on free GLM/DeepSeek/Hy across two WorkBuddy accounts. Lucy owns verdicts, never
+the code: nothing merges on the author's own claim.
+- **Interrogate (cross-model adversarial review)**: for any non-trivial logic slice, a different
+  model family than the author tries to break it (GLM-authored -> DeepSeek/Hy reviewer and vice
+  versa). A finding survives only when a run proves it: failing test, repro script, or command
+  output vs the intent. Style/naming/speculative risks are dropped. No verified findings is a
+  valid result. Reviewer reports only; fixes go back to an owner slice.
+- **Arena (visual/no-unique-answer work)**: same brief to 2-3 candidates (different models or
+  directions), rubric of 3-6 gradeable criteria written BEFORE dispatch (candidates see only the
+  task), Lucy scores criterion-by-criterion from the player view, picks a base, grafts 1-2 best
+  parts from losers by hand. Wild divergence = brief was under-specified: reframe, do not average.
+- **Verification feature map**: `docs/verification-feature-map.md` is the maintained proof map.
+  Every feature lists how a player reaches it, how the ?tune script / harness drives it, and the
+  observable end state that proves it. A proof that drives one convenient entry point is
+  incomplete when the map lists others. Never weaken a journey to make it pass; record the
+  blocker in Gotchas. New feature = new map entry in the same slice.
+- **Hillclimb (metric work)**: fps, gzip size, catch-rate, first-frame: baseline first, one
+  hypothesis at a time, before/after numbers with method (sample count, what one sample is).
+  A number without its method does not count.
+- **Correct (encode lessons in structure)**: a mistake class that happens twice gets fixed at
+  the highest level that works: architecture > types > lint/CI check whose error names the fix >
+  test > docs last. Prove the new check fails on a real past mistake. Rule table below pairs
+  each rule with what enforces it; a rule nothing enforces is a repeat waiting to happen.
+
+| Rule | Enforced by |
+|---|---|
+| Swarm checked/collected without Wyatt chasing | cron `inwave-swarm-30m` every 30m (not in-chat intention) |
+| Script test runs first, real-time, no step skipping | ?tune harness gate before typecheck/full suite in cron + merge checklist |
+| Post-pop-up: sustained look turns, brief look does not, over-turn kick-out only | movement assertions in script harness (thresholds reported) |
+| No production deploy without Wyatt playtest gate | preview-only deploy in cron hard constraints |
+| Free models only, Kimi banned, paid needs Wyatt | cron hard constraints + dispatch brief model line |
+| Agents do not screenshot-iterate (max 1 final) | brief template; Lucy player-view acceptance after merge |
+
+## Wave continuity (Wyatt, 2027-01-01)
+The wave the player is riding must never suddenly disappear. A wave continues along its arm; when it ends it closes out into whitewater that keeps travelling a visible distance, decaying gradually. Ride end = wave energy spent into whitewater, never a vanishing wall. Assertions: ridden wave face persists while riding; closeout produces whitewater segment continuing >= several board lengths with gradual decay; no frame where wave geometry pops out of existence.
+
+## Wave module architecture (Wyatt 2027-01-01 13:39-13:53)
+Each wave is an independent long-strip module advancing shoreward with internal state (swell rise -> steepen -> break/peel along arm -> closeout whitewater -> dissipate). Width is core: long clean reef wall, defined peak, whitewater at one end, unbroken face/shoulder extending far (reference photos Wyatt sent); never a short mound. Arm sections vary in steepness/peel speed. Peel point is core state; rider matches/binds to a wave + position relative to peel point (pocket/shoulder/tail reactions differ), motion driven by wave state, camera rig in wave frame (riding camera redesign). Exits in wave frame: kick-out, shoulder fade, whitewater gentle end. Set generation is two-level random: set baseline params (height/period/direction/width/peel), waves in set vary small around baseline, lull between sets, next set new baseline. Intervals longer than current. FIRST set on game open is a fixed good set for testing. Incremental strangler refactor: keep render/foam/catch anchors, replace wave definition + rider binding stepwise, tests green each step, preview always playable.

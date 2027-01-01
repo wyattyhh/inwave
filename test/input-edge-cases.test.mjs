@@ -481,6 +481,22 @@ test("edge: very long holds stay bounded and settle without drift", () => {
   assert.deepEqual(stepIntent(jumped, hold, -1), jumped);
 });
 
+test("edge: a down swipe is classified on the very first move sample (no ramp)", () => {
+  withDom(({ clock, el }) => {
+    const drag = new PointerDrag(el);
+    el.emit("pointerdown", ev(1, 160, 400));
+    clock.t += 16;
+    el.emit("pointermove", ev(1, 160, 520)); // 120 px straight down
+    const f = drag.sample();
+    assert.equal(f.active, true);
+    assert.equal(f.action, "turn", "down swipe is a turn on the first sample");
+    assert.ok(Math.abs(f.dy - 120) < 1e-9, `raw offset applied immediately ${f.dy}`);
+    assert.ok(f.distance > 0.3, `distance reflects the swipe immediately ${f.distance}`);
+    el.emit("pointerup", ev(1, 160, 520, { buttons: 0 }));
+    drag.dispose();
+  });
+});
+
 test("edge: holding a drag still converges to the pointer and settles speed", () => {
   withDom(({ clock, el }) => {
     const drag = new PointerDrag(el);
@@ -564,64 +580,68 @@ test("edge: diagonal cone boundaries are exact and mirror-symmetric", () => {
   assert.ok(tiny.distance > 0 && tiny.distance <= 1);
 });
 
-// --- 7. hold thresholds: release timing decides sit-up vs pivot commit ----
+// --- 7. new turn scheme: one continuous pull-back hold = sit up -> pivot ---
 
 test("edge: release timing on the held pull decides nothing / sitting / pivot", () => {
   withDom(({ clock, el }) => {
     const drag = new PointerDrag(el);
-    const HOLD = (steps, expect) => {
-      let state = createSurfer();
-      let t = 0;
+    const DT_LOCAL = 1 / 60;
+    let state = createSurfer();
+    let t = 0;
+    const stepWith = (frame) => {
+      state = stepSurfer(state, frame, DT_LOCAL, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
+      t += DT_LOCAL;
+    };
+    const swipe = (steps) => {
       el.emit("pointerdown", ev(1, 160, 300));
       clock.t += 16;
       el.emit("pointermove", ev(1, 160, 500));
       for (let i = 0; i < steps; i++) {
         clock.t += 16.7;
-        state = stepSurfer(state, drag.sample(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-        t += DT;
+        stepWith(drag.sample());
       }
       el.emit("pointerup", ev(1, 160, 500, { buttons: 0 }));
       const releaseFrame = drag.sample();
       assert.equal(releaseFrame.active, false);
       assert.equal(releaseFrame.released, true);
       assert.equal(drag.sample().released, false, "release edge reported once");
-      state = stepSurfer(state, releaseFrame, DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-      t += DT;
-      let settled = state;
-      for (let i = 0; i < 240; i++) {
-        settled = stepSurfer(settled, idleFrame(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-        t += DT;
-        if (settled.mode === "TURNING") break;
-      }
-      assert.equal(
-        settled.mode === "TURNING" ? "TURNING" : settled.mode,
-        expect,
-        `held ${steps} frames`,
-      );
-      return settled;
+      stepWith(releaseFrame);
     };
+    const holdSteps = Math.ceil(DEFAULT_PARAMS.turnHold / DT_LOCAL);
 
-    // Short flick (< sit-up hold): nothing happens, the surfer stays prone.
-    const flick = HOLD(12, "LINEUP");
-    assert.ok(flick.pose.sit < 0.4, `stays prone ${flick.pose.sit}`);
-    assert.ok(Math.abs(flick.locomotion.yaw) < 0.05, "no accidental yaw");
+    // Short flick/swipe down: the body action executes immediately and the
+    // surfer stays sitting facing the sea on release (no slow hold ramp).
+    const flickSteps = Math.max(1, Math.floor(holdSteps / 4));
+    swipe(flickSteps);
+    assert.equal(state.mode, "SITTING", "short flick sits up immediately");
+    assert.ok(state.pose.sit > 0.99, `sits up immediately ${state.pose.sit}`);
+    assert.ok(Math.abs(state.locomotion.yaw) < 0.05, "no accidental yaw");
 
-    // Hold past the sit-up threshold, release before the pivot commit:
-    // stays sitting facing the sea.
-    const sitSteps = Math.ceil(DEFAULT_PARAMS.sitUpHold / DT) + 6;
-    const sitting = HOLD(sitSteps, "SITTING");
-    assert.ok(sitting.pose.sit > 0.7, `sits up ${sitting.pose.sit}`);
-    assert.ok(Math.abs(sitting.locomotion.yaw) < 0.05, "no turn from a released sit-up");
+    // Swipe down and release before the pivot commit: stays sitting facing the sea.
+    swipe(holdSteps - 2);
+    assert.equal(state.mode, "SITTING", "release before turnHold stays sitting");
+    for (let i = 0; i < 60; i++) stepWith(idleFrame());
+    assert.equal(state.mode, "SITTING", "sitting is stable after release");
+    assert.ok(state.pose.sit > 0.7, `sits up ${state.pose.sit}`);
+    assert.ok(Math.abs(state.locomotion.yaw) < 0.05, "no turn from a released sit-up");
 
-    // Hold the full prone threshold: the pivot commits and always completes
-    // into READY facing shore (release no longer matters after the commit).
-    const fullSteps = Math.ceil(DEFAULT_PARAMS.turnHoldProne / DT) + 6;
-    const committed = HOLD(fullSteps, "TURNING");
-    let t = 0;
-    let ready = committed;
+    // Keep holding past the 0.8 s anticipation: the pivot triggers fluidly
+    // and always completes into READY facing shore (release no longer matters
+    // after the trigger).
+    el.emit("pointerdown", ev(1, 160, 300));
+    clock.t += 16;
+    el.emit("pointermove", ev(1, 160, 500));
+    for (let i = 0; i < holdSteps + 3; i++) {
+      clock.t += 16.7;
+      stepWith(drag.sample());
+    }
+    el.emit("pointerup", ev(1, 160, 500, { buttons: 0 }));
+    stepWith(drag.sample());
+    assert.equal(state.mode, "TURNING", "triggered pivot ignores release");
+    let ready = state;
     for (let i = 0; i < 600 && ready.mode !== "READY"; i++) {
-      ready = stepSurfer(ready, idleFrame(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-      t += DT;
+      ready = stepSurfer(ready, idleFrame(), DT_LOCAL, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
+      t += DT_LOCAL;
     }
     assert.equal(ready.mode, "READY", "committed pivot completes into READY");
     assert.ok(Math.abs(ready.locomotion.yaw - Math.PI) < 0.05, `faces shore ${ready.locomotion.yaw}`);
@@ -630,44 +650,38 @@ test("edge: release timing on the held pull decides nothing / sitting / pivot", 
 });
 
 test("edge: a consumed gesture never re-triggers; fresh drags do", () => {
-  // After the pivot commits, holding down keeps READY waiting (the gesture is
-  // consumed); release + forward starts the chase; release + pull-back in
-  // READY turns back around.
+  // After the pivot triggers and completes, holding down keeps READY waiting
+  // (the gesture is consumed); release + forward starts the chase manually.
   let state = createSurfer();
   let t = 0;
   const down = () => buildDragFrame(true, 0, 200, 180, VIEW);
   const up = () => buildDragFrame(true, 0, -200, 180, VIEW);
   const still = () => idleFrame();
-  const holdSteps = Math.ceil(DEFAULT_PARAMS.turnHoldProne / DT) + 6;
-  for (let i = 0; i < holdSteps; i++) {
-    state = stepSurfer(state, down(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
+  const step = (frame) => {
+    state = stepSurfer(state, frame, DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
     t += DT;
-  }
+  };
+  const holdSteps = Math.ceil(DEFAULT_PARAMS.turnHold / DT) + 3;
+  // One continuous held pull sits up on the beat and triggers the pivot.
+  for (let i = 0; i < holdSteps; i++) step(down());
   assert.equal(state.mode, "TURNING");
   let sawReady = false;
   for (let i = 0; i < 600 && !sawReady; i++) {
-    state = stepSurfer(state, down(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-    t += DT;
+    step(down());
     if (state.mode === "READY") sawReady = true;
   }
   assert.ok(sawReady, "pivot completed while still holding");
   assert.equal(state.mode, "READY");
   // The consumed gesture keeps READY waiting: holding down never re-triggers.
   for (let i = 0; i < 120; i++) {
-    state = stepSurfer(state, down(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-    t += DT;
+    step(down());
     assert.equal(state.mode, "READY", "the consumed hold never re-triggers");
   }
-  // Release, then forward: the chase starts.
-  state = stepSurfer(state, still(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-  t += DT;
-  state = stepSurfer(state, up(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-  t += DT;
+  // Release, then forward: the chase starts manually.
+  step(still());
+  step(up());
   assert.equal(state.mode, "LIE_DOWN", "forward drag starts the chase");
   // Release mid-lie-down: the chase keeps running hands-free.
-  for (let i = 0; i < 120; i++) {
-    state = stepSurfer(state, still(), DT, t, EMPTY_FIELD, DEFAULT_PARAMS).state;
-    t += DT;
-  }
+  for (let i = 0; i < 120; i++) step(still());
   assert.equal(state.mode, "CHASE");
 });

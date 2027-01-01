@@ -154,13 +154,25 @@ test("fresh pull-down aborts LIE_DOWN / CHASE into TURNING; consumed pull keeps 
   }
 });
 
-test("manual states respond to every input sector; hold-gated transitions stay with the orchestrator", () => {
+test("manual states respond to every input sector; swipe-down sits up and hold-gated pivot stays with the orchestrator", () => {
   const clean = { turnDisconnected: false, takeoff: false };
   for (const prev of ["LINEUP", "POSITIONING", "PADDLE"]) {
     assert.equal(resolveState(prev, { ...clean, action: "paddle" }), "PADDLE");
     assert.equal(resolveState(prev, { ...clean, action: "positioning" }), "POSITIONING");
-    // A lone down drag never turns the board: the pivot commit is a hold.
-    assert.equal(resolveState(prev, { ...clean, action: "turn" }), "LINEUP");
+    // A down swipe/drag sits the prone surfer up immediately; the board turn
+    // itself stays hold-gated with acceleration inertia.
+    assert.equal(resolveState(prev, { ...clean, action: "turn" }), "SITTING");
+    assert.equal(
+      resolveState(prev, { action: "turn", turnDisconnected: true, takeoff: false }),
+      "LINEUP",
+      "a consumed pull never re-triggers the sit-up",
+    );
+    // A consumed down gesture keeps the surfer prone idle.
+    assert.equal(
+      resolveState(prev, { action: "turn", turnDisconnected: true, takeoff: false }),
+      "LINEUP",
+      "consumed down gesture stays prone idle",
+    );
     assert.equal(resolveState(prev, { ...clean, action: "idle" }), "LINEUP");
   }
   for (const ctx of CONTEXTS.filter((c) => !c.takeoff)) {
@@ -173,7 +185,7 @@ test("manual states respond to every input sector; hold-gated transitions stay w
   }
   assert.equal(resolveState("SITTING", { ...clean, action: "paddle" }), "PADDLE", "sitting + forward lies back down");
   assert.equal(resolveState("SITTING", { ...clean, action: "positioning" }), "POSITIONING");
-  assert.equal(resolveState("SITTING", { ...clean, action: "turn" }), "SITTING", "pivot commit is hold-gated");
+  assert.equal(resolveState("SITTING", { ...clean, action: "turn" }), "SITTING", "pivot trigger is hold-gated");
   assert.equal(resolveState("READY", { ...clean, action: "paddle" }), "LIE_DOWN", "forward drag starts the chase");
   assert.equal(resolveState("READY", { ...clean, action: "positioning" }), "READY", "sideways only fine-tunes the angle");
   assert.equal(
@@ -213,17 +225,24 @@ test("angle helpers stay well-defined across the +/-PI branch cut", () => {
 
 test("watchdog paths: hold commit, TURNING, LIE_DOWN and CHASE always exit within bounded time", () => {
   let state = createSurfer();
-  // Holding the pull sits up, then commits the pivot.
+  // A down swipe sits up immediately, then holding commits the pivot out of
+  // the same continuous motion at turnHold.
   const sat = runUntil(state, down(), (s) => s.mode === "SITTING", 120);
-  assert.equal(sat.reached, true, "the sit-up hold threshold is reachable");
+  assert.equal(sat.reached, true, "a down swipe sits the surfer up");
+  assert.equal(sat.steps, 1, "the sit-up body action is immediate on input");
+  assert.equal(sat.state.turnDisconnected, false, "the same held gesture continues");
   const committed = runUntil(sat.state, down(), (s) => s.mode === "TURNING", 240, sat.t);
-  assert.equal(committed.reached, true, "the pivot hold threshold is reachable");
+  assert.equal(committed.reached, true, "keeping the pull held triggers the pivot");
   const completed = runUntil(committed.state, down(), (s) => s.mode !== "TURNING", 600, committed.t);
   assert.equal(completed.reached, true, "committed pivot watchdog reaches completion");
   assert.equal(completed.state.mode, "READY");
 
-  // READY waits forever on idle, and only a forward drag starts the chase.
-  const waiting = runUntil(completed.state, idle(), (s) => s.mode !== "READY", 240, completed.t);
+  // READY waits forever on idle, auto-lies prone out of the seated pivot,
+  // and only a forward drag starts the chase.
+  const lying = runUntil(completed.state, idle(), (s) => s.pose.sit < 0.15, 240, completed.t);
+  assert.equal(lying.reached, true, "READY auto-lies prone without input");
+  assert.equal(lying.state.mode, "READY", "auto-lie stays in READY");
+  const waiting = runUntil(lying.state, idle(), (s) => s.mode !== "READY", 240, lying.t);
   assert.equal(waiting.reached, false, "no auto chase from READY");
   const lie = runUntil(completed.state, up(), (s) => s.mode === "LIE_DOWN", 4, completed.t);
   assert.equal(lie.reached, true, "forward drag starts the lie-down");
@@ -264,15 +283,17 @@ test("watchdog paths: hold commit, TURNING, LIE_DOWN and CHASE always exit withi
   const back = runUntil(aborted.state, down(), (s) => s.mode === "SITTING", 600, aborted.t);
   assert.equal(back.reached, true, "abort turn-back completes into SITTING");
 
-  // Drag-up during the committed pivot aborts the pull and returns to sitting.
+  // Once the pivot is triggered it cannot be interrupted: drag-up, drag-down
+  // or idle mid-pivot all keep turning to shore and complete into READY.
   let mid = createSurfer();
-  mid = runUntil(mid, down(), (s) => s.mode === "TURNING", 300).state;
-  mid = runUntil(mid, down(), (s) => s.locomotion.yaw > 0.3, 120).state;
-  const turnAbort = step(mid, up(), 1);
-  assert.equal(turnAbort.state.mode, "TURNING");
-  assert.equal(turnAbort.state.turnBack, true);
-  const backFromMid = runUntil(turnAbort.state, idle(), (s) => s.mode === "SITTING", 600, 1);
-  assert.equal(backFromMid.reached, true, "interrupted pivot returns to SITTING");
+  const midSat = runUntil(mid, down(), (s) => s.mode === "TURNING", 240);
+  mid = runUntil(midSat.state, down(), (s) => s.locomotion.yaw > 0.3, 120, midSat.t).state;
+  const turnUp = step(mid, up(), 10);
+  assert.equal(turnUp.state.mode, "TURNING", "drag-up does not interrupt the triggered pivot");
+  assert.equal(turnUp.state.turnBack, false, "the triggered pivot never reverses");
+  const done = runUntil(turnUp.state, idle(), (s) => s.mode === "READY", 600, 10);
+  assert.equal(done.reached, true, "triggered pivot completes fully into READY");
+  assert.equal(done.state.turnBack, false);
 });
 
 test("watchdog paths: TAKEOFF, RIDING, PUSH_OVER and TURTLE_ROLL all escape", () => {

@@ -42,6 +42,9 @@ export interface ArmRig {
   entrySplash: number;
   prevTipAbove: number;
   palmFoam: { x: number; z: number; strength: number };
+  /** Pop-up push-off splash 0..1: blooms while popUp rises fast (takeoff). */
+  pushSplash: number;
+  prevPopUp: number;
 }
 
 function decodeBytes(b64: string): Uint8Array {
@@ -116,33 +119,46 @@ function buildGeometry(side: number): THREE.BufferGeometry {
   swAttr.normalized = true;
   geo.setAttribute("skinWeight", swAttr);
   geo.computeVertexNormals();
+  const pos = geo.attributes.position!.array as Float32Array;
 
-  // Split triangles into a long-sleeve rashguard group (weights on upper arm /
-  // forearm, bones 0-1) and a bare hand group (wrist + fingers, bones >= 2).
-  // One index buffer keeps the original vertex/index counts; two draw groups
-  // give the sleeve its dark colour block and leave hands/lower wrist as skin.
+  // Split triangles into a long-sleeve rashguard group (whole forearm incl.
+  // the wrist crease) and a bare hand group (hand only). The cuff therefore
+  // covers the wrist completely and the hand emerges from a clean sleeve
+  // line - the old cut 10% above the wrist left a bare skin band with a
+  // diagonal cut edge that read as a severed stump in the first-person view.
+  // The 2% overlap tucks the cuff a few mm over the hand root like a fitted
+  // glove, so no sliver of wrist skin can show.
   const index = geo.getIndex()!;
   const idx = index.array as Uint16Array;
   const triCount = idx.length / 3;
   const sleeveTris: number[] = [];
   const skinTris: number[] = [];
-  const boneArmWeight = (v: number): number => {
-    let arm = 0;
-    let hand = 0;
-    for (let k = 0; k < 4; k++) {
-      const w = sw[v * 4 + k]!;
-      if (w === 0) continue;
-      if (si[v * 4 + k]! <= 1) arm += w;
-      else hand += w;
-    }
-    return arm - hand;
-  };
+  const elbowRest = REST_HEADS[1]!;
+  const foreDir = REST_HEADS[2]!.clone().sub(elbowRest);
+  const foreLen = foreDir.length();
+  foreDir.normalize();
+  const elbowRef = elbowRest.clone();
+  if (side < 0) {
+    foreDir.x *= -1; // mirrored left geometry
+    elbowRef.x *= -1;
+  }
+  const wristCut = foreLen * 1.02;
+  const proj = new THREE.Vector3();
   for (let t = 0; t < triCount; t++) {
     const a = idx[t * 3]!;
     const b = idx[t * 3 + 1]!;
     const c = idx[t * 3 + 2]!;
-    const score = boneArmWeight(a) + boneArmWeight(b) + boneArmWeight(c);
-    if (score > 0) {
+    // Whole-triangle centroid test: a triangle belongs to the sleeve or the
+    // skin as one piece, never splits. The old max-vertex test pushed any
+    // triangle with a single vertex past the cut into the skin group, so
+    // skin shards speared up into the sleeve and clipped through the cuff
+    // in the prone rest pose; the centroid keeps both sides watertight.
+    proj.set(
+      (pos[a * 3]! + pos[b * 3]! + pos[c * 3]!) / 3 - elbowRef.x,
+      (pos[a * 3 + 1]! + pos[b * 3 + 1]! + pos[c * 3 + 1]!) / 3 - elbowRef.y,
+      (pos[a * 3 + 2]! + pos[b * 3 + 2]! + pos[c * 3 + 2]!) / 3 - elbowRef.z,
+    );
+    if (proj.dot(foreDir) < wristCut) {
       sleeveTris.push(a, b, c);
     } else {
       skinTris.push(a, b, c);
@@ -196,7 +212,10 @@ const FINGER_AXES = Array.from({ length: 5 }, (_, f) => {
   return axisLocal.applyMatrix4(PALM_BASIS).normalize();
 });
 // Rotation around local dorsal Z (+angle moves fingertip toward -X local = index/thumb side).
-const FINGER_SPLAY = [0, 0.05, 0.01, -0.04, -0.08] as const;
+// Wider fan than before: adjacent fingers used to visually merge into a
+// mitten silhouette at first-person distances; this spread keeps every
+// finger silhouette readable.
+const FINGER_SPLAY = [0, 0.11, 0.03, -0.075, -0.16] as const;
 const qThumbAdd = new THREE.Quaternion();
 const qThumbTilt = new THREE.Quaternion();
 const AXIS_X_LOCAL = new THREE.Vector3(1, 0, 0);
@@ -262,12 +281,24 @@ const ARM_KEYS: readonly (readonly number[])[] = [
   [0.41, -0.52, 0.17, 50.0, -2.0, 0.38, -0.02, -0.03, 0.06, 0.1], // 7 approach catch above surface
 ];
 
-const REST_VALUES = [0.42, -0.48, 0.105, 50.0, -10.0, 0.16, 0.08, 0.0, 0.03, 0.05];
+// Prone rest: hands rest just proud of the surface and OUTSIDE the rail
+// (x 0.295 clears the 0.275 m half-width plus bevel, so neither palm nor
+// fingertips can intersect the deck or rail in any pose), slightly ahead of
+// the shoulders so the forearms enter from the bottom corners of the
+// first-person frame. The wrist sits low enough that the relaxed open
+// fingers and heel of the palm graze the meniscus (contact foam, no visible
+// gap) while the sleeve cuff stays clear of the water, yet high enough that
+// the whole hand stays inside the prone frame — a graceful open paddle
+// resting on the sea, never curled claws hovering in mid-air and never
+// wrists cropped by the frame edge.
+const REST_VALUES = [0.295, -0.60, 0.118, 42.0, -2.0, -0.02, 0.10, 0.0, 0.015, 0.03];
 
-// Seated hands resting on the rails just ahead of the knees: elbows drop
-// below the frame so the forearms enter from the bottom corners, palms on
-// the deck edge, wrists never cropped.
-const SIT_ARM_VALUES = [0.26, -0.20, 0.105, -55.0, -75.0, 0.35, 0.16, 0.0, 0.12, 0.18];
+// Seated hands resting on the rails just ahead of the knees: wrists lifted
+// to sit ON TOP of the rail (rail top ~0.10 above deck) so the palm drapes
+// over it instead of sinking through the deck surface; elbows drop below
+// the frame so the forearms enter from the bottom corners, wrists never
+// cropped.
+const SIT_ARM_VALUES = [0.27, -0.50, 0.125, -55.0, -75.0, 0.30, 0.16, 0.0, 0.12, 0.18];
 
 export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
   const n = ARM_KEYS.length;
@@ -344,6 +375,8 @@ export function createArm(
     entrySplash: 0,
     prevTipAbove: 0.1,
     palmFoam: { x: 0, z: 0, strength: 0 },
+    pushSplash: 0,
+    prevPopUp: 0,
   };
   return rig;
 }
@@ -381,11 +414,11 @@ function computeCanonicalBoneMatrices(
   const mcp = paramsArr[8]!;
   const pip = paramsArr[9]!;
 
-  // Prone: shoulders on the deck-level chest, at the top of the board arc so
-  // the stroke hands stay visible ahead of the first-person camera.
-  // Sitting: shoulders at the chest top under the head camera so the upper
-  // arms and forearms enter the frame from the bottom corners (never cropped
-  // at the wrist).
+  // Prone: shoulders at the top of the deck arc, slightly ahead of the head
+  // camera so the stroke hands and the rest hands both stay visible ahead of
+  // the first-person view. Sitting: shoulders at the chest top under the head
+  // camera so the upper arms and forearms enter the frame from the bottom
+  // corners (never cropped at the wrist).
   const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
   // Seated hands drape over the rails with their own explicit grip shaping
@@ -393,8 +426,8 @@ function computeCanonicalBoneMatrices(
   const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitS);
   vS.set(
     (0.20 * (1 - sitS) + 0.19 * sitS) * widthScale + turnSpread * 0.3,
-    0.20 * (1 - sitS) + 0.48 * sitS,
-    0.0 * (1 - sitS) - 0.02 * sitS,
+    0.17 * (1 - sitS) + 0.40 * sitS,
+    -0.14 * (1 - sitS) - 0.02 * sitS,
   );
 
   vW.set(
@@ -451,14 +484,17 @@ function computeCanonicalBoneMatrices(
   const pipScale = [0.75, 1.0, 1.05, 1.15, 1.1];
   // Per-finger DIP follow-through tapers naturally (pinky and ring coil the most).
   const dipScale = [0.48, 0.55, 0.6, 0.64, 0.58];
-  // Gentle per-finger rest cascade (index least, pinky most): a relaxed hand keeps
-  // a soft natural arc instead of rigid straight fingers splayed like a mannequin.
+  // Gentle per-finger rest cascade (index least, pinky most), kept very soft
+  // so a relaxed hand reads as an open, graceful paddle resting on the water
+  // instead of rigid fingers or a curled claw. Summed curl stays under ~9°
+  // even on the pinky, which from the first-person view reads as a straight,
+  // relaxed hand with the faintest natural relax.
   const restCurl = [
-    [0.05, 0.08, 0.04],
-    [0.09, 0.13, 0.06],
-    [0.13, 0.17, 0.08],
-    [0.17, 0.21, 0.1],
-    [0.2, 0.24, 0.11],
+    [0.012, 0.02, 0.01],
+    [0.02, 0.03, 0.015],
+    [0.028, 0.04, 0.02],
+    [0.036, 0.05, 0.025],
+    [0.045, 0.06, 0.03],
   ];
   const splayFactor = (0.7 + mcp * 1.4) * (1 - 0.25 * relax);
   for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
@@ -483,11 +519,12 @@ function computeCanonicalBoneMatrices(
       qSeg.setFromAxisAngle(FINGER_AXES[f]!, angles[j]!);
       qCum.multiply(qSeg);
       if (f === 0) {
-        // Thumb rest: at idle the tilt/adduction ease off so the thumb lies open
-        // alongside the fingers as on a floating hand, never a C-pincer; during
-        // the power pull the full tuck wraps the thumb against the paddle hand.
-        qThumbTilt.setFromAxisAngle(AXIS_X_LOCAL, 0.35 - 0.18 * relax);
-        qThumbAdd.setFromAxisAngle(AXIS_Z_LOCAL, -0.52 - mcp * 0.2 + 0.16 * relax);
+        // Thumb rest: at idle the tilt/adduction ease off so the thumb lies
+        // open alongside the fingers as on a floating open paddle hand, never
+        // a C-pincer; during the power pull the full tuck wraps the thumb
+        // against the paddle hand.
+        qThumbTilt.setFromAxisAngle(AXIS_X_LOCAL, 0.22 - 0.1 * relax);
+        qThumbAdd.setFromAxisAngle(AXIS_Z_LOCAL, -0.38 - mcp * 0.2 + 0.36 * relax);
         qThumbTilt.multiply(qThumbAdd);
         qLocalTotal.multiplyQuaternions(qThumbTilt, qCum);
       } else {
@@ -597,8 +634,21 @@ export function poseArmAndHand(
   rig.entrySplash *= Math.exp(-dt * 4.5);
   rig.prevTipAbove = minTipAbove;
 
+  // Pop-up push-off feedback: while the surfer drives up into the takeoff
+  // (popUp rising quickly) the palms shove down at the rails, so the hand
+  // foam blooms and the wake trail keeps spawning even when the palm itself
+  // sits just above the meniscus. Rises only during a real push, decays fast.
+  if (dt > 0) {
+    const popRise = (popUp - rig.prevPopUp) / dt;
+    rig.prevPopUp = popUp;
+    rig.pushSplash = Math.min(
+      1,
+      rig.pushSplash * Math.exp(-dt * 3.0) + THREE.MathUtils.clamp(popRise * 0.5, 0, 0.9) * dt,
+    );
+  }
+
   rig.trailClock += dt;
-  if (submersion > 0.25 && rig.trailClock > 0.085) {
+  if ((submersion > 0.25 || rig.pushSplash > 0.18) && rig.trailClock > 0.085) {
     rig.trailClock = 0;
     let oldest = rig.trail[0]!;
     for (const tr of rig.trail) if (tr.age > oldest.age) oldest = tr;
@@ -607,12 +657,16 @@ export function poseArmAndHand(
     oldest.x = hasCross ? crossTmp.x : rig.palmCenterWorld.x;
     oldest.z = hasCross ? crossTmp.z : rig.palmCenterWorld.z;
     oldest.age = 0;
-    oldest.strength = submersion;
+    oldest.strength = Math.max(submersion, rig.pushSplash * 0.8);
   }
 
   rig.palmFoam.x = rig.palmCenterWorld.x;
   rig.palmFoam.z = rig.palmCenterWorld.z;
-  rig.palmFoam.strength = THREE.MathUtils.clamp(submersion * 0.9 + rig.entrySplash * 0.85, 0, 1);
+  rig.palmFoam.strength = THREE.MathUtils.clamp(
+    submersion * 0.9 + rig.entrySplash * 0.85 + rig.pushSplash * 0.9,
+    0,
+    1,
+  );
 }
 
 export { crossingWorld as fingerCrossingWorld };

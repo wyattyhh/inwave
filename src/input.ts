@@ -2,12 +2,16 @@
 // Pointer Events). No keyboard, no buttons, no multi-touch required.
 //
 // Drag semantics (owner control scheme, 2026-12-31):
-//   up              -> paddle forward
+//   up              -> paddle forward / lie prone from sitting
 //   up-left/up-right -> diagonal positioning
-//   down + hold     -> prone: sit up (~0.8 s), then commit the seated pivot
-//                      turn (~2.5 s total); sitting: commit the pivot after a
-//                      short hold. Release in between stays sitting; release
-//                      before the sit-up threshold is nothing.
+//   down            -> prone: sits up immediately (body action on input),
+//                      then continuing the hold to turnHold (default 0.8 s)
+//                      triggers the seated pivot turn in one fluid motion.
+//                      Releasing earlier leaves the surfer sitting facing the
+//                      sea; sitting + held pull also commits at turnHold.
+//                      After pop-up (TAKEOFF/RIDING) all drag directions only
+//                      sway the camera/gaze; a down swipe never sits or lies
+//                      the standing rider down.
 //   distance        -> intensity
 //   pointer speed   -> intent change rate
 //   release         -> gradual release
@@ -190,11 +194,10 @@ export class PointerDrag {
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     this.lastTime = now;
-    // Low-pass the drag vector so pointer jitter never reaches steering or
-    // glance targets (dead zone lives in classifyDrag; this is the noise filter).
-    const k = 1 - Math.exp(-dt / 0.05);
-    this.smoothX += (e.clientX - this.pressX - this.smoothX) * k;
-    this.smoothY += (e.clientY - this.pressY - this.smoothY) * k;
+    // Action executes immediately on input: the drag vector follows the raw
+    // pointer offset (no low-pass ramp). The dead zone still absorbs jitter.
+    this.smoothX = e.clientX - this.pressX;
+    this.smoothY = e.clientY - this.pressY;
     this.frame = buildDragFrame(
       true,
       this.smoothX,
@@ -236,11 +239,10 @@ export class PointerDrag {
       const now = performance.now();
       const dt = (now - this.lastTime) / 1000;
       if (dt > 0) {
-        // Keep settling toward the last known pointer position (and let speed
-        // decay) even when no pointermove arrives while the finger rests.
-        const k = 1 - Math.exp(-dt / 0.05);
-        this.smoothX += (this.lastX - this.pressX - this.smoothX) * k;
-        this.smoothY += (this.lastY - this.pressY - this.smoothY) * k;
+        // Hold the raw pointer offset (action already applied immediately)
+        // and let the pointer speed decay while the finger rests.
+        this.smoothX = this.lastX - this.pressX;
+        this.smoothY = this.lastY - this.pressY;
         this.velocityPx *= Math.exp(-dt / 0.09);
         this.lastTime = now;
         this.frame = buildDragFrame(

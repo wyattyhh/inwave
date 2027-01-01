@@ -2,20 +2,29 @@
 // imported after the user clicks the sound toggle, so no AudioContext is
 // created (and nothing is downloaded) before consent.
 //
-// Signal design: a mono "bed" noise source feeds the deep swell low-pass, a
-// sub-bass rumble low-pass, the mid swell band and the wash band, so the low
-// end stays solid and phase-coherent on any speaker. A separate stereo noise
-// source (independent left/right channels) feeds the foam hiss band and the
-// lower break-body band, so the breaking water spreads softly across the
-// stereo field on headphones instead of sitting in the middle.
+// Signal design: three decorrelated seamless noise beds feed seven filtered
+// gain buses — sub rumble, deep swell, mid swell, rising-face wash, breaking
+// body, breaking foam hiss and a soft airy wind layer. The mono bed (deep +
+// sub + swell + wash) stays phase-coherent so the low end never thins out on
+// any speaker; the stereo air and wind beds use independent per-channel
+// streams so whitewater and breeze spread gently across headphones.
 //
-// Movement and texture: filter centre frequencies breathe on slow,
-// incommensurate LFOs; the whole stereo-air path drifts across the field on
-// a very slow pan (wind shifting); gains follow the smoothed sea state, so a
-// set reads as draw (wash) -> crash (fast attack) -> hiss out (slow release).
-// A gentle compressor catches the rare moments where every band peaks.
+// Movement and texture: filter centres and stereo panners breathe on slow,
+// incommensurate LFOs; the three beds run at slightly different playback
+// rates so their 10-second loop periods never align. Gain envelopes are
+// smoothed with asymmetric attack/release (fast crash, long hiss-out) and a
+// fixed short audio-thread smoothing constant, so there are no zipper seams,
+// clicks, or pumping. A gentle compressor catches rare coincident peaks.
 
-import type { SeaState } from "./sound.ts";
+import {
+  createSeaBands,
+  createSeaState,
+  seaBands,
+  stepSeaBands,
+  stepSeaState,
+  type SeaBands,
+  type SeaState,
+} from "./sound.ts";
 
 export interface OceanSound {
   enable(): Promise<void>;
@@ -26,60 +35,92 @@ export interface OceanSound {
   dispose(): void;
 }
 
-const BUFFER_SECONDS = 8;
-const CROSSFADE_SECONDS = 0.7;
-const BUFFER_RATE = 44100;
+const BUFFER_SECONDS = 10;
+const CROSSFADE_SECONDS = 0.9;
+const FALLBACK_SAMPLE_RATE = 44100;
 // One-pole lowpass mix for the noise tilt; tuned for a ~2kHz corner at
-// BUFFER_RATE (the bed stays visibly redder than the hiss).
+// 44.1kHz (the swell bed stays visibly redder than the foam and wind).
 const NOISE_LP_MIX = 0.25;
+const CONTROL_INTERVAL = 0.06;
+const CONTROL_SMOOTHING = 0.10;
+const MASTER_LEVEL = 0.9;
+const FADE_IN_TAU = 0.45;
+const FADE_OUT_SECONDS = 0.9;
+const SUSPEND_DELAY_MS = 1200;
 
-function clamp(x: number, lo: number, hi: number): number {
-  return x < lo ? lo : x > hi ? hi : x;
+function clamp01(x: number): number {
+  return Number.isFinite(x) ? (x < 0 ? 0 : x > 1 ? 1 : x) : 0;
 }
 
 /**
- * Seamless crossfaded noise buffer. `tilt` mixes one-pole low-passed noise
- * (redder) with raw white noise: the bed is noticeably redder than the hiss.
- * Each channel gets its own xorshift stream so stereo channels are fully
- * decorrelated.
+ * Generate one channel of an equal-power crossfaded, seamless noise loop.
+ * The tail `raw[n .. n+f)` is folded onto the head with sin/cos weights:
+ * sample continuity is exact at the loop boundary (out[0] = raw[n]) and RMS
+ * stays constant across the fold (sin² + cos² = 1), so there is no periodic
+ * amplitude dip or seam click. Each seed gets its own xorshift stream.
  */
+export function seamlessNoiseChannel(
+  length: number,
+  fade: number,
+  tilt: number,
+  seed: number,
+): Float32Array<ArrayBuffer> {
+  const n = Math.max(2, Math.floor(length));
+  const f = Math.min(Math.max(1, Math.floor(fade)), Math.floor(n / 2));
+  const total = n + f;
+  const mix = clamp01(tilt);
+  const raw = new Float32Array(total);
+  let state = seed >>> 0;
+  const rand = (): number => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return ((state >>> 0) / 4294967296) * 2 - 1;
+  };
+  // Pink-tilted noise: one-pole lowpass mixed with white.
+  let lp = 0;
+  for (let i = 0; i < total; i++) {
+    const white = rand();
+    lp += (white - lp) * NOISE_LP_MIX;
+    raw[i] = white * (1 - mix) + lp * mix;
+  }
+  const out = new Float32Array(n);
+  for (let i = 0; i < f; i++) {
+    const t = (i / f) * Math.PI * 0.5;
+    out[i] = raw[i]! * Math.sin(t) + raw[n + i]! * Math.cos(t);
+  }
+  out.set(raw.subarray(f, n), f);
+  return out;
+}
+
 function makeNoiseBuffer(
   ctx: AudioContext,
   channels: number,
   tilt: number,
+  seed: number,
 ): AudioBuffer {
-  const length = Math.round(BUFFER_SECONDS * BUFFER_RATE);
-  const fade = Math.round(CROSSFADE_SECONDS * BUFFER_RATE);
-  const total = length + fade;
-  const buffer = ctx.createBuffer(channels, length, BUFFER_RATE);
-  const mix = clamp(tilt, 0, 1);
+  const rate = Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : FALLBACK_SAMPLE_RATE;
+  const length = Math.round(BUFFER_SECONDS * rate);
+  const fade = Math.round(CROSSFADE_SECONDS * rate);
+  const buffer = ctx.createBuffer(channels, length, rate);
   for (let ch = 0; ch < channels; ch++) {
-    let seed = (0x9e3779b9 ^ (ch * 0x85ebca6b)) >>> 0;
-    const rand = (): number => {
-      seed ^= seed << 13;
-      seed ^= seed >>> 17;
-      seed ^= seed << 5;
-      return ((seed >>> 0) / 4294967296) * 2 - 1;
-    };
-    const raw = new Float32Array(total);
-    // Pink-tilted noise: one-pole lowpass mixed with white.
-    let lp = 0;
-    for (let i = 0; i < total; i++) {
-      const white = rand();
-      lp += (white - lp) * NOISE_LP_MIX;
-      raw[i] = white * (1 - mix) + lp * mix;
-    }
-    const out = buffer.getChannelData(ch);
-    for (let i = 0; i < length; i++) {
-      if (i < fade) {
-        const t = i / fade;
-        out[i] = raw[i]! * t + raw[length + i]! * (1 - t);
-      } else {
-        out[i] = raw[i]!;
-      }
-    }
+    buffer.copyToChannel(
+      seamlessNoiseChannel(length, fade, tilt, (seed ^ (ch * 0x85ebca6b)) >>> 0),
+      ch,
+    );
   }
   return buffer;
+}
+
+/** Hold the current automated value before starting a new ramp (no jumps). */
+function holdParam(param: AudioParam, now: number): void {
+  const extended = param as AudioParam & { cancelAndHoldAtTime?: (time: number) => AudioParam };
+  if (typeof extended.cancelAndHoldAtTime === "function") {
+    extended.cancelAndHoldAtTime(now);
+  } else {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+  }
 }
 
 export function createOceanSound(initialVolume = 0.35): OceanSound {
@@ -91,14 +132,16 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
   let washGain: GainNode | null = null;
   let foamGain: GainNode | null = null;
   let breakGain: GainNode | null = null;
+  let windGain: GainNode | null = null;
   let sources: AudioBufferSourceNode[] = [];
   let oscillators: OscillatorNode[] = [];
-  let volume = clamp(initialVolume, 0, 1);
+  let volume = clamp01(initialVolume);
   let enabled = false;
   let suspending: ReturnType<typeof setTimeout> | null = null;
   let phase = 0;
   let lastParamTime = -1;
-  let smoothed: SeaState = { swell: 0.15, wash: 0.02, foam: 0.025 };
+  let smoothed: SeaState = createSeaState();
+  let bands: SeaBands = createSeaBands();
 
   function ensureGraph(): void {
     if (ctx) return;
@@ -106,55 +149,71 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
     if (!Ctor) throw new Error("Web Audio unavailable");
     ctx = new Ctor();
 
-    // Mono bed: deep swell + sub rumble + wash stay phase-coherent (sum safely).
+    // Three decorrelated beds, each with its own loop length alignment.
     const bed = ctx.createBufferSource();
-    bed.buffer = makeNoiseBuffer(ctx, 1, 0.72);
+    bed.buffer = makeNoiseBuffer(ctx, 1, 0.74, 0x9e3779b9);
     bed.loop = true;
 
-    // Stereo air: independent left/right channels for the breaking water.
     const air = ctx.createBufferSource();
-    air.buffer = makeNoiseBuffer(ctx, 2, 0.5);
+    air.buffer = makeNoiseBuffer(ctx, 2, 0.44, 0x243f6a88);
     air.loop = true;
+    air.playbackRate.value = 0.987;
+
+    const wind = ctx.createBufferSource();
+    wind.buffer = makeNoiseBuffer(ctx, 2, 0.28, 0x13198a2e);
+    wind.loop = true;
+    wind.playbackRate.value = 1.019;
 
     const deepFilter = ctx.createBiquadFilter();
     deepFilter.type = "lowpass";
-    deepFilter.frequency.value = 260;
-    deepFilter.Q.value = 0.7;
+    deepFilter.frequency.value = 255;
+    deepFilter.Q.value = 0.65;
 
     const subFilter = ctx.createBiquadFilter();
     subFilter.type = "lowpass";
-    subFilter.frequency.value = 120;
-    subFilter.Q.value = 0.6;
+    subFilter.frequency.value = 115;
+    subFilter.Q.value = 0.55;
 
     const swellFilter = ctx.createBiquadFilter();
     swellFilter.type = "bandpass";
-    swellFilter.frequency.value = 520;
-    swellFilter.Q.value = 0.55;
+    swellFilter.frequency.value = 500;
+    swellFilter.Q.value = 0.5;
 
     // Rising-face wash: the drawn mid-band "draw" of water gathering before
     // the front breaks. Leads the foam hiss by a couple of seconds.
     const washFilter = ctx.createBiquadFilter();
     washFilter.type = "bandpass";
-    washFilter.frequency.value = 380;
-    washFilter.Q.value = 0.7;
+    washFilter.frequency.value = 370;
+    washFilter.Q.value = 0.62;
 
     const foamFilter = ctx.createBiquadFilter();
     foamFilter.type = "bandpass";
-    foamFilter.frequency.value = 1900;
-    foamFilter.Q.value = 0.5;
+    foamFilter.frequency.value = 1750;
+    foamFilter.Q.value = 0.45;
 
     // Lower hiss body under the sparkle band so breaks carry weight, not
     // just air.
     const breakFilter = ctx.createBiquadFilter();
     breakFilter.type = "bandpass";
-    breakFilter.frequency.value = 850;
-    breakFilter.Q.value = 0.6;
+    breakFilter.frequency.value = 820;
+    breakFilter.Q.value = 0.55;
+
+    // Soft onshore air: broadband but rolled off so it never turns harsh.
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = "bandpass";
+    windFilter.frequency.value = 2400;
+    windFilter.Q.value = 0.38;
+
+    const windSoft = ctx.createBiquadFilter();
+    windSoft.type = "lowpass";
+    windSoft.frequency.value = 6200;
+    windSoft.Q.value = 0.5;
 
     // Airy sparkle above the hiss band so breaking foam shimmers.
     const foamAir = ctx.createBiquadFilter();
     foamAir.type = "highshelf";
-    foamAir.frequency.value = 5200;
-    foamAir.gain.value = 4.5;
+    foamAir.frequency.value = 4800;
+    foamAir.gain.value = 3.2;
 
     deepGain = ctx.createGain();
     subGain = ctx.createGain();
@@ -162,20 +221,17 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
     washGain = ctx.createGain();
     foamGain = ctx.createGain();
     breakGain = ctx.createGain();
+    windGain = ctx.createGain();
     master = ctx.createGain();
-    deepGain.gain.value = 0;
-    subGain.gain.value = 0;
-    swellGain.gain.value = 0;
-    washGain.gain.value = 0;
-    foamGain.gain.value = 0;
-    breakGain.gain.value = 0;
-    master.gain.value = 0;
+    for (const g of [deepGain, subGain, swellGain, washGain, foamGain, breakGain, windGain, master]) {
+      g.gain.value = 0;
+    }
 
-    // Slow stereo drift: the breaking water drifts across the field like
-    // wind shifting, and the mono wash leans gently the other way so the
-    // image breathes without ever sounding like an effect.
+    // Slow stereo drift: breaking water and breeze drift across the field
+    // like wind shifting, while the mono wash leans gently the other way.
     const airPanner = ctx.createStereoPanner();
     const washPanner = ctx.createStereoPanner();
+    const windPanner = ctx.createStereoPanner();
 
     bed.connect(deepFilter).connect(deepGain).connect(master);
     bed.connect(subFilter).connect(subGain).connect(master);
@@ -184,19 +240,31 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
     air.connect(foamFilter).connect(foamGain).connect(airPanner);
     air.connect(breakFilter).connect(breakGain).connect(airPanner);
     airPanner.connect(foamAir).connect(master);
+    wind.connect(windFilter).connect(windGain).connect(windPanner).connect(windSoft).connect(master);
 
-    // Gentle safety compression: bands occasionally peak together.
+    // Warm ceiling + DC block + gentle safety compression: bands occasionally
+    // peak together, and sub-bass should never eat headroom or thump on mute.
+    const dcBlock = ctx.createBiquadFilter();
+    dcBlock.type = "highpass";
+    dcBlock.frequency.value = 24;
+    dcBlock.Q.value = 0.5;
+
+    const softCeiling = ctx.createBiquadFilter();
+    softCeiling.type = "lowpass";
+    softCeiling.frequency.value = 9500;
+    softCeiling.Q.value = 0.5;
+
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -14;
-    limiter.knee.value = 24;
-    limiter.ratio.value = 3;
-    limiter.attack.value = 0.06;
-    limiter.release.value = 0.5;
-    master.connect(limiter);
-    limiter.connect(ctx.destination);
+    limiter.threshold.value = -18;
+    limiter.knee.value = 26;
+    limiter.ratio.value = 2.5;
+    limiter.attack.value = 0.04;
+    limiter.release.value = 0.6;
 
-    // Filter breathing: slow, incommensurate LFOs sweep the band centres so
-    // the surf never sounds like a static filtered noise loop.
+    master.connect(dcBlock).connect(softCeiling).connect(limiter).connect(ctx.destination);
+
+    // Filter breathing: slow, incommensurate LFOs sweep band centres and
+    // panners so the surf never sounds like a static filtered noise loop.
     const breathe = (target: AudioParam, depth: number, rate: number): void => {
       const osc = ctx!.createOscillator();
       osc.type = "sine";
@@ -207,47 +275,35 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
       osc.start(0);
       oscillators.push(osc);
     };
-    breathe(deepFilter.frequency, 28, 0.031);
-    breathe(swellFilter.frequency, 70, 0.043);
-    breathe(washFilter.frequency, 60, 0.037);
-    breathe(foamFilter.frequency, 260, 0.057);
-    breathe(breakFilter.frequency, 120, 0.047);
-    breathe(airPanner.pan, 0.3, 0.024);
-    breathe(washPanner.pan, 0.16, 0.017);
+    breathe(deepFilter.frequency, 26, 0.029);
+    breathe(subFilter.frequency, 12, 0.023);
+    breathe(swellFilter.frequency, 65, 0.037);
+    breathe(washFilter.frequency, 55, 0.031);
+    breathe(foamFilter.frequency, 230, 0.043);
+    breathe(breakFilter.frequency, 110, 0.053);
+    breathe(windFilter.frequency, 620, 0.019);
+    breathe(airPanner.pan, 0.28, 0.021);
+    breathe(washPanner.pan, 0.14, 0.017);
+    breathe(windPanner.pan, 0.38, 0.013);
 
     bed.start(0);
     air.start(0);
-    sources = [bed, air];
+    wind.start(0);
+    sources = [bed, air, wind];
   }
 
-  function writeGains(now: number, timeConstant: number): void {
-    if (!ctx || !deepGain || !subGain || !swellGain || !washGain || !foamGain || !breakGain) return;
-    const s = smoothed;
-    // Incommensurate slow LFOs: breath, sway, and a long "set" swell that
-    // builds and relaxes over roughly half a minute.
-    const slowA = 0.5 + 0.5 * Math.sin(phase * 0.44);
-    const slowB = 0.5 + 0.5 * Math.sin(phase * 0.29 + 1.7);
-    const slowSet = 0.5 + 0.5 * Math.sin(phase * 0.17 + 4.2);
-    const slow = slowA * 0.5 + slowB * 0.3 + slowSet * 0.2;
-    const foamLfo = 0.68 + 0.32 * (0.5 + 0.5 * Math.sin(phase * 0.83 + 2.1));
-    const breakLfo = 0.60 + 0.40 * (0.5 + 0.5 * Math.sin(phase * 0.61 + 0.9));
-    const deep = volume * (0.16 + 0.40 * s.swell) * (0.70 + 0.30 * slow);
-    const sub = volume * (0.10 + 0.34 * s.swell) * (0.60 + 0.40 * slowSet);
-    const swell = volume * (0.09 + 0.30 * s.swell) * (0.55 + 0.45 * slowB);
-    const wash = volume * (0.045 + 0.30 * s.wash + 0.04 * s.swell) * (0.62 + 0.38 * slowA);
-    const foam = volume * (0.02 + 0.30 * s.foam + 0.05 * s.swell * s.swell) * foamLfo;
-    const brk = volume * (0.015 + 0.24 * s.foam * s.foam) * breakLfo;
-    deepGain.gain.setTargetAtTime(deep, now, timeConstant);
-    subGain.gain.setTargetAtTime(sub, now, timeConstant);
-    swellGain.gain.setTargetAtTime(swell, now, timeConstant);
-    washGain.gain.setTargetAtTime(wash, now, 0.5);
-    // Asymmetric envelope: a break blooms fast (the crash) and hisses out
-    // slowly (whitewater lingers). Rising targets get a short constant,
-    // falling ones a long tail.
-    const risingFoam = foam > foamGain.gain.value + 1e-4;
-    foamGain.gain.setTargetAtTime(foam, now, risingFoam ? 0.26 : 1.1);
-    const risingBreak = brk > breakGain.gain.value + 1e-4;
-    breakGain.gain.setTargetAtTime(brk, now, risingBreak ? 0.34 : 1.5);
+  function writeGains(next: SeaBands, now: number): void {
+    if (
+      !ctx || !deepGain || !subGain || !swellGain ||
+      !washGain || !foamGain || !breakGain || !windGain
+    ) return;
+    deepGain.gain.setTargetAtTime(next.deep, now, CONTROL_SMOOTHING);
+    subGain.gain.setTargetAtTime(next.sub, now, CONTROL_SMOOTHING);
+    swellGain.gain.setTargetAtTime(next.swell, now, CONTROL_SMOOTHING);
+    washGain.gain.setTargetAtTime(next.wash, now, CONTROL_SMOOTHING);
+    foamGain.gain.setTargetAtTime(next.foam, now, CONTROL_SMOOTHING);
+    breakGain.gain.setTargetAtTime(next.break, now, CONTROL_SMOOTHING);
+    windGain.gain.setTargetAtTime(next.wind, now, CONTROL_SMOOTHING);
   }
 
   return {
@@ -259,14 +315,21 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
       }
       ensureGraph();
       if (!ctx || !master) return;
-      if (ctx.state === "suspended") await ctx.resume();
+      if (ctx.state === "suspended") {
+        try {
+          await ctx.resume();
+        } catch (err) {
+          enabled = false;
+          throw err;
+        }
+      }
+      // A toggle-off may have arrived while resume() was pending.
+      if (!enabled || !ctx || !master) return;
       const now = ctx.currentTime;
-      master.gain.cancelScheduledValues(now);
-      master.gain.setValueAtTime(master.gain.value, now);
-      // Exponential-style bloom: the sea fades in the way it swells, not on
-      // a linear ramp.
-      master.gain.setTargetAtTime(0.9, now, 0.5);
-      writeGains(now, 0.35);
+      holdParam(master.gain, now);
+      // Exponential-style bloom: the sea fades in the way it swells.
+      master.gain.setTargetAtTime(MASTER_LEVEL, now, FADE_IN_TAU);
+      writeGains(bands, now);
       lastParamTime = now;
     },
 
@@ -274,39 +337,36 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
       enabled = false;
       if (!ctx || !master) return;
       const now = ctx.currentTime;
-      master.gain.cancelScheduledValues(now);
-      master.gain.setValueAtTime(master.gain.value, now);
-      master.gain.setTargetAtTime(0, now, 0.3);
+      holdParam(master.gain, now);
+      // Ramp to an exact zero before suspending, so the suspend is inaudible
+      // even after a rapid on/off/on toggle sequence.
+      master.gain.linearRampToValueAtTime(0, now + FADE_OUT_SECONDS);
       if (suspending !== null) clearTimeout(suspending);
       suspending = setTimeout(() => {
         suspending = null;
         if (!enabled && ctx && ctx.state === "running") {
           void ctx.suspend().catch(() => undefined);
         }
-      }, 1200);
+      }, SUSPEND_DELAY_MS);
     },
 
     update(sea: SeaState, dt: number): void {
       if (!enabled || !ctx || ctx.state !== "running") return;
-      const step = Math.max(0, dt);
+      // Cap huge frame gaps (background tab resume) so the sound eases in
+      // instead of snapping to a new sea state.
+      const step = Math.min(0.25, Math.max(0, Number.isFinite(dt) ? dt : 0));
       phase += step;
-      const kSwell = 1 - Math.exp(-step / 1.9);
-      const kWash = 1 - Math.exp(-step / 1.5);
-      const kFoam = 1 - Math.exp(-step / 0.85);
-      smoothed = {
-        swell: smoothed.swell + (clamp(sea.swell, 0, 1) - smoothed.swell) * kSwell,
-        wash: smoothed.wash + (clamp(sea.wash ?? 0, 0, 1) - smoothed.wash) * kWash,
-        foam: smoothed.foam + (clamp(sea.foam, 0, 1) - smoothed.foam) * kFoam,
-      };
+      smoothed = stepSeaState(smoothed, sea, step);
+      bands = stepSeaBands(bands, seaBands(smoothed, phase, volume), step);
       const now = ctx.currentTime;
-      if (now - lastParamTime >= 0.08) {
+      if (now - lastParamTime >= CONTROL_INTERVAL) {
         lastParamTime = now;
-        writeGains(now, 0.2);
+        writeGains(bands, now);
       }
     },
 
     setVolume(v: number): void {
-      volume = clamp(v, 0, 1);
+      volume = clamp01(v);
     },
 
     isRunning(): boolean {
@@ -335,6 +395,7 @@ export function createOceanSound(initialVolume = 0.35): OceanSound {
       sources = [];
       if (ctx) void ctx.close().catch(() => undefined);
       ctx = null;
+      master = null;
     },
   };
 }

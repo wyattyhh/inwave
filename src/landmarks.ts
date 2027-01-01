@@ -72,6 +72,9 @@ export const LANDMARK_BASE = {
   headland: [0.12, 0.16, 0.17] as Rgb,
   island: [0.11, 0.17, 0.16] as Rgb,
   lighthouse: [0.80, 0.78, 0.72] as Rgb,
+  // Weathered timber pier: dark grey-brown wood, slightly warmer than the
+  // headland rock, so it reads as a built structure on the water at dusk.
+  pier: [0.30, 0.25, 0.20] as Rgb,
   night: [0.006, 0.012, 0.020] as Rgb,
   // Night silhouette tones: the land band further back is hazier/lighter,
   // while nearer hotel and palm shapes stay darker so they read against it.
@@ -207,6 +210,76 @@ function clamp01(x: number): number {
   return x < 0 ? 0 : x > 1 ? 1 : x;
 }
 
+// --- Pier -------------------------------------------------------------------
+// A small timber pier on the right side of the shore: deck on pilings running
+// from the sand out into the water, two warm lantern posts at night. It gives
+// the right shore cluster a focal point and a "real place" reading, sits far
+// behind the lineup (shoreDistance >= 200 m) so it never obstructs gameplay,
+// and stays well off the centre horizon (|x| >= SHORE_CENTRE_CLEAR_X).
+
+/** Pier centre line x, between the right building cluster and the clear zone edge. */
+export const PIER_CENTRE_X = 118;
+
+export interface PierLantern {
+  x: number;
+  y: number;
+  z: number;
+  /** Linear scene colour, brightness already baked in. */
+  color: Rgb;
+}
+
+export interface PierSpec {
+  x: number;
+  deckY: number;
+  deckW: number;
+  /** Landward end (on the sand, z >= shoreDistance). */
+  zStart: number;
+  /** Seaward end (z < shoreDistance, out over the water). */
+  zEnd: number;
+  /** Piling stations along the pier centre line. */
+  pilingZs: number[];
+  lanterns: PierLantern[];
+}
+
+/**
+ * Deterministic pier layout shared by the mesh builder and tests.
+ * Everything is anchored to shoreDistance/shoreSize so ?tune scaling works.
+ */
+export function pierLayout(shoreDistance: number, shoreSize: number): PierSpec {
+  const sz = Math.max(0.2, shoreSize);
+  const z0 = shoreDistance;
+  const rng = rngFromSeed("inwave-pier-v1");
+  const deckY = 1.5 * sz;
+  const deckW = 3.2 * sz;
+  const zStart = z0 + 7 * sz;
+  const zEnd = z0 - 26 * sz;
+  // Piling stations every ~5*sz with a small deterministic jitter, paired
+  // beams under the deck edges (mesh builder mirrors them to both sides).
+  const pilingZs: number[] = [];
+  for (let z = zStart - 2.5 * sz; z > zEnd + 1.5 * sz; z -= (4.6 + rng() * 1.2) * sz) {
+    pilingZs.push(z);
+  }
+  // Two lantern posts: one at the seaward end (brighter anchor light), one
+  // mid-pier (dimmer). Warm tones between the shore window amber and the
+  // soft warm end, never clipped.
+  const warm = (base: number, tint: number): Rgb => {
+    const m = mixRgb(LANDMARK_BASE.window, WINDOW_WARM_SOFT, tint);
+    return [m[0] * base, m[1] * base, m[2] * base];
+  };
+  return {
+    x: PIER_CENTRE_X,
+    deckY,
+    deckW,
+    zStart,
+    zEnd,
+    pilingZs,
+    lanterns: [
+      { x: PIER_CENTRE_X - deckW * 0.5, y: deckY + 1.55 * sz, z: zEnd + 2.2 * sz, color: warm(0.85, 0.3) },
+      { x: PIER_CENTRE_X + deckW * 0.5, y: deckY + 1.45 * sz, z: z0 - 9 * sz, color: warm(0.55, 0.55) },
+    ],
+  };
+}
+
 function smoothstep(a: number, b: number, x: number): number {
   const t = clamp01((x - a) / Math.max(1e-6, b - a));
   return t * t * (3 - 2 * t);
@@ -223,15 +296,18 @@ function lowSunFactor(palette: Palette): number {
   return day * (1 - smoothstep(0.05, 0.6, palette.sunElevation));
 }
 
-/** Haze reaches full strength at the headland; shore layers keep depth. */
-const HAZE_FULL_DISTANCE = 140;
-const HAZE_FULL_RANGE = 260;
+/** Near layers keep their clarity from here inward. */
+const HAZE_FULL_DISTANCE = 170;
+/** The haze ramp now spans the whole coast: island, headland and horizon all
+ * sit at gradually different depths instead of sharing one flat ghost blend. */
+const HAZE_FULL_RANGE = 520;
 
 /**
- * Haze blend 0..1: grows with distance on a steep near-field curve so the
- * sand/palm/hotel layers separate in depth while the headland and island sit
- * fully in the aerial haze, softens at night so silhouettes stay dark, and
- * thickens under a low sun so the coast dissolves into the warm dusk horizon.
+ * Haze blend 0..1: grows with distance on a gentle long ramp so every layer
+ * (sand, palms, hotels, land band, island, headland) keeps a readable
+ * silhouette instead of dissolving into one pale ghost band, weakens at night
+ * so the dark coast holds its edge, and thickens hard under a low sun so the
+ * coast still melts into the warm dusk horizon.
  */
 export function landmarkHazeAmount(distance: number, palette: Palette, hazeStrength: number): number {
   const night = landmarkNight(palette);
@@ -240,8 +316,10 @@ export function landmarkHazeAmount(distance: number, palette: Palette, hazeStren
   // far coast eases into the haze without a visible knee at the band edge.
   const t = clamp01((distance - HAZE_FULL_DISTANCE) / HAZE_FULL_RANGE);
   const distFactor = t * t * (3 - 2 * t);
-  const duskBoost = 1 + 1.3 * lowSun;
-  return Math.min(0.9, clamp01(hazeStrength * (0.35 + 0.5 * distFactor) * (1 - 0.68 * night) * duskBoost));
+  // Strong low-sun boost: dusk must still swallow the coast (warm dissolve),
+  // while the gentler day ramp keeps the same silhouettes readable.
+  const duskBoost = 1 + 2.2 * lowSun;
+  return Math.min(0.9, clamp01(hazeStrength * (0.35 + 0.42 * distFactor) * (1 - 0.68 * night) * duskBoost));
 }
 
 /** Flat silhouette colour blended toward the horizon/sky colour by distance and time of day. */

@@ -35,7 +35,7 @@ export interface PackedWaves {
   core: Float32Array;
   /** peakX, peelAngle, peelSpeed, shoulderLength */
   peel: Float32Array;
-  /** consistency, breakStart, peelDir, coreWidth */
+  /** breakDepth, breakStart, peelDir, coreWidth */
   misc: Float32Array;
   /** cap-cull fade weight per wave (1 = full contribution) */
   cap: Float32Array;
@@ -60,7 +60,13 @@ export function packWaves(waves: readonly Wave[]): PackedWaves {
     peel[o + 1] = w.peelAngle;
     peel[o + 2] = w.peelSpeed;
     peel[o + 3] = w.shoulderLength;
-    misc[o] = w.consistency;
+    // The wave's ACTUAL break depth (the local reef depth where this wave
+    // breaks). The GPU needs it for the same face-onset normalisation the
+    // CPU uses (sampleWave in wave.ts): a wave that breaks over the shallow
+    // reef crest breaks in less water than the McCowan depth of its own
+    // offshore height, so the two normalisations differ. misc.x used to
+    // carry `consistency`, which the new wave model no longer reads.
+    misc[o] = w.breakDepth;
     misc[o + 1] = w.breakStart;
     misc[o + 2] = w.peelDir;
     // Rideable width core: the along-strip hold before the wall envelope
@@ -287,8 +293,12 @@ vec4 sampleWaveGlsl(vec4 core, vec4 peel, vec4 misc, float cap, vec2 p, float t)
   float faceBack = 1.0 - ${f(s.faceBackDecay)} * smoothstepGlsl(0.0, ${f(r.width)}, -along);
   float approachGate = ${f(s.approachGateLo)} + ${f(s.approachGateGain)} *
     smoothstepGlsl(${f(s.approachGateStart)}, ${f(s.approachGateEnd)}, -crestZ);
-  float db = pow(core.y * pow(${f(d0)}, ${f(n)}) / ${f(gamma)}, ${f(1 / (1 + n))});
-  float ksBreak = pow(${f(d0)} / min(db, ${f(d0)}), ${f(n)});
+  // Face onset is normalised by the wave's ACTUAL break depth (misc.x),
+  // exactly like the CPU (sampleWave in wave.ts): the McCowan depth of the
+  // wave's own offshore height is only the break depth when the wave breaks
+  // on the reef face at that depth - a wave that breaks over the shallower
+  // reef crest breaks in less water.
+  float ksBreak = pow(${f(d0)} / min(misc.x, ${f(d0)}), ${f(n)});
   float shoalProgress = (ks - 1.0) / max(ksBreak - 1.0, 0.000001);
   float faceOnset = smootherstepGlsl(${f(s.faceOnsetStart)}, ${f(s.faceOnsetFull)}, shoalProgress);
   float face = clamp(faceBand * faceOnset * unbroken * faceBack *

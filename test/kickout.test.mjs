@@ -1,28 +1,37 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PARAMS } from "../src/params.ts";
-import { buildDragFrame, idleFrame } from "../src/input.ts";
+import { DEFAULT_PARAMS, DEFAULT_BOARD_PROFILE, waveConditionFromWave } from "../src/params.ts";
+import { buildDragFrame, idleFrame, referenceDistance } from "../src/input.ts";
 import { createSurfer, stepSurfer } from "../src/surfer.ts";
 import { RIDE, createRideState, stepRide } from "../src/riding.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 import { createWave, sampleWave, waveCrestZ, waveSpeed } from "../src/wave.ts";
+import { STEERING, alignmentRate } from "../src/steering.ts";
 
-// Owner supplement (Wyatt): over-turning is the only way to deliberately
-// leave a ride. Hold left/right past RIDE.steerAngleMin (36 deg) (camera-only
-// for the first RIDE.steerLookOnly 0.35 s), let the board nose pass RIDE.kickoutExitAngle off the ride line
-// (2.0 rad = 114.6 deg, inside the 110-130 deg band) and keep holding through
-// the RIDE.kickoutGrace window while the readable cue (lean + rail spray)
-// builds: only then is the kick-out confirmed. Inside the grace, releasing
-// or re-centring cancels and the rider keeps riding. Once confirmed the nose
-// carries over the shoulder/back and the rider lies down prone only on the
-// calm water behind the crest, then paddles back manually - no auto
-// paddle-back, no mid-face lie-down, no failure state. An ordinary carve or
-// cutback below the exit angle never lies the rider down.
+// Owner steering model (Wyatt, AGENTS.md 2027-01-01 16:12 — "Steering
+// model", superseding the sustained-gaze turn):
+//
+//   A standing swipe is a LOOK, and only a look: swipe distance proportional
+//   to angle, linear and smoothed, no fixed steps, no auto re-centre. The body
+//   and the route align SLOWLY to that look at a rate derived from the board
+//   + wave configuration. The kick-out is the only turn-driven exit and it
+//   needs the ALIGNED HEADING over-turned past the exit angle AND held for
+//   the grace window: a misaligned look, a brief tap and plain look movement
+//   never qualify. Once confirmed the nose carries over the shoulder/back
+//   and the rider lies down prone only on the calm water behind the crest,
+//   then paddles back manually - no auto paddle-back, no mid-face lie-down,
+//   no failure state. An ordinary carve or cutback below the exit angle never
+//   lies the rider down.
 
 const VIEW = 320;
 const DT = 1 / 60;
-const right = () => buildDragFrame(true, 200, 0, 180, VIEW);
-const left = () => buildDragFrame(true, -200, 0, 180, VIEW);
+const REF_PX = referenceDistance(VIEW);
+/** A full-width swipe: one reference width of drag. */
+const full = () => buildDragFrame(true, REF_PX, 0, 180, VIEW);
+/** A swipe of `widths` reference widths (the look is proportional to it). */
+const widths = (w) => buildDragFrame(true, w * REF_PX, 0, 180, VIEW);
+const right = () => widths(1);
+const left = () => widths(-1);
 const up = () => buildDragFrame(true, 0, -200, 180, VIEW);
 const idle = () => idleFrame();
 
@@ -69,20 +78,23 @@ function startRide(wave) {
 }
 
 /**
- * Drive one ride. `drag` is held until a release condition fires:
- *   releaseAfter       - seconds from ride start
- *   releaseAfterCross  - seconds after the nose first passes the exit angle
- *   oppositeAfterCross - within the grace, drag the other way instead
+ * Drive one ride. `drag` is held until a release/cancel condition fires:
+ *   releaseAfter      - seconds from ride start
+ *   releaseAfterHold  - seconds after the over-turn hold starts
+ *   cancelAfterHold   - seconds after the over-turn hold starts, drag the
+ *                       other way for `cancelFor` seconds (steering back
+ *                       inside the exit angle cancels the over-turn)
  * After the ride ends the frame is idle when releaseOnExit is set.
  */
 function simulate(opts = {}) {
   const {
     drag = "right",
+    dragWidths = 1,
     dts = [DT],
     releaseAfter = Infinity,
-    releaseAfterCross = Infinity,
-    oppositeAfterCross = Infinity,
-    oppositeFor = 0,
+    releaseAfterHold = Infinity,
+    cancelAfterHold = Infinity,
+    cancelFor = 0.15,
     releaseOnExit = true,
     maxT = 9,
   } = opts;
@@ -97,13 +109,19 @@ function simulate(opts = {}) {
   const modes = new Set([state.mode]);
   let exit = null;
   let firstOverT = -1;
+  let firstHoldT = -1;
   let maxOver = 0;
+  let maxHold = 0;
+  let maxRoute = 0;
   let graceCueMax = 0;
   let kickSeen = false;
   let elapsed = 0;
   let dtIndex = 0;
-  const held = drag === "right" ? right() : drag === "left" ? left() : idle();
-  const other = drag === "right" ? left() : right();
+  const held = drag === "right" ? widths(dragWidths) : drag === "left" ? widths(-dragWidths) : idle();
+  // Cancelling an over-turn means steering the look back inside the exit
+  // angle - a mild drag back toward the press point, not a full swing to the
+  // other side (that would over-turn the other way instead).
+  const other = drag === "right" ? widths(-dragWidths * 0.3) : widths(dragWidths * 0.3);
 
   while (elapsed < maxT) {
     const dt = dts[dtIndex % dts.length];
@@ -112,15 +130,15 @@ function simulate(opts = {}) {
     let frame;
     if (pre.mode === "RIDING") {
       let useOther = false;
-      if (firstOverT >= 0 && oppositeAfterCross !== Infinity) {
-        const since = elapsed - firstOverT;
-        useOther = since >= oppositeAfterCross && since < oppositeAfterCross + oppositeFor;
+      if (firstHoldT >= 0 && cancelAfterHold !== Infinity) {
+        const since = elapsed - firstHoldT;
+        useOther = since >= cancelAfterHold && since < cancelAfterHold + cancelFor;
       }
       const released =
         elapsed >= releaseAfter ||
-        (firstOverT >= 0 && elapsed - firstOverT >= releaseAfterCross) ||
-        (firstOverT >= 0 && oppositeAfterCross + oppositeFor !== Infinity &&
-          elapsed - firstOverT >= oppositeAfterCross + oppositeFor);
+        (firstHoldT >= 0 && elapsed - firstHoldT >= releaseAfterHold) ||
+        (firstHoldT >= 0 && cancelAfterHold !== Infinity &&
+          elapsed - firstHoldT >= cancelAfterHold + cancelFor);
       frame = released ? idle() : useOther ? other : held;
     } else {
       frame = releaseOnExit ? idle() : held;
@@ -136,6 +154,12 @@ function simulate(opts = {}) {
         if (r.kickOut) kickSeen = true;
         if (r.overAngle >= RIDE.kickoutExitAngle && !r.kickOut) {
           graceCueMax = Math.max(graceCueMax, r.overturnCue);
+        }
+        const st = r.steering;
+        if (st) {
+          maxHold = Math.max(maxHold, st.overHold);
+          maxRoute = Math.max(maxRoute, Math.abs(st.route));
+          if (st.overHold > 0 && firstHoldT < 0) firstHoldT = elapsed + dt;
         }
       }
       if (next.mode !== "RIDING" && !exit) {
@@ -185,23 +209,43 @@ function simulate(opts = {}) {
     elapsed += dt;
     if (exit && elapsed - exit.t > 4.6) break;
   }
-  return { wave, state, field, rows, modes, exit, firstOverT, maxOver, graceCueMax, kickSeen, t, initial };
+  return {
+    wave,
+    state,
+    field,
+    rows,
+    modes,
+    exit,
+    firstOverT,
+    firstHoldT,
+    maxOver,
+    maxHold,
+    maxRoute,
+    graceCueMax,
+    kickSeen,
+    t,
+    initial,
+  };
 }
 
-test("exit angle is calibrated in the 110-130 degree band and brief looks never carve", () => {
+test("exit angle is calibrated in the 110-130 degree band and a brief swipe only moves the look", () => {
   const deg = (RIDE.kickoutExitAngle * 180) / Math.PI;
   assert.ok(deg >= 110 && deg <= 130, `exit angle ${deg.toFixed(1)} deg inside 110-130`);
   assert.ok(RIDE.kickoutGrace >= 0.45 && RIDE.kickoutGrace <= 0.6, `grace ${RIDE.kickoutGrace}s ~0.5s`);
+  // The owner steering model has no onset delay and no fixed step: the look
+  // is proportional to the swipe from the first frame, and it can reach past
+  // the exit angle (that is what makes a kick-out possible at all).
+  assert.ok(STEERING.lookGain > 0, "the look is proportional to the swipe");
   assert.ok(
-    RIDE.steerLookOnly >= 0.3 && RIDE.steerLookOnly <= 0.4,
-    `sustained-look onset ${RIDE.steerLookOnly}s ~0.35s`,
+    STEERING.lookMax >= RIDE.kickoutExitAngle,
+    `the look reaches past the exit angle (${STEERING.lookMax} >= ${RIDE.kickoutExitAngle})`,
   );
-  const angleDeg = (RIDE.steerAngleMin * 180) / Math.PI;
-  assert.ok(angleDeg >= 35 && angleDeg <= 40, `threshold look angle ${angleDeg.toFixed(1)} deg outside 35-40`);
 
-  // A brief look (0.3 s < steerLookOnly 0.35 s) only moves the head glance:
-  // board, line and carve untouched.
+  // A brief swipe (0.3 s) only moves the LOOK. The body and the route follow
+  // it at the config-derived alignment rate, so nothing snaps: the board
+  // stays on the automatic line and the route barely leaves it.
   const wave = makeWave();
+  const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(wave));
   for (const frame of [right(), left()]) {
     const a = startRide(wave);
     const b = startRide(wave);
@@ -214,31 +258,49 @@ test("exit angle is calibrated in the 110-130 degree band and brief looks never 
       twin = stepSurfer(twin, idle(), DT, tTwin, b.field, DEFAULT_PARAMS).state;
       t += DT;
       tTwin += DT;
-      assert.equal(s.riding.turnOffset, 0, "a brief look never commands a carve");
-      assert.equal(s.riding.line, "shore");
+      assert.ok(
+        Math.abs(s.riding.turnOffset) <= bound * 0.3 + 1e-6,
+        `the route only follows at the alignment rate (${s.riding.turnOffset})`,
+      );
+      assert.equal(s.riding.line, "shore", "a brief swipe never leaves the shore line");
     }
-    assert.equal(s.locomotion.yaw, twin.locomotion.yaw, "brief look leaves the board on the auto line");
-    assert.equal(s.riding.targetYaw, twin.riding.targetYaw);
-    assert.equal(s.pose.bodyYaw, twin.pose.bodyYaw);
+    assert.ok(
+      Math.abs(s.riding.steering.look) > 0.2,
+      "the swipe moved the look immediately (no onset delay)",
+    );
+    assert.ok(
+      Math.abs(s.riding.steering.lookTarget) > Math.abs(s.riding.steering.look),
+      "the look is still travelling toward the swipe-proportional target",
+    );
+    assert.ok(
+      Math.abs(wrapAngle(s.locomotion.yaw - twin.locomotion.yaw)) < 0.02,
+      "a brief swipe leaves the board on the auto line",
+    );
+    assert.ok(
+      Math.abs(wrapAngle(s.pose.bodyYaw - twin.pose.bodyYaw)) < 0.05,
+      "a brief swipe leaves the body on the auto line",
+    );
   }
 });
 
 test("below the exit angle a carve or cutback never starts a kick-out and never lies down", () => {
-  // Right (shoulder side) hold shorter than the time to reach the exit angle.
-  const rightCarve = simulate({ drag: "right", releaseAfter: 1.5, maxT: 5 });
-  assert.equal(rightCarve.firstOverT, -1, "right carve never reaches the exit angle");
-  assert.ok(rightCarve.maxOver < RIDE.kickoutExitAngle, `max over angle ${rightCarve.maxOver}`);
-  assert.equal(rightCarve.kickSeen, false, "no kick-out state below the exit angle");
+  // A look that stays inside the exit angle (half a reference width) can
+  // never start a kick-out, however long it is held.
+  const rightCarve = simulate({ drag: "right", dragWidths: 0.5, maxT: 5 });
+  assert.ok(rightCarve.maxRoute < RIDE.kickoutExitAngle, `max route ${rightCarve.maxRoute}`);
+  assert.equal(rightCarve.maxHold, 0, "the over-turn hold never started");
+  assert.equal(rightCarve.kickSeen, false, "no kick-out below the exit angle");
   assert.equal(rightCarve.exit, null, "still riding after the carve eases back");
   assert.equal(rightCarve.state.mode, "RIDING");
 
   // Left (toward the whitewater) is a cutback first, not an exit.
-  const cutback = simulate({ drag: "left", releaseAfter: 1.25, maxT: 4 });
+  const cutback = simulate({ drag: "left", dragWidths: 0.5, maxT: 5 });
   assert.ok(
     cutback.rows.some((r) => r.riding?.line === "cutback"),
     "left hold first carves as a cutback toward the breaking front",
   );
-  assert.equal(cutback.firstOverT, -1, "cutback never reaches the exit angle");
+  assert.ok(cutback.maxRoute < RIDE.kickoutExitAngle, `max route ${cutback.maxRoute}`);
+  assert.equal(cutback.maxHold, 0, "the over-turn hold never started");
   assert.equal(cutback.kickSeen, false, "a cutback below the exit angle never starts a kick-out");
   assert.equal(cutback.exit, null, "still riding after the cutback");
   for (const bad of ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE", "PADDLE"]) {
@@ -246,50 +308,79 @@ test("below the exit angle a carve or cutback never starts a kick-out and never 
   }
 });
 
-test("re-centring inside the grace cancels the kick-out and the rider keeps riding", () => {
-  // Release just after the nose passes the exit angle (inside the 0.5 s grace).
-  // Observe for several seconds: a real save must also recover the face, not
-  // merely delay lost-face until after the old 4.6 s cut-off.
-  const cancelled = simulate({ drag: "right", releaseAfterCross: 0.2, maxT: 9 });
-  assert.ok(cancelled.firstOverT > 0, "the nose did pass the exit angle");
-  assert.ok(cancelled.graceCueMax > 0.15, `the readable cue had started (${cancelled.graceCueMax})`);
-  assert.equal(cancelled.kickSeen, false, "releasing inside the grace never confirms a kick-out");
+test("steering back inside the exit angle cancels the kick-out and the rider keeps riding", () => {
+  // The over-turn starts when the ALIGNED heading passes the exit angle.
+  // Steering the look back inside the exit angle before the grace window
+  // elapses cancels it and the rider keeps riding.
+  const cancelled = simulate({ drag: "right", cancelAfterHold: 0.0, cancelFor: 0.2, maxT: 9 });
+  assert.ok(cancelled.firstHoldT > 0, "the over-turn hold started");
+  assert.ok(
+    cancelled.maxHold < RIDE.kickoutGrace,
+    `the cancelled hold stayed inside the grace (${cancelled.maxHold.toFixed(3)} s)`,
+  );
+  assert.equal(cancelled.kickSeen, false, "steering back inside the grace never confirms a kick-out");
   assert.equal(cancelled.exit, null, "no exit at all - the ride continues");
   assert.equal(cancelled.state.mode, "RIDING", "still up and riding after the cancel");
-  // Every frame after the release stays RIDING for at least a second, and the
+  // Every frame after the cancel stays RIDING for at least a second, and the
   // ride is still alive and back on the face well beyond the lost-face grace.
-  const releaseT = cancelled.firstOverT + 0.2;
-  const after = cancelled.rows.filter((r) => r.t >= releaseT && r.t <= releaseT + 1.0);
-  assert.ok(after.length > 20 && after.every((r) => r.mode === "RIDING"), "riding continues after re-centring");
-  const extended = cancelled.rows.filter((r) => r.t >= releaseT + 2.0);
-  assert.ok(extended.length > 60 && extended.every((r) => r.mode === "RIDING"), "still riding >2 s after releasing");
+  const cancelT = cancelled.firstHoldT;
+  const after = cancelled.rows.filter((r) => r.t >= cancelT && r.t <= cancelT + 1.0);
+  assert.ok(after.length > 20 && after.every((r) => r.mode === "RIDING"), "riding continues after the cancel");
+  const extended = cancelled.rows.filter((r) => r.t >= cancelT + 2.0);
+  assert.ok(extended.length > 60 && extended.every((r) => r.mode === "RIDING"), "still riding >2 s after cancelling");
+  // The cancelled over-turn unwinds: the heading comes back inside the exit
+  // angle and realigns with the look (the alignment rate is slow, so the
+  // rider is never dropped either).
   const last = cancelled.rows[cancelled.rows.length - 1];
-  assert.ok(last.riding.facePos > 0.15, `recovered onto the wave face (facePos ${last.riding.facePos.toFixed(2)})`);
-
-  // Dragging the other way inside the grace cancels too.
-  const reversed = simulate({ drag: "right", oppositeAfterCross: 0.1, oppositeFor: 0.15, maxT: 9 });
-  assert.equal(reversed.kickSeen, false, "reversing the look inside the grace cancels");
-  assert.equal(reversed.exit, null, "no kick-out after the reversal");
-  assert.equal(reversed.state.mode, "RIDING");
-  const tRev = reversed.firstOverT + 0.3;
-  const revRows = reversed.rows.filter((r) => r.t >= tRev && r.t <= tRev + 0.8);
-  assert.ok(revRows.every((r) => r.mode === "RIDING"), "riding continues after reversing");
-  assert.ok(reversed.rows[reversed.rows.length - 1].riding.facePos > 0.15, "reversal recovered onto the face");
+  assert.ok(
+    Math.abs(last.riding.steering.route) < RIDE.kickoutExitAngle,
+    `the heading came back inside the exit angle (${last.riding.steering.route.toFixed(3)})`,
+  );
+  assert.ok(
+    last.riding.steering.alignError <= STEERING.alignTolerance + 1e-9,
+    `the heading realigned with the look (${last.riding.steering.alignError.toFixed(3)} rad)`,
+  );
+  assert.ok(
+    Math.abs(last.riding.steering.route) < Math.abs(cancelled.maxRoute) * 0.5,
+    `the route unwound off the over-turn (${last.riding.steering.route.toFixed(3)} of ${cancelled.maxRoute.toFixed(3)})`,
+  );
+  for (const bad of ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE", "PADDLE"]) {
+    assert.equal(cancelled.modes.has(bad), false, `the cancelled over-turn never enters ${bad}`);
+  }
 });
 
-test("grace cancel saves the ride for every release timing in the 0-0.45 s window", () => {
+test("a cancel inside the grace saves the ride for every cancel timing, and a late one does not", () => {
   for (const delay of [0, 0.1, 0.2, 0.3, 0.45]) {
-    const sim = simulate({ drag: "right", releaseAfterCross: delay, maxT: 9 });
-    const releaseT = sim.firstOverT + delay;
-    const extended = sim.rows.filter((r) => r.t >= releaseT + 2.0);
+    const sim = simulate({ drag: "right", cancelAfterHold: delay, cancelFor: 0.2, maxT: 9 });
+    const cancelT = sim.firstHoldT + delay;
+    const extended = sim.rows.filter((r) => r.t >= cancelT + 2.0);
     assert.ok(extended.length > 60, `delay ${delay}s: observation window >2 s`);
-    assert.ok(extended.every((r) => r.mode === "RIDING"), `delay ${delay}s: still RIDING >2 s after release`);
+    assert.ok(extended.every((r) => r.mode === "RIDING"), `delay ${delay}s: still RIDING >2 s after the cancel`);
     assert.equal(sim.kickSeen, false, `delay ${delay}s: no kick-out confirmed`);
     assert.equal(sim.exit, null, `delay ${delay}s: no exit after the cancelled over-turn`);
     assert.equal(sim.state.mode, "RIDING", `delay ${delay}s: still riding`);
     const last = sim.rows[sim.rows.length - 1];
-    assert.ok(last.riding.facePos > 0.15, `delay ${delay}s: back on the wave face (${last.riding.facePos.toFixed(2)})`);
+    assert.ok(
+      Math.abs(last.riding.steering.route) < RIDE.kickoutExitAngle,
+      `delay ${delay}s: the heading came back inside the exit angle (${last.riding.steering.route.toFixed(3)})`,
+    );
+    // The heading converges back to the look again (the alignment rate is
+    // slow, so it is still closing the gap at the end of the window).
+    const tail = sim.rows.filter((r) => r.riding && r.t >= last.t - 1.5);
+    const errNow = tail[tail.length - 1].riding.steering.alignError;
+    const errBefore = tail[0].riding.steering.alignError;
+    assert.ok(
+      errNow <= STEERING.alignTolerance + 1e-9 || errNow < errBefore,
+      `delay ${delay}s: the heading converges back to the look (${errBefore.toFixed(3)} -> ${errNow.toFixed(3)})`,
+    );
   }
+  // A cancel that lands after the grace window is too late: the kick-out is
+  // already confirmed, so the ride ends the same way a sustained over-turn
+  // does.
+  const late = simulate({ drag: "right", cancelAfterHold: 0.6, cancelFor: 0.2, maxT: 9 });
+  assert.ok(late.kickSeen, "a cancel after the grace window no longer saves the ride");
+  assert.ok(late.exit, "the over-turn ended the ride");
+  assert.equal(late.exit.cause, "kick-out", "exit reason is the over-turn kick-out");
 });
 
 for (const drag of ["right", "left"]) {
@@ -393,6 +484,9 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
   };
   const base = runs["60hz"];
   assert.ok(base.exit && base.exit.cause === "kick-out");
+  // The alignment rate comes from the board + wave configuration, never from
+  // a hard constant: the route may never move faster than that.
+  const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(makeWave()));
   for (const [name, sim] of Object.entries(runs)) {
     assert.ok(sim.exit && sim.exit.cause === "kick-out", `${name}: kick-out exit`);
     assert.ok(
@@ -400,8 +494,8 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
       `${name}: exit time ${sim.exit.t.toFixed(3)} vs ${base.exit.t.toFixed(3)}`,
     );
     assert.ok(
-      Math.abs(sim.firstOverT - base.firstOverT) < 0.12,
-      `${name}: threshold crossing ${sim.firstOverT.toFixed(3)} vs ${base.firstOverT.toFixed(3)}`,
+      Math.abs(sim.firstHoldT - base.firstHoldT) < 0.15,
+      `${name}: over-turn start ${sim.firstHoldT.toFixed(3)} vs ${base.firstHoldT.toFixed(3)}`,
     );
     let maxBoardRate = 0;
     let maxBodyRate = 0;
@@ -409,10 +503,12 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
     let prev = null;
     for (const r of sim.rows) {
       if (prev && prev.riding && r.riding) {
+        // The route is the alignment command: it may only ever move at the
+        // config-derived rate, so no swipe and no frame spike can snap it.
         const dTurn = Math.abs(r.riding.turnOffset - prev.riding.turnOffset);
         assert.ok(
-          dTurn <= RIDE.steerSlew * r.dt + 1e-6,
-          `${name}: carve command slews smoothly (${dTurn} over ${r.dt})`,
+          dTurn <= bound * r.dt + 1e-6,
+          `${name}: the route aligns at the config rate (${dTurn} over ${r.dt})`,
         );
         maxBoardRate = Math.max(maxBoardRate, Math.abs(wrapAngle(r.loco.yaw - prev.loco.yaw)) / r.dt);
         maxBodyRate = Math.max(maxBodyRate, Math.abs(wrapAngle(r.pose.bodyYaw - prev.pose.bodyYaw)) / r.dt);
@@ -424,17 +520,24 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
       maxBoardRate <= DEFAULT_PARAMS.turnRate + 0.06,
       `${name}: board yaw rate bounded (${maxBoardRate.toFixed(3)} rad/s)`,
     );
-    assert.ok(maxBodyRate <= 3.0, `${name}: body yaw rate bounded (${maxBodyRate.toFixed(3)})`);
+    assert.ok(
+      maxBodyRate <= bound + 1e-6,
+      `${name}: body yaw rate bounded by the alignment rate (${maxBodyRate.toFixed(3)})`,
+    );
     assert.ok(maxCueRate <= 3.0, `${name}: cue rate bounded (${maxCueRate.toFixed(3)})`);
   }
 
-  // Lag order during the carve: gaze (glance included) leads the body, the
-  // body leads the board by the extra board-side lag. Compare each channel's
-  // progress toward the commanded carve angle.
+  // Lag order during the alignment: the LOOK (the gaze) leads the body, the
+  // body leads the board. Compare each channel's progress toward the
+  // commanded alignment angle.
   const sim = runs["60hz"];
   let checked = 0;
   for (const r of sim.rows) {
-    if (!r.riding || r.t < 1.15 || r.t > sim.firstOverT) continue;
+    // Compare once the angled pop-up line has fully released: while the
+    // takeoff angle is still unwinding the board is (correctly) still on the
+    // angled line, which is not a lead-order violation.
+    const afterTakeoff = RIDE.takeoffHold + RIDE.takeoffRelease + 0.4;
+    if (!r.riding || r.t < afterTakeoff || r.t > sim.firstHoldT) continue;
     const turn = r.riding.turnOffset;
     if (turn < 0.5) continue;
     const elapsed = r.riding.elapsed;
@@ -445,7 +548,7 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
     // Right-hander (peelDir -1): takeoff offset is +angle.
     const autoYaw = wrapAngle(Math.PI + RIDE.takeoffAngle * takeoffW);
     // Gaze leads the body (wrap-safe difference), body leads board (progress
-    // toward the commanded carve, board referenced to its own auto line).
+    // toward the commanded alignment, board referenced to its own auto line).
     const gazeOverBody = wrapAngle(r.pose.gazeYaw - r.pose.bodyYaw);
     const bodyProgress = wrapAngle(r.pose.bodyYaw - Math.PI) / turn;
     const boardProgress = wrapAngle(r.loco.yaw - autoYaw) / turn;
@@ -459,5 +562,5 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
     );
     checked++;
   }
-  assert.ok(checked > 30, `lag order checked across the carve (${checked} frames)`);
+  assert.ok(checked > 30, `lag order checked across the alignment (${checked} frames)`);
 });

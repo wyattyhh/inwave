@@ -1,7 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PARAMS, RIDE_CAMERA } from "../src/params.ts";
+import {
+  DEFAULT_BOARD_PROFILE,
+  DEFAULT_PARAMS,
+  RIDE_CAMERA,
+  waveConditionFromWave,
+} from "../src/params.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
+import { alignmentRate } from "../src/steering.ts";
 import { createSurfer, stepSurfer, setOutcomeOverride } from "../src/surfer.ts";
 import {
   RIDE,
@@ -20,6 +26,7 @@ import {
   ridingEye,
   ridingFov,
 } from "../src/scene.ts";
+import { wrapAngle } from "../src/state-machine.ts";
 
 const VIEW = 320;
 const DT = 1 / 60;
@@ -235,15 +242,15 @@ test("gaze moves first: the board lean and heading chase the look direction", ()
     );
   }
 
-  // Live wiring after pop-up: a right drag only moves the head glance; the
-  // body, board, lean and gaze lead stay on the automatic ride line.
+  // Live wiring after pop-up (owner steering model): a right drag moves the
+  // LOOK; the body and the route follow it slowly, at the board+wave derived
+  // alignment rate, and the board follows them by inertia.
   const { state: start, t: t0, field } = enterRiding();
   const twin = enterRiding();
   let state = start;
   let auto = twin.state;
   let t = t0;
   let tAuto = twin.t;
-  // Brief 0.3 s look (inside steerLookOnly 0.35 s): camera-only.
   for (let i = 0; i < 18; i++) {
     state = stepSurfer(state, right(), DT, t, field, DEFAULT_PARAMS).state;
     auto = stepSurfer(auto, idle(), DT, tAuto, twin.field, DEFAULT_PARAMS).state;
@@ -251,12 +258,27 @@ test("gaze moves first: the board lean and heading chase the look direction", ()
     tAuto += DT;
   }
   const gazeOff = Math.abs(offsetFromShore(state.pose.gazeYaw));
-  assert.ok(gazeOff > 0.2, `head glance follows the right drag (${gazeOff})`);
+  assert.ok(gazeOff > 0.2, `the camera follows the right drag (${gazeOff})`);
   assert.ok(Math.abs(state.pose.glanceYaw) > 0.2, "the look rides the head-only glance channel");
-  assert.equal(state.pose.bodyYaw, auto.pose.bodyYaw, "body ignores the camera look");
-  assert.equal(state.locomotion.yaw, auto.locomotion.yaw, "board ignores the camera look");
-  assert.equal(state.riding.lean, auto.riding.lean, "board lean stays on the automatic line");
-  assert.equal(state.riding.gazeLead, auto.riding.gazeLead, "ride gaze lead stays automatic");
+  // The body and the board may only have crept toward the look, and only at
+  // the alignment rate - the look never snaps the ride.
+  const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(wave));
+  const elapsed = 18 * DT;
+  const bodyOff = Math.abs(wrapAngle(state.pose.bodyYaw - auto.pose.bodyYaw));
+  assert.ok(
+    bodyOff <= bound * elapsed + 1e-6,
+    `the body moved ${bodyOff.toFixed(4)} rad (alignment bound ${(bound * elapsed).toFixed(4)})`,
+  );
+  const yawOff = Math.abs(wrapAngle(state.locomotion.yaw - auto.locomotion.yaw));
+  assert.ok(
+    yawOff <= bound * elapsed + 1e-6,
+    `the board heading moved ${yawOff.toFixed(4)} rad (alignment bound ${(bound * elapsed).toFixed(4)})`,
+  );
+  assert.ok(
+    Math.abs(state.riding.steering.look) > bodyOff,
+    "the look leads the body",
+  );
+  assert.equal(state.riding.kickOut, null, "a look never kicks the rider out");
 });
 
 test("rail engagement and momentum: carving forward/right keeps speed, flat tracking bleeds it", () => {
@@ -333,11 +355,11 @@ test("full ride: angled pop-up, camera-only drags keep the auto line, idle loses
   }
   assert.equal(idleState.mode, "RIDING");
 
-  // A brief drag (0.3 s, inside the camera-only window) in any direction is
-  // camera-only after pop-up: right/left/up/down and diagonals leave the
-  // board trajectory bit-identical to the idle twin (no carve, no trim, no
-  // steering), while staying standing on the wave. A sustained lateral hold
-  // carves and can kick out - covered by test/kickout.test.mjs.
+  // A brief drag (0.3 s) after pop-up: a vertical drag is camera-only (the
+  // pitch), a lateral one moves the LOOK - and the body/route follow it
+  // slowly, so the board may only differ from the idle twin by the
+  // alignment rate. Either way the rider stays standing on the wave. A
+  // sustained over-turn kicks out - covered by test/kickout.test.mjs.
   const drags = [
     ["right", right()],
     ["left", left()],
@@ -360,15 +382,37 @@ test("full ride: angled pop-up, camera-only drags keep the auto line, idle loses
       tAuto += DT;
     }
     assert.equal(s.mode, "RIDING", `${name} stays riding`);
-    assert.equal(s.locomotion.yaw, auto.locomotion.yaw, `${name} never steers the board`);
-    assert.equal(s.locomotion.speed, auto.locomotion.speed, `${name} never trims or brakes`);
-    assert.equal(s.riding.line, auto.riding.line, `${name} keeps the auto line`);
+    // The automatic ride state is untouched: no trim, no brake, no posture
+    // change, no turn-driven exit.
     assert.equal(s.riding.trim, 0, `${name} never trims`);
-    assert.equal(s.riding.lean, auto.riding.lean, `${name} keeps the auto lean`);
-    assert.equal(s.riding.momentum, auto.riding.momentum, `${name} keeps the auto momentum`);
-    assert.equal(s.riding.rail, auto.riding.rail, `${name} keeps the auto rail`);
+    assert.equal(s.riding.kickOut, null, `${name} never kicks out`);
     assert.ok(s.pose.popUp >= RIDE.popupThreshold - 1e-6, `${name} stays standing`);
     assert.equal(s.pose.sit, 0, `${name} never sits or lies down`);
+    // A vertical drag is camera-only: the ride is bit-identical to the idle
+    // twin. A lateral one only moves the look, so the board may differ from
+    // the twin by the alignment rate and no more.
+    const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(b.wave));
+    const elapsed = 18 * DT;
+    const yawOff = Math.abs(wrapAngle(s.locomotion.yaw - auto.locomotion.yaw));
+    if (drag.dx === 0) {
+      assert.equal(s.locomotion.yaw, auto.locomotion.yaw, `${name} never steers the board`);
+      assert.equal(s.locomotion.speed, auto.locomotion.speed, `${name} never trims or brakes`);
+      assert.equal(s.riding.lean, auto.riding.lean, `${name} keeps the auto lean`);
+      assert.equal(s.riding.rail, auto.riding.rail, `${name} keeps the auto rail`);
+    } else {
+      assert.ok(
+        yawOff <= bound * elapsed + 1e-6,
+        `${name} steers only at the alignment rate (${yawOff.toFixed(4)} rad)`,
+      );
+      assert.ok(
+        Math.abs(s.locomotion.speed - auto.locomotion.speed) < 0.05,
+        `${name} never trims or brakes`,
+      );
+      assert.ok(
+        Math.abs(s.riding.lean - auto.riding.lean) < 0.2,
+        `${name} keeps the auto lean`,
+      );
+    }
   }
 
   // Idle with no carve at all eventually loses the face gently (prone, no

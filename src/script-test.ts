@@ -10,10 +10,11 @@
 // harness stays deterministic across runs; the probabilistic sampler itself
 // is covered by the regular test suite.
 
-import { buildDragFrame, idleFrame, type DragFrame } from "./input.ts";
+import { buildDragFrame, idleFrame, referenceDistance, type DragFrame } from "./input.ts";
 import { DEFAULT_PARAMS, type Params } from "./params.ts";
 import { BASE_GAZE_PITCH } from "./pose.ts";
 import { RIDE } from "./riding.ts";
+import { STEERING } from "./steering.ts";
 import { SURFER_STATES, wrapAngle } from "./state-machine.ts";
 import {
   createSurfer,
@@ -72,6 +73,9 @@ export function createPerfectWaveField(wave: Wave = createPerfectWave()): WaveFi
 
 // --- Scripted drag frames (fixed viewport, fixed pointer speed) -------------
 
+/** The viewport the scripted drag frames are built for. */
+export const SCRIPT_VIEWPORT = 320;
+
 const frame = (dx: number, dy: number): DragFrame =>
   buildDragFrame(true, dx, dy, 180, SCRIPT_VIEW);
 
@@ -83,6 +87,25 @@ const inputRight = (): DragFrame => frame(200, 0);
 const inputLeft = (): DragFrame => frame(-200, 0);
 const inputUpRight = (): DragFrame => frame(180, -180);
 const inputUpLeft = (): DragFrame => frame(-180, -180);
+
+/**
+ * Owner steering model: the look is proportional to the swipe and it STAYS
+ * where the player left it - there is no auto re-centre. A scripted look
+ * therefore has to be steered back explicitly: release the press, then
+ * counter-swipe exactly as far as the look travelled.
+ */
+const SCRIPT_REF_PX = referenceDistance(SCRIPT_VIEWPORT);
+const lookBackInput = (sign: number) => (phaseT: number, state: SurferState): DragFrame => {
+  if (phaseT < 0.3) return frame(sign * 60, 0);
+  if (phaseT < 0.35) return idleFrame(); // release the press before re-aiming
+  const steering = state.riding?.steering;
+  // The counter-swipe is sized ONCE, from the look held when the press
+  // started: a swipe is measured from the press point, so its size must not
+  // change while the press is held.
+  const base = phaseT < 0.4 ? (steering?.look ?? 0) : (steering?.pressLook ?? 0);
+  const px = (-base / STEERING.lookGain) * SCRIPT_REF_PX;
+  return frame(Math.max(-260, Math.min(260, px)), 0);
+};
 
 // --- Report model -----------------------------------------------------------
 
@@ -141,6 +164,16 @@ function fmt(n: number, digits = 3): string {
 }
 
 /** Distance from the shore-facing heading (+/-PI). */
+/**
+ * How far the board heading may travel while a look is chasing the route:
+ * the board+wave derived alignment rate over the step, plus the board's own
+ * inertia margin (the board follows the route, it does not jump to it).
+ */
+function lookSteerBound(c: ExpectContext): number {
+  const rate = c.end.riding?.steering?.alignRate ?? 0;
+  return rate * c.duration + 0.25;
+}
+
 function shoreErr(yaw: number): number {
   return Math.abs(Math.abs(wrapAngle(yaw)) - Math.PI);
 }
@@ -685,17 +718,26 @@ function perfectWaveScenario(): ScenarioSpec {
       },
       {
         id: "look-right",
-        label: "15 look right (camera only, brief 0.3 s)",
-        input: inputRight,
-        until: (s, phaseT) => phaseT >= 0.3 || s.mode !== "RIDING",
-        maxDuration: 0.35,
+        label: "15 look right (camera look, brief 0.3 s, steered back)",
+        // Owner steering model: the swipe moves the look; the look stays put
+        // (no auto re-centre), so the script steers it back explicitly.
+        input: lookBackInput(1),
+        until: (s, phaseT) => phaseT >= 0.7 || s.mode !== "RIDING",
+        maxDuration: 0.8,
         expect: {
-          state: (c) => ok(c.end.mode === "RIDING" && c.end.riding?.line === "shore", `expected RIDING on the automatic shore line, got ${c.end.mode} line=${c.end.riding?.line ?? "none"}`),
-          heading: (c) => ok(Math.abs(shoreOffset(c.end.locomotion.yaw)) <= 0.35, `expected auto shore heading (never a shoulder carve), got yaw=${fmt(c.end.locomotion.yaw)} offset=${fmt(shoreOffset(c.end.locomotion.yaw))}`),
-          gaze: (c) => ok(shoreOffset(c.end.pose.gazeYaw) > 0.3, `expected camera look toward the right shoulder, got offset ${fmt(shoreOffset(c.end.pose.gazeYaw))}`),
+          state: (c) => ok(c.end.mode === "RIDING", `expected RIDING, got ${c.end.mode}`),
+          heading: (c) => ok(
+            Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= lookSteerBound(c),
+            `expected the heading to creep only at the alignment rate, got ${fmt(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw))}`,
+          ),
+          gaze: (c) => ok(
+            c.metrics.maxGlance > 0.3,
+            `expected the camera to look right, got max |glance|=${fmt(c.metrics.maxGlance)}`,
+          ),
           extras: (c) => [
             { name: "head-only look right", pass: c.metrics.maxGlance > 0.3, detail: `max |glance|=${fmt(c.metrics.maxGlance)}` },
-            { name: "auto shore line kept", pass: c.metrics.lines.has("shore") && !c.metrics.lines.has("shoulder") && !c.metrics.lines.has("cutback"), detail: `lines=${[...c.metrics.lines].join(",")}` },
+            { name: "look only steers at the alignment rate", pass: Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= lookSteerBound(c), detail: `heading moved ${fmt(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw))} (bound ${fmt(lookSteerBound(c))})` },
+            { name: "look steered back explicitly (no auto re-centre)", pass: Math.abs(c.end.riding?.steering?.lookTarget ?? 1) <= 0.15, detail: `look target ${fmt(c.end.riding?.steering?.lookTarget ?? NaN)}` },
             { name: "no trim from look drag", pass: Math.abs(c.metrics.maxTrim) <= 1e-6 && Math.abs(c.metrics.minTrim) <= 1e-6, detail: `trim ${fmt(c.metrics.minTrim)}..${fmt(c.metrics.maxTrim)}` },
             { name: "standing through look", pass: c.metrics.maxPop >= RIDE.popupThreshold - 1e-6 && c.end.pose.sit === 0, detail: `popUp=${fmt(c.end.pose.popUp)} sit=${fmt(c.end.pose.sit)}` },
           ],
@@ -703,17 +745,24 @@ function perfectWaveScenario(): ScenarioSpec {
       },
       {
         id: "look-left",
-        label: "16 look left (camera only, brief 0.3 s)",
-        input: inputLeft,
-        until: (s, phaseT) => phaseT >= 0.3 || s.mode !== "RIDING",
-        maxDuration: 0.35,
+        label: "16 look left (camera look, brief 0.3 s, steered back)",
+        input: lookBackInput(-1),
+        until: (s, phaseT) => phaseT >= 0.7 || s.mode !== "RIDING",
+        maxDuration: 0.8,
         expect: {
-          state: (c) => ok(c.end.mode === "RIDING" && c.end.riding?.line === "shore", `expected RIDING on the automatic shore line, got ${c.end.mode} line=${c.end.riding?.line ?? "none"}`),
-          heading: (c) => ok(Math.abs(shoreOffset(c.end.locomotion.yaw)) <= 0.35, `expected auto shore heading (never a cutback), got yaw=${fmt(c.end.locomotion.yaw)} offset=${fmt(shoreOffset(c.end.locomotion.yaw))}`),
-          gaze: (c) => ok(shoreOffset(c.end.pose.gazeYaw) < -0.2, `expected camera look toward the breaking front, got offset ${fmt(shoreOffset(c.end.pose.gazeYaw))}`),
+          state: (c) => ok(c.end.mode === "RIDING", `expected RIDING, got ${c.end.mode}`),
+          heading: (c) => ok(
+            Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= lookSteerBound(c),
+            `expected the heading to creep only at the alignment rate, got ${fmt(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw))}`,
+          ),
+          gaze: (c) => ok(
+            c.metrics.maxGlance > 0.3,
+            `expected the camera to look left, got max |glance|=${fmt(c.metrics.maxGlance)}`,
+          ),
           extras: (c) => [
             { name: "head-only look left", pass: c.metrics.maxGlance > 0.3, detail: `max |glance|=${fmt(c.metrics.maxGlance)}` },
-            { name: "no cutback from look", pass: c.metrics.lines.has("shore") && !c.metrics.lines.has("cutback") && !c.metrics.lines.has("shoulder"), detail: `lines=${[...c.metrics.lines].join(",")}` },
+            { name: "look only steers at the alignment rate", pass: Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= lookSteerBound(c), detail: `heading moved ${fmt(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw))} (bound ${fmt(lookSteerBound(c))})` },
+            { name: "look steered back explicitly (no auto re-centre)", pass: Math.abs(c.end.riding?.steering?.lookTarget ?? 1) <= 0.15, detail: `look target ${fmt(c.end.riding?.steering?.lookTarget ?? NaN)}` },
             { name: "no trim from look drag", pass: Math.abs(c.metrics.maxTrim) <= 1e-6 && Math.abs(c.metrics.minTrim) <= 1e-6, detail: `trim ${fmt(c.metrics.minTrim)}..${fmt(c.metrics.maxTrim)}` },
             { name: "standing through look", pass: c.metrics.maxPop >= RIDE.popupThreshold - 1e-6 && c.end.pose.sit === 0, detail: `popUp=${fmt(c.end.pose.popUp)} sit=${fmt(c.end.pose.sit)}` },
           ],
@@ -1037,7 +1086,6 @@ export function formatScriptReport(report: ScriptReport): string[] {
 // nothing except by the caller, and reports per-step observations plus a
 // copyable Markdown/JSON feedback packet.
 
-export const SCRIPT_VIEWPORT = 320;
 
 export interface ScriptGesture {
   dx: number;

@@ -62,6 +62,13 @@ export interface AssistDrive {
   speedTauUp?: number;
   speedTauDown?: number;
   yawTau?: number;
+  /**
+   * Hard cap on the heading change in a single step (rad). The steering
+   * model uses it so a huge swipe or a frame-time spike can never snap the
+   * board: the heading may only ever turn at the config-derived alignment
+   * rate, whatever the frame took.
+   */
+  maxYawStep?: number;
 }
 
 export interface LocomotionStepInput {
@@ -254,7 +261,15 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     yawRate = clamp(yawRate, -rateLimit, rateLimit);
   }
   if (releasing && Math.abs(yawRate) < 0.002 && Math.abs(yawRateTarget) < 0.002) yawRate = 0;
-  const yaw = wrapAngle(prev.yaw + yawRate * dt);
+  // A single step may never turn the board further than the drive allows
+  // (owner steering model): the cap is absolute, so a long frame cannot snap
+  // the heading even though the rate limit is per second.
+  let yawDelta = yawRate * dt;
+  if (assist && assist.maxYawStep !== undefined && Number.isFinite(assist.maxYawStep)) {
+    const cap = Math.max(0, assist.maxYawStep);
+    yawDelta = clamp(yawDelta, -cap, cap);
+  }
+  const yaw = wrapAngle(prev.yaw + yawDelta);
   let turnCompleted = false;
   if (mode === "TURNING") {
     const targetYaw = input.turnBack ? 0 : Math.PI;

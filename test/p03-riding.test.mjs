@@ -1,9 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_PARAMS } from "../src/params.ts";
-import { buildDragFrame, idleFrame } from "../src/input.ts";
+import {
+  DEFAULT_BOARD_PROFILE,
+  DEFAULT_PARAMS,
+  waveConditionFromWave,
+} from "../src/params.ts";
+import { STEERING, alignmentRate } from "../src/steering.ts";
+import { buildDragFrame, idleFrame, referenceDistance } from "../src/input.ts";
 import { createSurfer, stepSurfer } from "../src/surfer.ts";
-import { wrapAngle } from "../src/state-machine.ts";
+import { SHORE_YAW, wrapAngle } from "../src/state-machine.ts";
 import {
   RIDE,
   classifyRideGaze,
@@ -29,6 +34,8 @@ const down = (speed = 180) => buildDragFrame(true, 0, 200, speed, VIEW);
 const right = (speed = 180) => buildDragFrame(true, 200, 0, speed, VIEW);
 const left = (speed = 180) => buildDragFrame(true, -200, 0, speed, VIEW);
 const idle = () => idleFrame();
+/** A horizontal drag of an exact pixel distance (the swipe length). */
+const swipePx = (px) => buildDragFrame(true, px, 0, 180, VIEW);
 
 function makeWave() {
   return createWave({
@@ -85,7 +92,7 @@ test("riding gaze classification: shoulder, shore, cutback", () => {
   assert.equal(classifyRideGaze(Math.PI - 0.3, 1, DEFAULT_PARAMS), "shoulder");
 });
 
-test("riding look drag: head gaze glides with the drag while body and board stay automatic", () => {
+test("riding look drag: the look answers the drag while the body and board follow slowly", () => {
   const a = enterRiding();
   const b = enterRiding();
   assert.ok(a.state.pose.popUp > 0.9, `standing pop-up ${a.state.pose.popUp}`);
@@ -93,7 +100,9 @@ test("riding look drag: head gaze glides with the drag while body and board stay
   let auto = b.state;
   let tLook = a.t;
   let tAuto = b.t;
-  // Brief 0.3 s look, inside steerLookOnly 0.35 s: camera-only.
+  // A 0.3 s drag. Owner steering model: the drag moves the LOOK, and the
+  // body and the route only creep toward it, at the board+wave derived
+  // alignment rate.
   for (let i = 0; i < 18; i++) {
     look = stepSurfer(look, right(), DT, tLook, a.field, DEFAULT_PARAMS).state;
     auto = stepSurfer(auto, idle(), DT, tAuto, b.field, DEFAULT_PARAMS).state;
@@ -101,24 +110,35 @@ test("riding look drag: head gaze glides with the drag while body and board stay
     tAuto += DT;
   }
   assert.equal(look.mode, "RIDING");
-  const gazeOff = Math.abs(wrapAngle(look.pose.gazeYaw - Math.PI));
-  assert.ok(gazeOff > 0.2, `head glance follows the right drag (${gazeOff})`);
-  assert.ok(Math.abs(look.pose.glanceYaw) > 0.2, `glance carries the look (${look.pose.glanceYaw})`);
+  const lookOffset = look.riding.steering.look;
+  assert.ok(lookOffset > 0.2, `the look follows the drag (${lookOffset})`);
+  assert.ok(Math.abs(look.pose.glanceYaw) > 0.2, `the camera carries the look (${look.pose.glanceYaw})`);
   assert.ok(look.pose.gazePitch >= auto.pose.gazePitch - 1e-9, "right drag does not tilt the camera");
-  // Body and board are bit-identical to the idle twin: drag only drives the
-  // head glance/camera, never locomotion or the ride line.
+  // The body and the board follow the look SLOWLY: over the 0.3 s they may
+  // only have moved by the config-derived alignment rate, and they are still
+  // far behind the look itself.
+  const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(a.wave));
+  const elapsed = 18 * DT;
+  const bodyOff = Math.abs(wrapAngle(look.pose.bodyYaw - auto.pose.bodyYaw));
+  assert.ok(
+    bodyOff <= bound * elapsed + 1e-6,
+    `the body moved ${bodyOff.toFixed(4)} rad (alignment bound ${(bound * elapsed).toFixed(4)})`,
+  );
+  assert.ok(bodyOff < lookOffset, `the body follows the look slowly (${bodyOff.toFixed(3)} vs ${lookOffset.toFixed(3)})`);
+  const yawOff = Math.abs(wrapAngle(look.locomotion.yaw - auto.locomotion.yaw));
+  assert.ok(
+    yawOff <= bound * elapsed + 1e-6,
+    `the board heading moved ${yawOff.toFixed(4)} rad (alignment bound ${(bound * elapsed).toFixed(4)})`,
+  );
+  // The ride line itself is untouched by a look: only the body/route chase
+  // the look, never the automatic line.
   assert.equal(look.pose.boardYaw, look.locomotion.yaw);
-  assert.equal(look.pose.bodyYaw, auto.pose.bodyYaw);
-  assert.equal(look.locomotion.yaw, auto.locomotion.yaw);
-  assert.equal(look.locomotion.speed, auto.locomotion.speed);
-  assert.equal(look.riding.line, auto.riding.line);
   assert.equal(look.riding.trim, auto.riding.trim);
-  assert.equal(look.riding.targetYaw, auto.riding.targetYaw);
-  assert.equal(look.riding.lean, auto.riding.lean);
+  assert.equal(look.riding.kickOut, null, "a look never kicks the rider out");
   assert.ok(Math.abs(look.locomotion.yawRate) <= DEFAULT_PARAMS.turnRate + 1e-6);
 });
 
-test("brief looks left/right during a ride only move the head glance and never carve the board", () => {
+test("brief looks left/right during a ride move the look; the board never carves", () => {
   const a = enterRiding();
   const b = enterRiding();
   let state = a.state;
@@ -127,29 +147,46 @@ test("brief looks left/right during a ride only move the head glance and never c
   let tAuto = b.t;
   let sawCutback = false;
   let sawShoulder = false;
-  let maxGlance = 0;
-  // Each look (0.2 s a side) stays inside RIDE.steerLookOnly: camera-only, no carve.
+  let maxLook = 0;
+  let maxRoute = 0;
+  let elapsed = 0;
+  const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(a.wave));
+  // Each look (0.2 s a side) moves the LOOK; the route chases it at the
+  // config-derived alignment rate and never faster.
   for (const drag of [right(), left(), right(), left()]) {
     for (let i = 0; i < 12; i++) {
       state = stepSurfer(state, drag, DT, t, a.field, DEFAULT_PARAMS).state;
       auto = stepSurfer(auto, idle(), DT, tAuto, b.field, DEFAULT_PARAMS).state;
       t += DT;
       tAuto += DT;
-      maxGlance = Math.max(maxGlance, Math.abs(wrapAngle(state.pose.gazeYaw - Math.PI)));
-      assert.equal(state.riding.line, "shore", "a brief look keeps the automatic shore line");
+      elapsed += DT;
+      maxLook = Math.max(maxLook, Math.abs(state.riding.steering.look));
+      maxRoute = Math.max(maxRoute, Math.abs(state.riding.steering.route));
+      assert.ok(
+        Math.abs(state.riding.steering.route) <= bound * elapsed + 1e-6,
+        `the route moved ${Math.abs(state.riding.steering.route).toFixed(4)} rad (bound ${(bound * elapsed).toFixed(4)})`,
+      );
+      // The ride line label follows the ROUTE, never the look directly: the
+      // ride only leaves the automatic shore line once the route itself has
+      // turned off it.
+      if (Math.abs(state.riding.steering.route) <= STEERING.lineThreshold) {
+        assert.equal(state.riding.line, "shore", "the line follows the route, not the look");
+      }
       if (state.riding.line === "cutback") sawCutback = true;
       if (state.riding.line === "shoulder") sawShoulder = true;
     }
   }
-  assert.equal(sawCutback, false, "a brief look never selects the cutback line");
-  assert.equal(sawShoulder, false, "a brief look never selects the shoulder line");
   assert.equal(state.mode, "RIDING");
-  assert.equal(state.locomotion.yaw, auto.locomotion.yaw, "board heading equals the idle twin");
-  assert.equal(state.locomotion.speed, auto.locomotion.speed, "board speed equals the idle twin");
-  assert.equal(state.riding.targetYaw, auto.riding.targetYaw, "auto ride target unchanged");
-  assert.equal(state.riding.turnOffset, 0, "a brief look never commands a carve");
-  assert.equal(state.pose.bodyYaw, auto.pose.bodyYaw, "body stays on the automatic line");
-  assert.ok(maxGlance > 0.2, `head glance swung with the drag (${maxGlance})`);
+  assert.equal(state.riding.kickOut, null, "a brief look never starts a kick-out");
+  assert.ok(
+    Math.abs(wrapAngle(state.locomotion.yaw - auto.locomotion.yaw)) <= bound * elapsed + 1e-6,
+    "the board heading stays on the automatic line",
+  );
+  assert.ok(maxLook > 0.2, `the look swung with the drag (${maxLook})`);
+  assert.ok(
+    maxRoute < maxLook,
+    `the route follows the look slowly (route ${maxRoute.toFixed(3)} vs look ${maxLook.toFixed(3)})`,
+  );
 });
 
 test("up and down drags only tilt the camera: no trim, no braking, no weight shift, no lie-down", () => {
@@ -567,12 +604,25 @@ test("simulated rides across all wave classes end gently with bounded durations 
     DEFAULT_PARAMS.peelDir * RIDE.shoulderLateral,
     RIDE.shoulderShore,
   );
+  // Owner steering model: the shoulder line is reached by LOOKING at the
+  // shoulder, not by holding a drag. The swipe is sized so the look lands
+  // exactly on the shoulder direction (the look is proportional to the
+  // swipe), and the look stays where the player left it - the route and the
+  // board then walk onto the shoulder line at the alignment rate.
   const shoulderLine = (state) => {
     const wave = state.rideWave;
     const target = wave
       ? yawToward(wave.peelDir * RIDE.shoulderLateral, RIDE.shoulderShore)
       : shoulderOffset;
-    return wrapAngle(target - state.locomotion.yaw) > 0.15 ? right() : idle();
+    const off = wrapAngle(target - SHORE_YAW);
+    const st = state.riding?.steering;
+    if (!st) return idle();
+    if (Math.abs(st.look - off) < 0.05) return idle();
+    // The swipe is measured from the press point, so the base is the look
+    // held when the press started.
+    const base = st.swiping ? st.pressLook : st.look;
+    const px = (off - base) * (referenceDistance(VIEW) / STEERING.lookGain);
+    return swipePx(Math.max(-160, Math.min(160, px)));
   };
   const trimUp = buildDragFrame(true, 0, -200, 180, VIEW);
   const trimDown = buildDragFrame(true, 0, 200, 180, VIEW);
@@ -698,7 +748,7 @@ function runRideSim(overrides, frameFn, position = "front", maxSeconds = 30) {
   return { wave, state, lines, exit, duration, maxSpeed, maxTarget, minTowardFront };
 }
 
-test("simulation evidence: brief alternating looks never carve the board on either hand", () => {
+test("simulation evidence: brief alternating looks only steer at the alignment rate", () => {
   for (const peelDir of [-1, 1]) {
     const wave = auditWave({ peelDir, peakX: peelDir < 0 ? 10 : -10, peelSpeed: 1.2, shoulderLength: 40 });
     const t0 = wave.breakStart + 1;
@@ -706,6 +756,9 @@ test("simulation evidence: brief alternating looks never carve the board on eith
     const lines = new Set();
     let minTowardFront = 1;
     let minSpeedForward = 1;
+    let maxRoute = 0;
+    let prevRoute = state.riding?.steering?.route ?? 0;
+    let prevYaw = state.locomotion.yaw;
     for (let i = 0; i < 60 * 20 && state.mode === "RIDING"; i++) {
       // Brief looks (0.2 s a side) inside the camera-only window: neither
       // side may engage the carve or change the line.
@@ -717,13 +770,36 @@ test("simulation evidence: brief alternating looks never carve the board on eith
       const forward = forwardOf(state.locomotion.yaw);
       minTowardFront = Math.min(minTowardFront, forward.x * wave.peelDir);
       minSpeedForward = Math.min(minSpeedForward, forward.z);
-      assert.equal(state.riding.turnOffset, 0, "a brief look never commands a carve");
+      // The route chases the look at the board+wave derived alignment rate
+      // and never faster: a look may not command a snap.
+      const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(wave));
+      const routeStep = Math.abs(state.riding.steering.route - prevRoute);
+      assert.ok(
+        routeStep <= bound * DT + 1e-9,
+        `the route moved ${routeStep.toFixed(4)} rad in one step (bound ${(bound * DT).toFixed(4)})`,
+      );
+      prevRoute = state.riding.steering.route;
+      maxRoute = Math.max(maxRoute, Math.abs(prevRoute));
+      // The board itself follows the route by inertia and never snaps.
+      assert.ok(
+        Math.abs(wrapAngle(state.locomotion.yaw - prevYaw)) <= DEFAULT_PARAMS.turnRate * DT + 1e-6,
+        `the board heading jumped ${Math.abs(wrapAngle(state.locomotion.yaw - prevYaw)).toFixed(4)} rad`,
+      );
+      prevYaw = state.locomotion.yaw;
       assert.equal(state.riding.kickOut, null, "a brief look never starts a kick-out");
     }
-    assert.ok(!lines.has("cutback"), `peelDir ${peelDir} brief looks never enter cutback, saw ${[...lines]}`);
-    assert.ok(!lines.has("shoulder"), `peelDir ${peelDir} brief looks never enter shoulder, saw ${[...lines]}`);
-    assert.ok(minTowardFront > -0.1, `peelDir ${peelDir} never reverses toward the breaking front (${minTowardFront})`);
-    assert.ok(minSpeedForward > 0.5, `peelDir ${peelDir} keeps riding shoreward (${minSpeedForward})`);
+    // The line label only ever follows the route, so a look may not put the
+    // ride on a line the route has not reached.
+    for (const line of lines) {
+      if (line !== "shore") {
+        assert.ok(maxRoute > STEERING.lineThreshold, `peelDir ${peelDir} the line ${line} needs a turned route`);
+      }
+    }
+    // A look against the wave commands a slow cutback (by design), but the
+    // board may only ever be walked round at the alignment rate - it never
+    // snaps over, and it keeps riding the wave.
+    assert.ok(minTowardFront > -0.35, `peelDir ${peelDir} never snaps back toward the breaking front (${minTowardFront})`);
+    assert.ok(minSpeedForward > -0.2, `peelDir ${peelDir} keeps riding the face (${minSpeedForward})`);
     assert.equal(state.mode, "PADDLE", `peelDir ${peelDir} ride ends gently prone`);
     assert.equal(state.paddleBack?.active ?? false, false, `peelDir ${peelDir} no automatic paddle-back`);
   }
@@ -834,18 +910,16 @@ test("brief looks and vertical drags leave the automatic ride exit unchanged; a 
     }
     return { state, duration: n * DT, avgSpeed: n ? speedSum / n : 0, maxSpeed, sawKick };
   }
-  // A brief lateral look (0.3 s) stays inside the camera-only window: identical ride.
-  for (const [name, frame] of [["brief-right", right()], ["brief-left", left()]]) {
+  // A brief lateral look that stays inside the exit angle never kicks the
+  // rider out. The look itself persists (no auto re-centre), so the route
+  // keeps walking toward it - slowly, at the alignment rate - and the ride
+  // still ends gently.
+  for (const [name, frame] of [["brief-right", swipePx(60)], ["brief-left", swipePx(-60)]]) {
     const sim = rideWithHold(frame, 0.3);
     assert.equal(sim.sawKick, false, `${name} never reaches the exit angle`);
-    assert.ok(
-      Math.abs(sim.duration - base.duration) < 1e-9,
-      `${name} duration matches idle (${sim.duration} vs ${base.duration})`,
-    );
-    assert.ok(
-      Math.abs(sim.avgSpeed - base.avgSpeed) < 1e-9,
-      `${name} avg speed matches idle (${sim.avgSpeed} vs ${base.avgSpeed})`,
-    );
+    assert.equal(sim.state.mode, "PADDLE", `${name} hands over to prone`);
+    assert.equal(sim.state.paddleBack?.active ?? false, false, `${name} no automatic paddle-back`);
+    assert.ok(sim.maxSpeed <= RIDE.maxSpeed + 1e-6, `${name} max speed ${sim.maxSpeed}`);
   }
   // A sustained lateral hold (owner supplement) carves past the exit angle
   // and kicks out early into the prone manual paddle-back.

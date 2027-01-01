@@ -1,12 +1,17 @@
 // Riding layer (P03): live steering along the wave face with the
 // movement-inertia lag chain (gaze leads, body delays, board follows by
-// inertia). Owner supplement: a brief left/right look (<= steerLookOnly) is
-// camera-only; a sustained hold carves ("look where you go"), and holding the
-// nose past kickoutExitAngle (2.0 rad = 114.6 deg off the ride line) through
-// the kickoutGrace window confirms a deliberate kick-out: the nose carries
-// over the shoulder/back and the rider lies down on the calm water behind the
-// crest, then paddles back manually. Below the exit angle a carve/cutback
-// never lies the rider down. Looking toward the shoulder travels along the face toward the
+// inertia).
+//
+// Owner steering model (2027-01-01 16:12, AGENTS.md "Steering model",
+// supersedes the sustained-gaze turn): while standing, a swipe moves the
+// LOOK only. The look offset is proportional to the swipe distance and is
+// smoothed linearly; the body and the route follow that look SLOWLY at a
+// rate derived from the board + wave configuration (see src/steering.ts). The
+// only turn-driven exit is the deliberate over-turn kick-out: it needs the
+// route aligned with the look inside the alignment tolerance AND the
+// over-turn held past the exit angle through the kickoutGrace window. A
+// misaligned look, a brief tap or plain look movement never lies the rider
+// down. Looking toward the shoulder travels along the face toward the
 // unbroken shoulder/arm, looking toward shore rides straight down the face to
 // shore, and looking back against the wave (toward the breaking front) cuts
 // back. Speed is analytic from face slope + shoulder position: the pocket and
@@ -25,7 +30,10 @@ import {
   waveSpeed,
 } from "./wave.ts";
 import {
+  DEFAULT_BOARD_PROFILE,
   DEFAULT_RIDE_DYNAMICS,
+  waveConditionFromWave,
+  type BoardProfile,
   type Params,
   type RideDynamicsParams,
 } from "./params.ts";
@@ -35,6 +43,12 @@ import {
   type RideZone,
   type ZoneBlend,
 } from "./rider-binding.ts";
+import {
+  STEERING,
+  createSteering,
+  stepSteering,
+  type SteeringState,
+} from "./steering.ts";
 
 export type RideLine = "shoulder" | "shore" | "cutback";
 export type RideExit = "wave-done" | "off-shoulder" | "cutback-exit" | "lost-face" | "kick-out" | null;
@@ -100,40 +114,18 @@ export const RIDE = {
   /** Target-speed bounds (m/s). The upper bound caps trim/pocket bonuses. */
   minSpeed: 0.25,
   maxSpeed: 9.5,
-  // --- Owner supplement: over-turn = deliberate kick out -------------------
+  // --- Owner steering model: over-turn = deliberate kick out --------------
   /**
-   * Continuous lateral look (s) past steerAngleMin that only sways the
-   * camera/glance before the board starts carving. A brief look stays
-   * camera-only; a sustained hold turns the board ("look where you go" comes
-   * back into play). Owner spec: onset ~0.35 s past a ~35-40 deg look.
+   * The only turn-driven way a ride ends. The look must over-turn past the
+   * exit angle, the route must be ALIGNED with the look inside the
+   * alignment tolerance (src/steering.ts) and the over-turn must be held
+   * through the grace window: only then does the kick-out confirm and carry
+   * the nose over the shoulder/back onto calm water, where the rider lies
+   * down prone to paddle back manually. A misaligned look, a brief tap or
+   * plain look movement never lies the rider down.
    */
-  steerLookOnly: 0.35,
   /**
-   * Minimum lateral look angle off the ride line (rad) for a held look to
-   * count as a sustained turn. 36 deg = 0.628 rad: a softer look (e.g. a
-   * casual glance below 35 deg) stays camera-only no matter how long it is
-   * held, while the ~37 deg probe look engages after steerLookOnly.
-   */
-  steerAngleMin: (36 * Math.PI) / 180,
-  /** Minimum |steerInput| that counts as holding a turn (noise floor). */
-  steerHoldMin: 0.3,
-  /** Commanded carve angle off the ride line after 1 s of hold (rad). */
-  turnMax: 2.42,
-  /**
-   * Seconds the held-turn command takes to ramp from 0 to turnMax (s).
-   * Onset moved earlier to 0.35 s; the ramp is lengthened so the full carve
-   * still lands at ~1.55 s (0.35 + 1.2) as before (0.6 + 0.95), keeping the
-   * carve gentle and the below-exit trajectory unchanged.
-   */
-  turnRamp: 1.2,
-  /** Slew limit of the carve command so a release never snaps the target (rad/s). */
-  steerSlew: 2.2,
-  /** Extra board-side lag behind the body's carve target (s). */
-  boardYawLag: 0.55,
-  /** Body/gaze anticipation of the lagging board carve (fraction of the gap). */
-  carveLead: 0.45,
-  /**
-   * Exit angle: the board nose this far off the ride line (rad) marks a
+   * Exit angle: the look this far off the ride line (rad) marks a
    * deliberate over-turn. 2.0 rad = 114.6 deg (owner band 110-130 deg).
    */
   kickoutExitAngle: 2.0,
@@ -152,18 +144,13 @@ export const RIDE = {
   /** Cue blend time constant (s). */
   cueTau: 0.12,
   /**
-   * Cancelled over-turn recovery (owner spec: re-centring inside the grace
-   * cancels the exit and the ride continues). Once the nose has crossed the
-   * exit angle and the player releases/re-centres before confirmation, the
-   * board must be actively unwound back onto the auto line and the rider
-   * pumped back onto the face instead of coasting over the back into
-   * lost-face. The recovery is bounded; afterwards normal gentle exits resume.
+   * Cancelled over-turn recovery: the look came back inside the exit angle
+   * while the route was still past it, so the board unwinds back onto the
+   * face instead of coasting over the back into lost-face. The recovery is
+   * bounded; afterwards normal gentle exits resume. The route still unwinds
+   * at the config-derived alignment rate — the recovery never snaps it.
    */
   recoverTime: 4.5,
-  /** Faster carve-command unwind while recovering from a cancelled over-turn (rad/s). */
-  recoverSlew: 5.5,
-  /** Shorter board-follow lag while recovering so the nose returns promptly (s). */
-  recoverBoardLag: 0.14,
   /** Front-foot pump speed bonus while recovering back onto the face (m/s). */
   recoverSpeedBonus: 3.5,
 } as const;
@@ -190,8 +177,7 @@ export interface RideState {
   /** Seconds whitewater has held a too-slow board. */
   caughtTime: number;
   /** Board heading requested by the current gaze/line (rad). */
-  targetYaw: number;
-  /** Speed requested by face slope, shoulder position, carve and trim (m/s). */
+  targetYaw: number;  /** Speed requested by face slope, shoulder position, carve and trim (m/s). */
   targetSpeed: number;
   /** Ride speed after its own inertia (m/s); tracks targetSpeed with accel/decel. */
   speed: number;
@@ -207,16 +193,35 @@ export interface RideState {
   gazeLead: number;
   /** Non-null once the ride should end gently into prone paddle-back. */
   exit: RideExit;
-  /** Seconds the current lateral look has been held on one side. */
+  /**
+   * Standing steering state (owner steering model): the smoothed look, the
+   * route that follows it slowly, the config-derived alignment rate and the
+   * over-turn hold.
+   */
+  steering: SteeringState;
+  /**
+   * Base camera heading (rad): the automatic shore line the camera rests on.
+   * The standing look is a head/camera OFFSET on top of it (see lookOffset),
+   * so the camera can pan quickly without dragging the body's line with it.
+   */
+  lookYaw: number;
+  /**
+   * Standing look offset from the shore line (rad) - the owner's swipe-driven
+   * camera look. It is a head/camera offset only: it never reaches the body
+   * or the route directly, they follow it slowly (src/steering.ts).
+   */
+  lookOffset: number;
+  /** Body (torso) heading target: the shore line plus the route offset (rad). */
+  bodyTargetYaw: number;
+  /** Seconds the current over-turn has been held past the exit angle. */
   steerHold: number;
-  /** Side of the current held lateral look (-1 left .. +1 right). */
+  /** Side of the current over-turn (-1 left .. +1 right). */
   steerDir: number;
-  /** Carve angle currently commanded off the auto ride line (rad). */
+  /** Route offset from the ride line (rad) — the commanded carve. */
   turnOffset: number;
   /**
-   * Board-side carve angle: turnOffset eased by one more lag so the body
-   * turns into the carve first and the board follows by inertia (gaze leads
-   * body leads board).
+   * Board-side offset: where the nose actually is off the ride line (rad).
+   * The route leads it; the board follows by inertia.
    */
   boardTurn: number;
   /** Board-nose angle off the ride line, absolute (rad). */
@@ -280,6 +285,16 @@ export interface RideContext {
    * inferred from the gaze offset.
    */
   steerInput?: number;
+  /**
+   * Signed lateral swipe offset from the press point, in reference widths
+   * (owner steering model). The look turns proportionally to this distance.
+   * Falls back to steerInput when not provided.
+   */
+  steerWidth?: number;
+  /** True while the pointer is held (a swipe is in progress). */
+  steerActive?: boolean;
+  /** Board configuration used for the alignment rate (defaults to the 7'8"). */
+  boardProfile?: BoardProfile;
   /** Smoothed vertical look/drag input: +1 front foot/trim high, -1 back foot/trim low. */
   trimInput: number;
   /** Optional actual board speed (m/s) from locomotion, for continuity. */
@@ -315,6 +330,10 @@ export function createRideState(t = 0): RideState {
     carve: 0,
     gazeLead: 0,
     exit: null,
+    steering: createSteering(),
+    lookYaw: wrapAngle(SHORE_YAW),
+    lookOffset: 0,
+    bodyTargetYaw: wrapAngle(SHORE_YAW),
     steerHold: 0,
     steerDir: 0,
     turnOffset: 0,
@@ -536,6 +555,10 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
         overTime: 0,
         overturnCue: Number.isFinite(prev.overturnCue) ? prev.overturnCue : 0,
         kickOut: prev.kickOut ?? null,
+        steering: prev.steering ?? createSteering(),
+        lookYaw: Number.isFinite(prev.lookYaw) ? prev.lookYaw : SHORE_YAW,
+        lookOffset: Number.isFinite(prev.lookOffset) ? prev.lookOffset : 0,
+        bodyTargetYaw: Number.isFinite(prev.bodyTargetYaw) ? prev.bodyTargetYaw : SHORE_YAW,
         elapsed,
         peelOffset: 0,
         peelOffsetNorm: 0,
@@ -604,12 +627,12 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
   const dhdz = (hShore - hPeak) / (2 * eps);
   const faceSlope = clamp(-dhdz * RIDE.slopeGain, 0, 1.5);
 
-  // Live player steering (owner supplement): a brief lateral look only sways
-  // the head/camera (steerHold <= steerLookOnly). A sustained hold on one
-  // side engages the carve ("look where you go"), and holding it past the
-  // exit angle for the grace window turns it into a deliberate kick out.
-  // Direct layer calls without steerInput keep using the supplied gazeYaw
-  // (analytic mix used by the direct riding tests).
+  // Live player steering (owner steering model): the swipe moves the LOOK
+  // only; the body and the route follow it slowly at the config-derived
+  // alignment rate. Holding the look past the exit angle, with the route
+  // aligned and the over-turn held through the grace window, turns it into a
+  // deliberate kick out. Direct layer calls without steerInput keep using the
+  // supplied gazeYaw (analytic mix used by the direct riding tests).
   const hasSteerInput = ctx.steerInput !== undefined;
   const steerValue = hasSteerInput && Number.isFinite(ctx.steerInput) ? clamp(ctx.steerInput as number, -1, 1) : 0;
   const gazeYaw = hasSteerInput
@@ -631,124 +654,118 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     elapsed,
   );
 
-  const prevSteerHold = Number.isFinite(prev.steerHold) ? prev.steerHold : 0;
-  const prevSteerDir = Number.isFinite(prev.steerDir) ? prev.steerDir : 0;
-  const prevTurnOffset = Number.isFinite(prev.turnOffset) ? prev.turnOffset : 0;
   const prevOverTime = Number.isFinite(prev.overTime) ? prev.overTime : 0;
   const prevCue = Number.isFinite(prev.overturnCue) ? prev.overturnCue : 0;
   let kickOut = prev.kickOut && typeof prev.kickOut === "object"
     ? { dir: prev.kickOut.dir, time: Number.isFinite(prev.kickOut.time) ? prev.kickOut.time : 0 }
     : null;
-  let steerHold = prevSteerHold;
-  let steerDir = prevSteerDir;
-  let turnOffset = prevTurnOffset;
-  let boardTurn = Number.isFinite(prev.boardTurn) ? prev.boardTurn : prevTurnOffset;
+  let steerHold = Number.isFinite(prev.steerHold) ? prev.steerHold : 0;
+  let steerDir = Number.isFinite(prev.steerDir) ? prev.steerDir : 0;
+  let turnOffset = Number.isFinite(prev.turnOffset) ? prev.turnOffset : 0;
+  let boardTurn = Number.isFinite(prev.boardTurn) ? prev.boardTurn : turnOffset;
   let overAngle = 0;
   let overTime = prevOverTime;
   let recoverTime = Number.isFinite(prev.recoverTime) && prev.recoverTime > 0 ? prev.recoverTime - dt : 0;
   let turning = false;
   let line: RideLine;
   let targetYaw: number;
+  let lookYaw = wrapAngle(gazeYaw);
+  let lookOffset = 0;
+  let bodyTargetYaw = wrapAngle(gazeYaw);
+  let steeringState = prev.steering ?? createSteering();
 
   if (hasSteerInput) {
-    // A hold only counts while the same side keeps a look past steerAngleMin
-    // (36 deg off the ride line) and at least steerHoldMin. Softer looks stay
-    // camera-only no matter how long they are held.
-    const lookAngle = Math.abs(wrapAngle(gazeYaw - SHORE_YAW));
-    const side =
-      Math.abs(steerValue) >= RIDE.steerHoldMin && lookAngle >= RIDE.steerAngleMin
-        ? Math.sign(steerValue)
-        : 0;
-    if (side !== 0 && side === steerDir) steerHold += dt;
-    else if (side !== 0) {
-      steerDir = side;
-      steerHold = dt;
-    } else {
-      steerDir = 0;
-      steerHold = 0;
-    }
-    turning = steerDir !== 0;
-
-    // Auto ride line without steering: shore line plus the takeoff angle
-    // held briefly after pop-up, relaxing to straight-to-shore.
+    // --- Owner steering model (AGENTS.md 2027-01-01 16:12) -----------------
+    // A standing swipe moves the LOOK only. The body and the route follow
+    // that look slowly, at a rate derived from the board + wave configuration
+    // (src/steering.ts). Nothing here turns the board directly.
     const defaultOffset = -peelDir * RIDE.takeoffAngle * takeoffW;
     const autoYaw = wrapAngle(SHORE_YAW + defaultOffset);
 
     if (kickOut) kickOut.time += dt;
 
-    // Commanded carve off the ride line: 0 during the camera-only look, a
-    // smooth ramp to turnMax once the hold engages, and the held kick-out
-    // heading over the shoulder/back after confirmation.
-    let turnCmd = 0;
-    if (kickOut) {
-      turnCmd = kickOut.dir * RIDE.kickoutTurn;
-    } else if (steerDir !== 0 && steerHold > RIDE.steerLookOnly) {
-      const u = clamp((steerHold - RIDE.steerLookOnly) / RIDE.turnRamp, 0, 1);
-      const ramp = u * u * (3 - 2 * u);
-      // Any sustained hold on one side eventually reaches the full carve;
-      // holding it further is what carries the nose past the exit angle.
-      turnCmd = steerDir * RIDE.turnMax * ramp;
-    }
-    const maxSlew = (recoverTime > 0 ? RIDE.recoverSlew : RIDE.steerSlew) * dt;
-    turnOffset = prevTurnOffset + clamp(turnCmd - prevTurnOffset, -maxSlew, maxSlew);
-    // The board follows the carve command with one more lag than the body,
-    // so the rider's torso turns first and the board swings after it. During
-    // a cancelled over-turn recovery the board follows faster so the nose
-    // comes back onto the face instead of coasting over the back.
-    const boardLag = recoverTime > 0 ? RIDE.recoverBoardLag : RIDE.boardYawLag;
-    boardTurn = boardTurn + (turnOffset - boardTurn) * (1 - Math.exp(-dt / boardLag));
+    // One step of the steering model: the smoothed look (proportional to the
+    // swipe distance), the route that follows it at the config-derived
+    // alignment rate, and the over-turn hold.
+    const steering = stepSteering(prev.steering ?? createSteering(), {
+      dt,
+      swipeWidths: ctx.steerWidth !== undefined ? ctx.steerWidth : steerValue,
+      swiping: ctx.steerActive !== undefined ? ctx.steerActive : Math.abs(steerValue) > 0,
+      board: ctx.boardProfile ?? DEFAULT_BOARD_PROFILE,
+      wave: waveConditionFromWave(wave),
+      exitAngle: RIDE.kickoutExitAngle,
+      // Once the kick-out is confirmed the route is held over the
+      // shoulder/back; it still moves at the alignment rate, never in a snap.
+      // While a cancelled over-turn unwinds, the route returns to the
+      // automatic ride line so the board rejoins the face.
+      routeTarget: prev.kickOut
+        ? prev.kickOut.dir * RIDE.kickoutTurn
+        : recoverTime > 0
+          ? 0
+          : undefined,
+    });
+    steeringState = steering;
+
+    // The route (and with it the body) follows the look.
+    turnOffset = steering.route;
+    boardTurn = wrapAngle(ctx.yaw - autoYaw);
+    steerHold = steering.overHold;
+    steerDir = Math.sign(steering.look) || 0;
+    overTime = steering.overHold;
+    // The rider is over-turning when the HEADING (the route the body is
+    // aligned to) is past the exit angle — not when the look alone swings
+    // there while the route is still catching up.
+    turning = Math.abs(steering.route) >= RIDE.kickoutExitAngle;
 
     // Board nose off the ride line: this is what actually crosses the exit
     // angle (the nose, not the target), so inertia is honoured.
     const noseOff = wrapAngle(ctx.yaw - autoYaw);
     overAngle = Math.abs(noseOff);
 
-    // Grace: the nose must stay past the exit angle while the same-side
-    // lateral look is still held. Re-centring, releasing, or easing the look
-    // below steerAngleMin cancels the exit.
-    const lookAngleNow = Math.abs(wrapAngle(gazeYaw - SHORE_YAW));
-    const heldSide =
-      steerDir !== 0 &&
-      Math.abs(steerValue) >= RIDE.steerHoldMin &&
-      lookAngleNow >= RIDE.steerAngleMin
-        ? steerDir
-        : 0;
-    const pastExit = overAngle >= RIDE.kickoutExitAngle &&
-      heldSide !== 0 &&
-      Math.sign(noseOff) === heldSide;
+    // Kick-out gate (owner steering model). The over-turn is confirmed only
+    // when ALL of these hold:
+    //   (a) the look is past the exit angle,
+    //   (b) the route has caught up with the look (alignment tolerance),
+    //   (c) the route itself is past the exit angle,
+    //   (d) the over-turn has been HELD for the grace window.
+    // A misaligned look, a brief tap and plain look movement never qualify.
+    const lookPastExit = Math.abs(steering.look) >= RIDE.kickoutExitAngle;
+    const routePastExit = Math.abs(steering.route) >= RIDE.kickoutExitAngle;
     if (!kickOut) {
-      if (pastExit) overTime = overTime + dt;
-      else if (overAngle < RIDE.kickoutExitAngle - RIDE.kickoutHysteresis || heldSide === 0) {
-        overTime = 0;
-      }
-      // Cancelled over-turn (owner spec): the nose had crossed the exit
-      // angle in the grace window and the player released/re-centred/reversed
-      // before confirmation. Start a bounded recovery so the board unwinds
+      // Cancelled over-turn: the hold stopped while the heading was still
+      // over-turned (the look came back inside the exit angle, or the route
+      // lost the alignment). Start a bounded recovery so the board unwinds
       // and rejoins the face rather than coasting over the back into
       // lost-face.
-      const cancelledSide =
-        heldSide === 0 ||
-        (Math.sign(noseOff) !== 0 && heldSide !== Math.sign(noseOff));
-      if (
-        !kickOut &&
-        !prev.kickOut &&
-        prevOverTime > 0 &&
-        cancelledSide &&
-        prev.overAngle >= RIDE.kickoutExitAngle - RIDE.kickoutHysteresis
-      ) {
+      if (prevOverTime > 0 && steering.overHold === 0) {
         recoverTime = RIDE.recoverTime;
       }
-      if (overTime >= RIDE.kickoutGrace) {
-        kickOut = { dir: heldSide !== 0 ? heldSide : (Math.sign(noseOff) || 1), time: 0 };
+      if (
+        lookPastExit &&
+        routePastExit &&
+        steering.aligned &&
+        steering.overHold >= RIDE.kickoutGrace
+      ) {
+        kickOut = { dir: Math.sign(steering.route) || 1, time: 0 };
       }
     }
 
-    // Line label for lean/rail cues: "shore" while camera-only, otherwise
-    // the side the carve turns toward (shoulder vs breaking-front cutback).
-    const engaged = kickOut !== null || Math.abs(turnOffset) > 0.12;
+    // Line label for lean/rail cues: "shore" while the route is still on the
+    // automatic line, otherwise the side the route turns toward (shoulder vs
+    // breaking-front cutback).
+    const engaged = kickOut !== null || Math.abs(steering.route) > STEERING.lineThreshold;
     if (!engaged) line = "shore";
-    else line = wrapAngle(turnOffset !== 0 ? turnOffset : defaultOffset) * -peelDir > 0 ? "shoulder" : "cutback";
-    targetYaw = wrapAngle(autoYaw + boardTurn);
+    else line = steering.route * -peelDir > 0 ? "shoulder" : "cutback";
+    targetYaw = wrapAngle(autoYaw + steering.route);
+    // The look and the body line are measured from the shore line (the
+    // stable reference the ride relaxes to), so the pop-up's line change
+    // never reaches them as a step; the board itself still turns onto the
+    // angled takeoff line by inertia.
+    // The camera rests on the shore line; the standing look is a head/camera
+    // offset on top of it (the camera pans, the body does not).
+    lookYaw = wrapAngle(SHORE_YAW);
+    lookOffset = steering.look;
+    bodyTargetYaw = wrapAngle(SHORE_YAW + steering.route);
   } else {
     // Legacy gaze-driven line (direct layer tests / experiments).
     line = classifyRideGaze(gazeYaw, peelDir, ctx.params);
@@ -998,6 +1015,10 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
       carve: targetOffset,
       gazeLead,
       exit,
+      steering: steeringState,
+      lookYaw,
+      lookOffset,
+      bodyTargetYaw,
       steerHold,
       steerDir,
       turnOffset,

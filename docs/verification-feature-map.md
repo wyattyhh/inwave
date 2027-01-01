@@ -27,6 +27,33 @@ with the merge report.
   board heading/catch angle within caps.
 - Gotchas: swipe-down semantics change by state; assert per state.
 
+## Chase gestures (intuitive controls, AGENTS.md `cf9abd6`)
+- Player: pull down to sit up; keep pulling (0.8 s) for the automatic
+  turn-around; the opposite arm waves during the turn and the surfer lies
+  back down prone at the end; swipe up from prone (facing shore) to sprint
+  the chase; left/right while locked in looks back with the head only; pull
+  down while locked in abandons the wave and turns back to the sea.
+- Drive: `test/chase-controls.test.mjs` drives the pure gesture machine
+  (`src/gesture-machine.ts`) and the whole `stepSurfer` pipeline; the wave
+  arm is checked in `test/arms.test.mjs`.
+- Proof (measured): the pull-down sits the surfer up on the input frame
+  (pose.sit = 1 on frame 1, board yaw unchanged); the turn commits exactly
+  at the 0.8 s threshold (48 seated frames at 60 fps, hold reaches 0.800 s
+  before the commit) and runs as one continuous rotation (the heading only
+  ever increases, every frame step is inside `turnRate * dt`, the rate stays
+  under the 1.4 rad/s cap, the whole turn takes 2-6 s); the wave runs on the
+  arm OPPOSITE the turn (shore turn = right turn -> LEFT arm, turn back to
+  the sea = left turn -> RIGHT arm) and settles when the surfer auto-lies
+  prone; releasing the pull before the threshold cancels the turn (the
+  surfer stays sitting facing the sea); a locked-in left/right swipe leaves
+  the board yaw bit-identical (max diff < 1e-9 rad over 120 frames) and the
+  body on the board line while the head glances back over the shoulder.
+- Gotchas: the consumed gesture never re-triggers (the pointer must leave the
+  down sector first); the pop-up owns a down drag (it is camera-only there);
+  the +/-PI branch cut decides the turn direction, so the wave arm is derived
+  from the same signed rotation and always matches the physical motion.
+
+
 ## Catch + pop-up
 - Player: paddles, wave lifts board, pop-up to half-squat.
 - Drive: script catch/pop-up phase; catch-balance simulation for rates.

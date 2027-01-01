@@ -1201,6 +1201,15 @@ export interface SurferViewState {
   zoneScore?: number | undefined;
   /** Head-only glance offset relative to the base gaze (rad). */
   glanceYaw?: number | undefined;
+  /**
+   * 0..1 amount of the opposite-arm wave during the automatic turn (the arm
+   * opposite the turn direction balances the rotation).
+   */
+  waveArm?: number | undefined;
+  /** Which arm waves: -1 = left, +1 = right, 0 = no wave. */
+  waveArmSide?: number | undefined;
+  /** Continuous wave phase 0..1 (the hand traces an ellipse with it). */
+  wavePhase?: number | undefined;
 }
 
 /**
@@ -2202,6 +2211,11 @@ export function createScene(
       const sitSmooth = sit * sit * (3 - 2 * sit);
       const kick = view ? THREE.MathUtils.clamp(view.kick, 0, 1) : 0;
       const pivot = view ? THREE.MathUtils.clamp(view.pivot, 0, 1) : 0;
+      // Opposite-arm wave during the automatic turn (the arm opposite the
+      // turn direction balances the rotation).
+      const waveArm = view ? THREE.MathUtils.clamp(view.waveArm ?? 0, 0, 1) : 0;
+      const waveArmSide = view ? view.waveArmSide ?? 0 : 0;
+      const wavePhase = view ? view.wavePhase ?? 0 : 0;
       const poseLean = view ? view.lean : 0;
       const popUp = view ? view.popUp : mov.popUp;
       seaUniforms.uBoardPos.value.set(px, pz);
@@ -2903,7 +2917,9 @@ export function createScene(
         const reachWindow = Math.max(0, 1 - cycleParams[8]! * 2.5);
         cycleParams[1]! -= accelReach * reachWindow;
         applyArmPose(cycleParams, armMod);
-        poseArmAndHand(rig, cycleParams, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, animDt, boardGroup, sit);
+        // Only the arm opposite the turn direction waves.
+        const armWave = rig.side === waveArmSide ? waveArm : 0;
+        poseArmAndHand(rig, cycleParams, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, animDt, boardGroup, sit, armWave, wavePhase);
 
         // Foam slots: 4 finger waterline puffs + 1 palm boil + 5 wake trail patches.
         const base = idx * 10;

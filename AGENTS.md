@@ -139,3 +139,6 @@ Standing: swipe any direction = camera look only, mature linear/smoothed look co
 
 ## Intuitive controls principle (Wyatt 2027-01-01 16:19)
 Every operation must be intuitive: player executes by instinct, no memorised gestures. Sit->prone = swipe up (push body forward/down onto board); pull down = sit up / turn-around hold 0.8s continuous turn then auto-prone; swipe up prone = sprint chase; locked-in chase left/right = head look + angle takeoff only; abandon = pull-down hold turn back. Reject any gesture mapping that needs explanation.
+
+## Camera/arm decoupling + gimbal (Wyatt 2027-01-01 18:24-18:27)
+Left/right swipe sets look angle, no pull-back/recenter; body aligns slowly to camera angle. Turn-around: camera rotates with body. Paddle arm animation decoupled from board speed: arms match player input rate directly; board speed/start accelerate gradually (inertia). Left/right arm motion also decoupled. Standing ride camera gimbal-stabilized like a chicken head: horizon/heading stabilized against board pitch/roll/bob, no dizziness.

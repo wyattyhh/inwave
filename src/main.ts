@@ -756,6 +756,9 @@ function boot(): void {
         zoneGrip: surfer.riding?.zoneGrip ?? 0,
         zoneScore: surfer.riding?.zoneScore ?? 0,
         glanceYaw: pose.glanceYaw,
+        waveArm: pose.waveArm,
+        waveArmSide: pose.waveArmSide,
+        wavePhase: pose.wavePhase,
       });
 
       // Sound follows the sea state calmly; only smoothed while enabled.

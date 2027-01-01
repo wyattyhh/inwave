@@ -483,6 +483,16 @@ const REST_VALUES = [0.400, -0.740, 0.012, 42.0, -2.0, -0.05, 0.25, 0.02, 0.02, 
 // claw the old near-zero curl produced.
 const SIT_ARM_VALUES = [0.27, -0.50, 0.125, -55.0, -75.0, -0.10, 0.04, -0.38, 0.12, 0.22];
 
+// The wave arm: while the surfer pivots around, the arm OPPOSITE the turn
+// lifts off the rail and waves - the outside arm balances the rotation, so
+// the turn reads as a real body action instead of a board rotation. Canonical
+// right-side values (the left arm mirrors them): the wrist rises above the
+// rail, the elbow lifts out and up, and the palm opens.
+const WAVE_ARM_VALUES = [0.215, -0.40, 0.50, 30.0, 28.0, -0.06, 0.26, -0.12, 0.03, 0.05];
+// The waving hand traces a small ellipse (metres): sideways sweep and lift.
+const WAVE_SWING_X = 0.055;
+const WAVE_SWING_Y = 0.045;
+
 export function sampleArmCycle(u: number, paddleBlend: number, out: number[]): void {
   const n = ARM_KEYS.length;
   const f = (((u % 1) + 1) % 1) * n;
@@ -777,6 +787,7 @@ function crossingWorld(a: THREE.Vector3, b: THREE.Vector3, waterY: (x: number, z
 
 const crossTmp = new THREE.Vector3();
 const sitBlendScratch = new Array<number>(10).fill(0);
+const waveBlendScratch = new Array<number>(10).fill(0);
 
 export function poseArmAndHand(
   rig: ArmRig,
@@ -789,6 +800,8 @@ export function poseArmAndHand(
   dt: number,
   boardGroup: THREE.Object3D,
   sit = 0,
+  wave = 0,
+  wavePhase = 0,
 ): void {
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
   let armParams: readonly number[] = paramsArr;
@@ -797,6 +810,21 @@ export function poseArmAndHand(
     for (let k = 0; k < 10; k++) {
       blended[k] = paramsArr[k]! + (SIT_ARM_VALUES[k]! - paramsArr[k]!) * sitS;
     }
+    armParams = blended;
+  }
+  // The opposite-arm wave: the arm lifts off the rail and waves while the
+  // automatic turn runs. The blend is continuous, so the hand never snaps
+  // from the rail to the wave pose.
+  const waveS = THREE.MathUtils.clamp(wave, 0, 1);
+  if (waveS > 0.001) {
+    const blended = waveBlendScratch;
+    for (let k = 0; k < 10; k++) {
+      blended[k] = armParams[k]! + (WAVE_ARM_VALUES[k]! - armParams[k]!) * waveS;
+    }
+    // The wave itself: a small, continuous ellipse traced by the hand.
+    const a = wavePhase * Math.PI * 2;
+    blended[0] = blended[0]! + WAVE_SWING_X * Math.sin(a) * waveS;
+    blended[2] = blended[2]! + WAVE_SWING_Y * Math.sin(a + Math.PI * 0.5) * waveS;
     armParams = blended;
   }
   const relax = typeof paramsArr[10] === "number" ? THREE.MathUtils.clamp(paramsArr[10]!, 0, 1) : inferRelax(paramsArr);

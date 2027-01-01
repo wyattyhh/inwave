@@ -42,11 +42,16 @@
 import { DEAD_ZONE_PX, type DragFrame } from "./input.ts";
 import { createIntent, stepIntent, type IntentState } from "./intent.ts";
 import {
-  PRONE_STATES,
   resolveState,
   wrapAngle,
   type SurferState as SurferMode,
 } from "./state-machine.ts";
+import {
+  isProneState,
+  stepChaseGesture,
+  turnWaveArm,
+  type ChaseGestureState,
+} from "./gesture-machine.ts";
 import {
   createLocomotion,
   stepLocomotion,
@@ -151,6 +156,12 @@ export interface SurferState {
   lieTime: number;
   /** True while an abort turn-back is rotating the board seaward. */
   turnBack: boolean;
+  /**
+   * Signed direction of the turn the surfer is committed to: +1 = the board
+   * turns right, -1 = it turns left, 0 = no turn. The automatic turn waves
+   * the arm opposite this direction (the outside arm balances the turn).
+   */
+  turnSign: 0 | 1 | -1;
   /** Seconds the pull-back hold has been held toward turnHold. */
   holdTime: number;
   /** Last sampled catch outcome (null before/during an attempt). */
@@ -380,6 +391,7 @@ export function createSurfer(forecast: ForecastInput | null = null): SurferState
     chaseTime: 0,
     lieTime: 0,
     turnBack: false,
+    turnSign: 0,
     holdTime: 0,
     outcome: null,
     outcomeTime: 0,
@@ -475,6 +487,7 @@ function endChaseInPlace(
       chaseTime: 0,
       lieTime: 0,
       turnBack: false,
+      turnSign: 0,
       holdTime: 0,
       outcome,
       outcomeTime: 0,
@@ -573,6 +586,7 @@ function stepRidingSurfer(
         chaseTime: 0,
         lieTime: 0,
         turnBack: false,
+        turnSign: 0,
         holdTime: 0,
         // A down drag still held when the ride ends was part of the riding
         // camera gesture; consume it so it cannot sit the prone rider up.
@@ -667,6 +681,7 @@ function stepRidingSurfer(
       chaseTime: 0,
       lieTime: 0,
       turnBack: false,
+      turnSign: 0,
       outcome: prev.outcome,
       outcomeTime: prev.outcomeTime,
       weakGlide: 0,
@@ -853,6 +868,7 @@ function stepEncounter(
         chaseTime: 0,
         lieTime: 0,
         turnBack: false,
+        turnSign: 0,
         holdTime: 0,
         outcome: prev.outcome,
         outcomeTime: prev.outcomeTime,
@@ -898,6 +914,7 @@ function stepEncounter(
       chaseTime: 0,
       lieTime: 0,
       turnBack: false,
+      turnSign: 0,
       holdTime: 0,
       outcome: enc.kind === "wipeout" ? "wipeout" : prev.outcome,
       outcomeTime: enc.kind === "wipeout" ? 0 : prev.outcomeTime,
@@ -957,6 +974,7 @@ function beginEncounter(
     chaseTime: 0,
     lieTime: 0,
     turnBack: false,
+    turnSign: 0,
     holdTime: 0,
   };
   return stepEncounter(base, input, step, t, params, intent, turnDisconnected, encounter, forecast);
@@ -1010,6 +1028,7 @@ export function stepSurfer(
   // --- Resolve the surface state for this step -----------------------------
   let mode: SurferMode = prev.mode;
   let turnBack = prev.turnBack;
+  let turnSign = prev.turnSign ?? 0;
   let chaseAngle = prev.chaseAngle;
   let chaseTime = prev.chaseTime;
   let lieTime = prev.lieTime;
@@ -1021,70 +1040,68 @@ export function stepSurfer(
   let outcomeWaveId = prev.outcomeWaveId;
   let lastHandledWaveId = prev.lastHandledWaveId;
 
-  // Once the pop-up has started (TAKEOFF) a down swipe belongs to the camera
-  // look gesture, never to the prone sit-up/pivot: consume it so it cannot
-  // sit the rider up if the pop-up ends gently.
-  if (mode === "TAKEOFF" && input.action === "turn") {
-    turnDisconnected = true;
-  }
+  // --- Chase gesture machine (owner control scheme) -------------------------
+  // One continuous drag resolves into the owner's intuitive gestures
+  // (AGENTS.md, "Intuitive controls principle"):
+  //   pull down              -> sit the prone surfer up, on the input frame
+  //   pull down held 0.8 s  -> the continuous automatic turn (then auto-prone)
+  //   swipe up               -> sit -> prone; prone facing shore -> sprint chase
+  //   left/right in the chase-> head look + takeoff angle only (never steering)
+  //   pull down when locked in-> abandon: turn back to the sea
+  // The machine owns the hold threshold, the gesture consumption and the
+  // direction of the turn; it also reports the arm that waves during the
+  // turn (always the arm opposite the turn).
+  const gestureState: ChaseGestureState = {
+    gesture: "idle",
+    holdTime: prev.holdTime,
+    spent: prev.turnDisconnected,
+  };
+  const gesture = stepChaseGesture(gestureState, {
+      mode: prev.mode,
+      action: input.action,
+      active: input.active,
+      dt: step,
+      hold: params.turnHold,
+      yaw: prev.locomotion.yaw,
+      // Once the pop-up has started (TAKEOFF) a down swipe belongs to the
+      // camera look gesture, never to the prone sit-up/pivot.
+      popUp: prev.mode === "TAKEOFF",
+    },
+  );
+  turnDisconnected = gesture.state.spent;
+  holdTime = gesture.state.holdTime;
 
-  // --- Down-swipe / hold transitions (owner control scheme) ----------------
-  // A down swipe/drag sits the prone surfer up immediately (the body action
-  // executes on input; only the board carries speed/heading inertia). One
-  // continuous pull-back then builds the seated anticipation for turnHold
-  // (0.8 s) and commits the seated pivot out of the same motion (no
-  // segmented stop or second swipe). Releasing earlier leaves the surfer
-  // sitting facing the sea. Once triggered the pivot is uninterruptible and
-  // always completes into auto-prone READY.
-  const holdingPull = input.active && input.action === "turn" && !turnDisconnected;
-  const isProne = (PRONE_STATES as readonly string[]).includes(mode);
-  if (isProne && holdingPull) {
+  if (gesture.sitUp) {
+    // The down swipe sits the surfer up immediately (the body action executes
+    // on input; only the board carries speed/heading inertia).
     mode = "SITTING";
   }
-  if (mode === "SITTING" || (holdingPull && isProne)) {
-    if (holdingPull) {
-      const heldBefore = holdTime;
-      holdTime += step;
-      const threshold = Math.max(0.01, params.turnHold);
-      if (mode === "SITTING" && heldBefore + 1e-9 >= threshold) {
-        // Triggered: the seated pivot turn runs to completion on its own,
-        // uninterruptible from this frame on.
-        mode = "TURNING";
-        turnBack = false;
-        turnDisconnected = true;
-        holdTime = 0;
-        chaseAngle = 0;
-        chaseTime = 0;
-        lieTime = 0;
-        // A fresh turn is a fresh attempt: the previous outcome is done.
-        outcome = null;
-        outcomeTime = 0;
-        outcomeWaveId = null;
-      }
-    } else {
-      // Release / sector change cancels a partial hold; a surfer already
-      // sitting from the down swipe stays sitting facing the sea.
-      holdTime = 0;
-    }
-  } else if (mode !== "TURNING") {
-    holdTime = 0;
-  }
-
-  // A fresh pull-down while facing shore (waiting in READY or during the
-  // catch paddle) aborts the shoreward line: turn back seaward with the same
-  // orchestrator-owned abort path, consume the gesture, and settle SITTING
-  // facing the sea. The consumed pull keeps READY waiting until released so
-  // the same gesture never re-triggers; holdTime is not accumulated here.
-  const abortShoreward = (mode === "READY" || mode === "LIE_DOWN" || mode === "CHASE") &&
-    input.action === "turn" && !turnDisconnected;
-  if (abortShoreward) {
+  if (gesture.turn === "shoreward") {
+    // The committed pivot: a continuous automatic turn toward shore that runs
+    // to completion on its own (uninterruptible) and always completes into
+    // the automatic prone lie-down (READY).
     mode = "TURNING";
-    turnBack = true;
+    turnBack = false;
+    turnSign = gesture.turnSign;
     chaseAngle = 0;
     chaseTime = 0;
     lieTime = 0;
-    holdTime = 0;
-    turnDisconnected = true;
+    // A fresh turn is a fresh attempt: the previous outcome is done.
+    outcome = null;
+    outcomeTime = 0;
+    outcomeWaveId = null;
+  } else if (gesture.turn === "seaward") {
+    // A fresh pull-down while facing shore (waiting in READY or during the
+    // catch paddle) aborts the shoreward line: turn back seaward with the
+    // same orchestrator-owned abort path, consume the gesture, and settle
+    // SITTING facing the sea. The consumed pull keeps READY waiting until
+    // released so the same gesture never re-triggers.
+    mode = "TURNING";
+    turnBack = true;
+    turnSign = gesture.turnSign;
+    chaseAngle = 0;
+    chaseTime = 0;
+    lieTime = 0;
     outcome = null;
     outcomeTime = 0;
     weakGlide = 0;
@@ -1297,12 +1314,14 @@ export function stepSurfer(
     if (turnBack) {
       mode = "SITTING";
       turnBack = false;
+      turnSign = 0;
       chaseAngle = 0;
       chaseTime = 0;
       lieTime = 0;
       holdTime = 0;
     } else if (mode === "TURNING") {
       mode = "READY";
+      turnSign = 0;
       lieTime = 0;
       chaseTime = 0;
       holdTime = 0;
@@ -1408,6 +1427,7 @@ export function stepSurfer(
           chaseTime,
           lieTime,
           turnBack: false,
+          turnSign: 0,
           holdTime: 0,
           outcome: null,
           outcomeTime: 0,
@@ -1573,7 +1593,7 @@ export function stepSurfer(
     const rise = smoothstep(0.05, 0.55, turned);
     const settle = smoothstep(Math.PI - 0.6, Math.PI - 0.15, turned);
     pivotTarget = (HOLD_PIVOT_RAMP + (1 - HOLD_PIVOT_RAMP) * rise) * (1 - settle);
-  } else if (holdTime > 0 && (mode === "SITTING" || isProne)) {
+  } else if (holdTime > 0 && (mode === "SITTING" || isProneState(mode))) {
     const progress = clamp(holdTime / Math.max(0.1, params.turnHold), 0, 1);
     pivotTarget = HOLD_PIVOT_RAMP * smoothstep(0, 1, progress);
   }
@@ -1596,6 +1616,8 @@ export function stepSurfer(
     sitTarget,
     kickTarget,
     pivotTarget,
+    waveArmTarget: mode === "TURNING" ? 1 : 0,
+    waveArmSide: mode === "TURNING" ? turnWaveArm(turnSign) : 0,
   });
 
   // Foot slip: the pop-up rises part way then falls back - the rider never
@@ -1643,6 +1665,7 @@ export function stepSurfer(
       chaseTime,
       lieTime,
       turnBack,
+      turnSign: mode === "TURNING" ? turnSign : 0,
       holdTime,
       outcome,
       outcomeTime,

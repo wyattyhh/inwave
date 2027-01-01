@@ -88,7 +88,12 @@ with the merge report.
   level tests in test/wave-continuity.test.mjs.
 - Proof: same rideWave id for every riding frame (no swap), field membership
   contiguous (no cull), face+foam at the rider > 0.02 every frame, foam jump
-  <= 0.02 and height jump <= 0.05 m per frame under the rider; after the
+  <= 0.02; height continuity under the rider: per-frame step <= 3% of local
+  height, second difference <= 0.01 m/frame^2 and mid-frame deviation
+  <= 0.005 m (measured 0.0612 m/frame smooth face gradient on the 1.301 m
+  opening exceptional wave: curvature 0.0010, mid deviation 0.0001; the old
+  0.05 m absolute bound was a slope proxy calibrated on the 0.364 m wave of
+  the pre-Route1 schedule); after the
   gentle end the closeout whitewater behind the travelling break front keeps
   running shoreward >= 5 board lengths (2.34 m/board) with gradual decay
   (late-half foam <= early-half + 0.02) and no single-frame foam jump > 0.02.

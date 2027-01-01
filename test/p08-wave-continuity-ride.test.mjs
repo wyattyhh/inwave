@@ -52,8 +52,13 @@ function journey(waveQuality, maxRides = 1) {
       minFaceFoam: 1,
       maxFoamJump: 0,
       maxHeightJump: 0,
+      maxRelHeightJump: 0,
+      maxHeightCurvature: 0,
+      maxHeightMidDev: 0,
       prevFoam: null,
       prevHeight: null,
+      prevPrevHeight: null,
+      prevSample: null,
       exitX: null,
       exitZ: null,
       lastKickOut: false,
@@ -88,11 +93,38 @@ function journey(waveQuality, maxRides = 1) {
           const member = field.activeWavesAt(t).some((w) => w.id === rec.firstWaveId);
           if (rec.memberPrev === true && !member) rec.memberGaps++;
           rec.memberPrev = member;
-          const s = sampleWave(state.rideWave, state.locomotion.x, state.locomotion.z, t);
+          const px = state.locomotion.x;
+          const pz = state.locomotion.z;
+          const s = sampleWave(state.rideWave, px, pz, t);
           if (rec.prevFoam !== null) {
+            const dh = Math.abs(s.height - rec.prevHeight);
             rec.maxFoamJump = Math.max(rec.maxFoamJump, Math.abs(s.foam - rec.prevFoam));
-            rec.maxHeightJump = Math.max(rec.maxHeightJump, Math.abs(s.height - rec.prevHeight));
+            rec.maxHeightJump = Math.max(rec.maxHeightJump, dh);
+            rec.maxRelHeightJump = Math.max(
+              rec.maxRelHeightJump,
+              dh / Math.max(Math.abs(s.height), Math.abs(rec.prevHeight), 0.1),
+            );
           }
+          if (rec.prevPrevHeight !== null) {
+            rec.maxHeightCurvature = Math.max(
+              rec.maxHeightCurvature,
+              Math.abs(s.height - 2 * rec.prevHeight + rec.prevPrevHeight),
+            );
+          }
+          if (rec.prevSample !== null) {
+            const mid = sampleWave(
+              state.rideWave,
+              (rec.prevSample.x + px) / 2,
+              (rec.prevSample.z + pz) / 2,
+              (rec.prevSample.t + t) / 2,
+            );
+            rec.maxHeightMidDev = Math.max(
+              rec.maxHeightMidDev,
+              Math.abs(mid.height - (rec.prevHeight + s.height) / 2),
+            );
+          }
+          rec.prevPrevHeight = rec.prevHeight;
+          rec.prevSample = { x: px, z: pz, t };
           rec.prevFoam = s.foam;
           rec.prevHeight = s.height;
           rec.minFaceFoam = Math.min(rec.minFaceFoam, s.face + s.foam);
@@ -129,9 +161,29 @@ test("p08: the ridden wave never pops — one wave, no cull, gradual geometry un
       r.maxFoamJump <= 0.02,
       `${r.wave.quality}: whitewater foam jumped ${r.maxFoamJump.toFixed(3)} in one frame under the rider`,
     );
+    // Height continuity under the rider. Measured evidence on 6d02c1b:
+    // Route1's fixed opening set makes the exceptional ride start on a
+    // 1.301 m nominal wave (the old scheduler's first exceptional drew
+    // 0.364 m). The smooth face gradient scales linearly with wave height:
+    // 0.0168 m/frame x 1.301/0.364 = 0.060 m/frame vs 0.0612 measured. The
+    // jump is a sustained slope, not a pop: 54 consecutive frames near
+    // 0.061 m, max second difference 0.0010 m/frame^2 (good ride 0.0058)
+    // and mid-frame deviation <= 0.0001 m.
+    // The old fixed 0.05 m/frame bound was a slope proxy calibrated on that
+    // small wave. Keep the no-pop guarantee scale-aware and at least as
+    // strict: the relative step catches steep smooth faces, while the
+    // curvature and midpoint assertions reject a 1 cm one-frame step.
     assert.ok(
-      r.maxHeightJump <= 0.05,
-      `${r.wave.quality}: wave height jumped ${r.maxHeightJump.toFixed(3)} m in one frame under the rider`,
+      r.maxRelHeightJump <= 0.03,
+      `${r.wave.quality}: wave height stepped ${(r.maxRelHeightJump * 100).toFixed(2)}% of local height in one frame under the rider`,
+    );
+    assert.ok(
+      r.maxHeightCurvature <= 0.01,
+      `${r.wave.quality}: wave height curvature ${r.maxHeightCurvature.toFixed(4)} m/frame^2 in one frame under the rider`,
+    );
+    assert.ok(
+      r.maxHeightMidDev <= 0.005,
+      `${r.wave.quality}: mid-frame height deviated ${r.maxHeightMidDev.toFixed(4)} m from its neighbours under the rider`,
     );
   }
 });

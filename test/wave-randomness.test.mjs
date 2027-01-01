@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_PARAMS, cloneParams, paramsFromSearch } from "../src/params.ts";
 import { rayleigh, rayleighWaveHeight, rngFromSeed } from "../src/rng.ts";
 import {
+  OPENING,
   SET_RANDOMNESS,
   WaveField,
   generateWaves,
@@ -330,10 +331,10 @@ test("new wave randomness is seeded/deterministic and forecast params merge loca
   assert.equal(parsed.periodS, 14);
 
   const fields = ["id", "arrival", "height", "period", "quality", "envelope", "setIndex", "indexInSet", "setSize"];
-  const a = generateWaves(params, rngFromSeed("determinism-new"), 300, 20, "determinism-new");
-  const b = generateWaves(params, rngFromSeed("determinism-new"), 300, 20, "determinism-new");
+  const a = generateWaves(params, rngFromSeed("determinism-new"), 300, OPENING.firstArrival, "determinism-new");
+  const b = generateWaves(params, rngFromSeed("determinism-new"), 300, OPENING.firstArrival, "determinism-new");
   assert.deepEqual(a.map((w) => fields.map((f) => w[f])), b.map((w) => fields.map((f) => w[f])));
-  const c = generateWaves(params, rngFromSeed("other-seed"), 300, 20, "determinism-new");
+  const c = generateWaves(params, rngFromSeed("other-seed"), 300, OPENING.firstArrival, "determinism-new");
   assert.notDeepEqual(a.map((w) => w.height), c.map((w) => w.height));
 
   // Live WaveField draws from the same seeded stream as generateWaves.

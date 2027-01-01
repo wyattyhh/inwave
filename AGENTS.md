@@ -11,6 +11,9 @@
 - Deploy target: Cloudflare Pages from GitHub; preview URLs for work in progress, and every passed milestone deploys to the inwave.cc root homepage.
 
 ## Cold start protocol
+0. If you are taking over from another agent (e.g. OpenCode dispatched by Wyatt
+   from his phone), read `HANDOFF.md` first — a dated takeover snapshot.
+   `STATE.md` wins wherever it is newer.
 1. Read `STATE.md` (where we are), `ROADMAP.md` (where we are going).
 2. Read the active feature spec under `specs/` named in STATE.md.
 3. Check `decisions/` before re-litigating a settled choice.

@@ -10,6 +10,14 @@ import {
   type ArmRig,
 } from "./arms.ts";
 import {
+  applyArmPose,
+  armFollow,
+  createBodyFollow,
+  stepBodyFollow,
+  type BodyFollowFrame,
+  type BodyFollowState,
+} from "./body-follow.ts";
+import {
   type Params,
   type Palette,
   type WaveField,
@@ -79,6 +87,18 @@ function placeSegment(
   // Fit a capsule of known total length to the segment so limb joints never
   // open a gap when the pose blends (sitting <-> tucked prone).
   if (geomLen > 0) mesh.scale.set(1, len / geomLen, 1);
+}
+
+/**
+ * Rotate a board-local xz offset about the Y axis by `a` radians, using the
+ * same rotation sense as an Object3D's rotation.y. Used by the body
+ * follow-through chain to keep the leg anchor deltas consistent with the
+ * segment yaw offsets (hips rotate knees, legs/feet trail further).
+ */
+function rotY(dx: number, dz: number, a: number): { x: number; z: number } {
+  const c = Math.cos(a);
+  const sn = Math.sin(a);
+  return { x: dx * c + dz * sn, z: -dx * sn + dz * c };
 }
 // Smooth lofted limb (tapered elliptical rings along +Y with rounded caps) so
 // a boardshort thigh reads as a real thigh instead of a capsule stick.
@@ -1885,6 +1905,10 @@ export function createScene(
   let rideBlend = 0;
   let rideLean = 0;
   let prevViewYaw: number | null = null;
+  // Body follow-through chain: chest -> hips -> legs/feet decoupled from the
+  // board heading with progressive lag (see src/body-follow.ts). Replaces the
+  // old rigid-doll turn where the whole body yawed with the board.
+  let bodyFollow: BodyFollowState = createBodyFollow();
   // Route 2 wave-frame riding camera state (damped yaw/pitch/fov/orientation).
   let rideCamState: RideCameraState | null = null;
 
@@ -2170,6 +2194,38 @@ export function createScene(
       const bendW = Math.min(1, bodySit + popUpS);
       const spineBend = Math.max(0, lookPitchEff - 0.45) * 0.5 * bendW;
       const torsoBob = Math.sin(t * 0.7) * 0.004 * bodySit;
+      // Body follow-through: step the chest -> hips -> legs/feet chain against
+      // the board heading (base gaze leads; the glance offset never feeds the
+      // body chain). Replaces the old rigid-doll turn where every visible body
+      // part yawed as one piece with the board.
+      bodyFollow = stepBodyFollow(bodyFollow, {
+        dt: animDt,
+        boardYaw: yaw,
+        gazeYaw: view ? view.gazeYaw : yaw,
+        glanceYaw: view?.glanceYaw ?? 0,
+        bodyYaw: view ? view.bodyYaw : yaw,
+        turnRate: mov.turnRate,
+        lean: poseLean,
+        popUp: popUpS,
+        kick,
+        kickOut: view?.rideKickOut === true,
+        params: currentParams,
+      });
+      const bodyFrame: BodyFollowFrame = bodyFollow.last ?? {
+        headYaw: 0,
+        chestYaw: bodyDelta * 0.12,
+        hipsYaw: 0,
+        legsYaw: 0,
+        chestRoll: 0,
+        hipsRoll: 0,
+        hipShift: 0,
+        kneeCompress: 0,
+        turnIntensity: 0,
+        turnNorm: 0,
+        paddleAsym: 0,
+        brace: 0,
+        chestV: 0,
+      };
       // First-person body presence: prone stays arms-only (chest flat under
       // the camera was the old frame-eater), but sitting now carries a real
       // upper body: a chest that rises with the sit blend below the eye line
@@ -2198,8 +2254,13 @@ export function createScene(
       // Prone: chest flat on the deck (head end toward the nose). Sitting:
       // upright over the hips with a relaxed forward lean. Standing: tall.
       torsoMesh.rotation.x = lerp(-1.42, -0.50, bodySit) - spineBend;
-      // The chest follows the gaze turn slightly (body lags the head).
-      torsoMesh.rotation.y = bodyDelta * 0.12;
+      // Follow-through chest: leads the board heading toward the gaze with a
+      // small overshoot-and-settle (body-follow chain), no longer a fixed
+      // 12% clip of the body delta.
+      torsoMesh.rotation.y = bodyFrame.chestYaw;
+      // Roll into the turn: chest tips toward the inside rail with the carve,
+      // on top of the board/camera lean (same sign sense as boardGroup roll).
+      torsoMesh.rotation.z = bodyFrame.chestRoll;
 
       // Legs: sitting = boardshort thighs sloping from the hips down to knees
       // at the waterline (shins submerged: tint + foam only, toes peek);
@@ -2263,12 +2324,21 @@ export function createScene(
         const tkx = 0.19 * s;
         const tky = 0.43;
         const tkz = s > 0 ? -0.02 : -0.36;
-        const hipX = lerp(lerp(0.09, shx, legSitS), thx, popUpS);
+        // Body follow-through on the leg chain: hips slide toward the inside
+        // rail, knees rotate off the hips with lag (hipsYaw), feet/shins
+        // trail with more lag (legsYaw), knees compress into the carve.
+        const hipShiftX = bodyFrame.hipShift;
+        const hipX = lerp(lerp(0.09, shx, legSitS), thx, popUpS) + hipShiftX;
         const hipY = lerp(lerp(0.14, shy, legSitS), thy, popUpS);
         const hipZ = lerp(lerp(0.46, shz, legSitS), thz, popUpS);
-        const kneeX = lerp(lerp(0.12, skx, legSitS), tkx, popUpS);
-        const kneeY = lerp(lerp(0.14, sky, legSitS), tky, popUpS);
-        const kneeZ = lerp(lerp(0.95, skz, legSitS), tkz, popUpS);
+        const kneeRawX = lerp(lerp(0.12, skx, legSitS), tkx, popUpS);
+        const kneeRawY = lerp(lerp(0.14, sky, legSitS), tky, popUpS);
+        const kneeRawZ = lerp(lerp(0.95, skz, legSitS), tkz, popUpS);
+        const kneeRot = rotY(kneeRawX - hipX, kneeRawZ - hipZ, bodyFrame.hipsYaw);
+        const compressSide = 1 + 0.35 * s * THREE.MathUtils.clamp(bodyFrame.turnNorm, -1, 1);
+        const kneeX = hipX + kneeRot.x;
+        const kneeY = kneeRawY - bodyFrame.kneeCompress * Math.max(0.3, compressSide);
+        const kneeZ = hipZ + kneeRot.z;
         // Boardshorts run to the knee and the skin knee cap overlaps the hem
         // (no gap), so thigh -> knee reads as one continuous limb.
         const tdx = kneeX - hipX;
@@ -2295,32 +2365,41 @@ export function createScene(
         // Skin shin: standing shows the bent leg down to the ankle; sitting
         // shows a short skin shin dropping from the raised knee into the
         // water beside the rail (the rest stays hidden under the surface).
+        // The ankle trails the knee with the legsYaw follow-through lag.
         if (leg.shin.visible) {
           if (legSitS > 0.5 && popUpS < 0.3) {
-            const sitAnkleX = skx + 0.06 * s;
-            const sitAnkleZ = skz + 0.06;
+            const ankleRot = rotY(0.06 * s, 0.06, bodyFrame.hipsYaw + bodyFrame.legsYaw);
+            const sitAnkleX = kneeX + ankleRot.x;
+            const sitAnkleZ = kneeZ + ankleRot.z;
             const sitAnkleY = localWaterAt(sitAnkleX, sitAnkleZ) - 0.02;
             placeSegment(leg.shin, kneeX, kneeY - 0.02, kneeZ, sitAnkleX, sitAnkleY, sitAnkleZ, 0.36);
           } else {
             // Shins land on the same staggered foot anchors as the detailed
             // deck feet (front left -0.48, back right +0.12), so the bent leg
             // chain reads as one continuous half-squat stance.
-            const ankleX = s > 0 ? 0.14 : -0.14;
-            const ankleZ = s > 0 ? 0.12 : -0.48;
+            const ankleRawX = s > 0 ? 0.14 : -0.14;
+            const ankleRawZ = s > 0 ? 0.12 : -0.48;
+            const ankleRot = rotY(ankleRawX - kneeRawX, ankleRawZ - kneeRawZ, bodyFrame.hipsYaw + bodyFrame.legsYaw);
+            const ankleX = kneeX + ankleRot.x;
+            const ankleZ = kneeZ + ankleRot.z;
             placeSegment(leg.shin, kneeX, kneeY - 0.03, kneeZ, ankleX, 0.18, ankleZ, 0.36);
           }
         }
         // Water foot: toes forward and slightly out, only the forefoot and
-        // toes break the surface (slow bob = occasionally peeking).
+        // toes break the surface (slow bob = occasionally peeking). The foot
+        // trails the knee with the legsYaw lag and yaws with the chain.
         if (leg.foot.visible) {
           const fs = lerp(0.86, 0.7, legSitS);
           const footRx = lerp(0, 0.55, legSitS) + kick * 0.1 * alt;
-          const footRy = lerp(Math.PI, -s * 0.4, legSitS);
+          const footRy = lerp(Math.PI, -s * 0.4, legSitS) + bodyFrame.hipsYaw + bodyFrame.legsYaw;
           const peek = 0.01 + 0.012 * Math.sin(t * 0.65 + (s > 0 ? 0.4 : 1.3)) + kick * 0.05 * alt;
           const flatY = 1;
           const toeTop = fs * (0.146 * Math.cos(footRx) + 0.155 * Math.sin(footRx));
-          const fx = lerp(0.13, 0.42 * legSpread, legSitS) * s;
-          const fz = lerp(1.30, -0.52, legSitS) + kickZ;
+          const footRawX = lerp(0.13, 0.42 * legSpread, legSitS) * s;
+          const footRawZ = lerp(1.30, -0.52, legSitS) + kickZ;
+          const footRot = rotY(footRawX - kneeRawX, footRawZ - kneeRawZ, bodyFrame.hipsYaw + bodyFrame.legsYaw);
+          const fx = kneeX + footRot.x;
+          const fz = kneeZ + footRot.z;
           const fy = lerp(0.12, localWaterAt(fx, fz) + peek - toeTop, legSitS) + kick * 0.02 * alt;
           leg.foot.position.set(fx, fy, fz);
           leg.foot.rotation.set(footRx, footRy, 0);
@@ -2675,12 +2754,19 @@ export function createScene(
       }
       for (let idx = 0; idx < (monkeyMode ? 0 : 2); idx++) {
         const rig = idx === 0 ? leftArm : rightArm;
-        const rawU = mov.strokePhase + (rig.side > 0 ? mov.armOffset : 0);
+        // Arm follow modulation: prone turning strokes the inside arm later
+        // and deeper than the outside arm (asymmetric paddle); standing, the
+        // arms brace the carve (lead arm reaches, trailing arm counter-
+        // rotates). Both ease to neutral going straight (body-follow frame).
+        const armMod = armFollow(bodyFrame, rig.side);
+        const rawU =
+          mov.strokePhase + (rig.side > 0 ? mov.armOffset : 0) + armMod.phaseShift;
         const u = rawU - (warpA * Math.sin(rawU * Math.PI * 2)) / (Math.PI * 2);
-        sampleArmCycle(u, mov.paddleBlend, cycleParams);
+        sampleArmCycle(u, THREE.MathUtils.clamp(mov.paddleBlend * armMod.strokeGain, 0, 1), cycleParams);
         // Harder acceleration lengthens forward reach smoothly around the catch.
         const reachWindow = Math.max(0, 1 - cycleParams[8]! * 2.5);
         cycleParams[1]! -= accelReach * reachWindow;
+        applyArmPose(cycleParams, armMod);
         poseArmAndHand(rig, cycleParams, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, animDt, boardGroup, sit);
 
         // Foam slots: 4 finger waterline puffs + 1 palm boil + 5 wake trail patches.

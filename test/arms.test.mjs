@@ -323,3 +323,176 @@ test("the wave arm lifts off the rail and waves as one smooth mirrored arc", () 
   assert.ok(Math.abs(left.wristWorld.y - right.wristWorld.y) < 1e-8, "mirrored wrist y");
   assert.ok(Math.abs(left.wristWorld.z - right.wristWorld.z) < 1e-8, "mirrored wrist z");
 });
+
+// --- Body-rig v2 arm collision / portrait framing / widthScale regressions ---
+
+import {
+  BOARD_OUTLINE,
+  DECK_TOP_Y,
+  boardHullHalfWidth,
+  deckSurfaceY,
+} from "../src/body-pose.ts";
+
+function skinnedArmPoints(rig) {
+  const pos = rig.mesh.geometry.getAttribute("position");
+  const si = rig.mesh.geometry.getAttribute("skinIndex");
+  const sw = rig.mesh.geometry.getAttribute("skinWeight");
+  const v = new THREE.Vector3();
+  const acc = new THREE.Vector3();
+  const tmp = new THREE.Vector3();
+  const out = [];
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    acc.set(0, 0, 0);
+    let dom = 0;
+    let bw = -1;
+    for (let k = 0; k < 4; k++) {
+      const w = sw.getComponent(i, k);
+      if (w === 0) continue;
+      const bi = si.getComponent(i, k);
+      if (w > bw) {
+        bw = w;
+        dom = bi;
+      }
+      tmp.copy(v).applyMatrix4(rig.bones[bi].matrix).multiplyScalar(w);
+      acc.add(tmp);
+    }
+    out.push({ p: acc.clone(), dom });
+  }
+  return out;
+}
+
+function boardHullBottomAt(z) {
+  return BOARD_OUTLINE.hullBottomY + (deckSurfaceY(z) - DECK_TOP_Y);
+}
+
+/** Signed clearance from the solid hull (positive = outside). */
+function armHullClearance(p) {
+  const hw = boardHullHalfWidth(p.z);
+  if (hw <= 0) return Infinity;
+  const top = deckSurfaceY(p.z);
+  const bot = boardHullBottomAt(p.z);
+  const side = Math.abs(p.x) - hw;
+  if (side < 0 && p.y < top && p.y > bot) {
+    return -Math.min(hw - Math.abs(p.x), top - p.y, p.y - bot);
+  }
+  return Math.max(side, p.y - top, bot - p.y);
+}
+
+test("skinned arms never enter the board hull or cross the centreline in rest and stroke", () => {
+  const { boardGroup, left, right } = makeRigPair();
+  const params = new Array(10).fill(0);
+  const waterY = () => 0;
+
+  let restWorst = Infinity;
+  let restWorstAt = null;
+  const checkPhase = (blend, u) => {
+    sampleArmCycle(u, blend, params);
+    for (const rig of [left, right]) {
+      poseArmAndHand(rig, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup, 0);
+      for (const { p } of skinnedArmPoints(rig)) {
+        const c = armHullClearance(p);
+        assert.ok(
+          c > 0,
+          `arm ${rig.side > 0 ? "R" : "L"} vertex enters hull at blend=${blend} u=${u.toFixed(3)} (${p.x.toFixed(4)}, ${p.y.toFixed(4)}, ${p.z.toFixed(4)}, clearance ${c.toFixed(4)})`,
+        );
+        if (blend === 0 && c < restWorst) {
+          restWorst = c;
+          restWorstAt = p.toArray().map((v) => Number(v.toFixed(4)));
+        }
+        if (rig.side > 0) {
+          assert.ok(p.x > 0, `right arm crossed centreline at u=${u.toFixed(3)} (x=${p.x.toFixed(4)})`);
+        } else {
+          assert.ok(p.x < 0, `left arm crossed centreline at u=${u.toFixed(3)} (x=${p.x.toFixed(4)})`);
+        }
+      }
+    }
+  };
+
+  // Rest pose: all four quarter-cycle phases at paddleBlend 0.
+  for (let i = 0; i < 4; i++) checkPhase(0, i / 4);
+  assert.ok(restWorst > 0.0005, `rest arm hull clearance too small (${restWorst.toFixed(4)} at ${restWorstAt})`);
+
+  // Full stroke cycle at paddleBlend 1: 400 dense phases.
+  let strokeWorst = Infinity;
+  let strokeWorstAt = null;
+  let strokeWorstU = 0;
+  for (let i = 0; i < 400; i++) {
+    const u = i / 400;
+    sampleArmCycle(u, 1, params);
+    for (const rig of [left, right]) {
+      poseArmAndHand(rig, params, 0, 1, 0, 0, waterY, 1 / 60, boardGroup, 0);
+      for (const { p } of skinnedArmPoints(rig)) {
+        const c = armHullClearance(p);
+        assert.ok(
+          c > 0,
+          `stroke arm ${rig.side > 0 ? "R" : "L"} vertex enters hull at u=${u.toFixed(3)} (${p.x.toFixed(4)}, ${p.y.toFixed(4)}, ${p.z.toFixed(4)}, clearance ${c.toFixed(4)})`,
+        );
+        if (c < strokeWorst) {
+          strokeWorst = c;
+          strokeWorstAt = p.toArray().map((v) => Number(v.toFixed(4)));
+          strokeWorstU = u;
+        }
+        if (rig.side > 0) {
+          assert.ok(p.x > 0, `right stroke arm crossed centreline at u=${u.toFixed(3)}`);
+        } else {
+          assert.ok(p.x < 0, `left stroke arm crossed centreline at u=${u.toFixed(3)}`);
+        }
+      }
+    }
+  }
+  assert.ok(
+    strokeWorst > 0.0005,
+    `stroke arm hull clearance too small (${strokeWorst.toFixed(4)} at u=${strokeWorstU.toFixed(3)} ${strokeWorstAt})`,
+  );
+});
+
+test("portrait prone arms keep full forearm/hand in frame and ignore widthScale", () => {
+  const { boardGroup, left, right } = makeRigPair();
+  const params = new Array(10).fill(0);
+  // Shipped portrait prone camera (scene.ts): 84 + 18 = 102 deg FOV, eye at
+  // (0, 0.45, 0.04), framing pitch BASE_GAZE_PITCH - 0.085 = 0.05 rad.
+  const camera = new THREE.PerspectiveCamera(102, 390 / 844, 0.05, 1100);
+  const pitch = 0.05;
+  camera.position.set(0, 0.45, 0.04);
+  camera.lookAt(0, 0.45 - Math.sin(pitch), 0.04 - Math.cos(pitch));
+  camera.updateMatrixWorld(true);
+
+  const check = (blend, u, label) => {
+    sampleArmCycle(u, blend, params);
+    for (const rig of [left, right]) {
+      // widthScale 0.55 must not shrink the arms any more.
+      poseArmAndHand(rig, params, 0, 0.55, 0, 0, () => 0, 1 / 60, boardGroup, 0);
+      const shrunkWrist = rig.wristWorld.clone();
+      const shrunkTips = rig.fingerTipWorld.map((v) => v.clone());
+      poseArmAndHand(rig, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
+      assert.ok(
+        shrunkWrist.distanceTo(rig.wristWorld) < 1e-9,
+        `${label}: widthScale must be ignored (wrist moved ${shrunkWrist.distanceTo(rig.wristWorld)})`,
+      );
+      for (let f = 0; f < shrunkTips.length; f++) {
+        assert.ok(
+          shrunkTips[f].distanceTo(rig.fingerTipWorld[f]) < 1e-9,
+          `${label}: widthScale must not move fingertips`,
+        );
+      }
+      const distal = skinnedArmPoints(rig).filter(({ dom }) => dom >= 1);
+      assert.ok(distal.length > 0, `${label}: arm has no forearm/hand vertices`);
+      for (const { p } of distal) {
+        const q = p.clone().project(camera);
+        assert.ok(
+          Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95 && q.z > -1 && q.z < 1,
+          `${label}: portrait forearm/hand clipped (ndc ${q.x.toFixed(3)}, ${q.y.toFixed(3)})`,
+        );
+      }
+    }
+  };
+
+  // Rest (paddleBlend 0).
+  for (let i = 0; i < 4; i++) check(0, i / 4, `rest u=${(i / 4).toFixed(2)}`);
+  // Recovery arc u 0.45..0.85 (paddleBlend 1), the worst-case gallop frames.
+  for (let i = 0; i <= 40; i++) {
+    const u = 0.45 + i * 0.01;
+    check(1, u, `recovery u=${u.toFixed(2)}`);
+  }
+});

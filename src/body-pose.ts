@@ -7,14 +7,17 @@
 //
 // The rig has three canonical poses that share one set of limb lengths and
 // one set of foot geometry:
-//   prone  - arms only, body flat on the deck
-//   seated - hips on the deck, knees up, feet planted forward, hands on rails
-//   stand  - surf crouch, both feet planted on the deck, torso and arms up
+//   prone  - arms only, body flat on the deck (no rendered torso)
+//   seated - hips low on the deck, low knees, shins/feet hanging outside the
+//            rails into the water, hands on the rails
+//   stand  - surf crouch, both feet planted on the deck, arms up (the torso
+//            numbers remain shoulder-root anchors only and are never rendered)
 //
 // Seated and standing are defined as complete skeletons (hip -> knee -> ankle
 // -> foot solved with the same thigh/shin lengths), so the two states cannot
 // drift apart into mismatched anchors.
 
+import { BOARD_DIMS } from "./board-physics.ts";
 import { RIDE_CAMERA } from "./params.ts";
 
 export interface Vec3Like {
@@ -32,7 +35,7 @@ export interface Vec3Like {
 export const DECK_TOP_Y = 0.099;
 
 export function deckSurfaceY(lz: number): number {
-  const halfL = 2.34 / 2;
+  const halfL = BOARD_DIMS.length / 2;
   const noseT = Math.max(0, Math.min(1, (-lz - halfL * 0.55) / (halfL * 0.45)));
   const tailT = Math.max(0, Math.min(1, (lz - halfL * 0.62) / (halfL * 0.38)));
   return (
@@ -41,6 +44,109 @@ export function deckSurfaceY(lz: number): number {
     0.02 * tailT * tailT
   );
 }
+
+/**
+ * Single source of truth for the board outline. The scene builds its
+ * ExtrudeGeometry from traceBoardOutline() and every body/arm collision test
+ * reads boardHullHalfWidth()/boardRailHalfWidth() derived from the same cubic
+ * and quadratic curves, so the rendered hull and the clearance math can never
+ * drift apart. Shape space is (x, y) with +y toward the nose; board-local z is
+ * -y. Bevel size matches the extruded hull exactly.
+ */
+export const BOARD_OUTLINE = {
+  halfWidth: BOARD_DIMS.width / 2,
+  halfLength: BOARD_DIMS.length / 2,
+  depth: 0.055,
+  bevelSize: 0.014,
+  bevelThickness: 0.016,
+  bevelSegments: 4,
+  curveSegments: 48,
+  /** boardMesh.position.y: hull bottom = 0.012, deck top = 0.099. */
+  meshOffsetY: 0.028,
+  hullBottomY: 0.028 - 0.016,
+  hullTopY: DECK_TOP_Y,
+} as const;
+
+interface ShapeSink {
+  moveTo(x: number, y: number): unknown;
+  bezierCurveTo(
+    c1x: number, c1y: number,
+    c2x: number, c2y: number,
+    x: number, y: number,
+  ): unknown;
+  quadraticCurveTo(cx: number, cy: number, x: number, y: number): unknown;
+}
+
+/** Trace the owner's reference outline into a THREE.Shape (or any sink). */
+export function traceBoardOutline(shape: ShapeSink): void {
+  const halfW = BOARD_OUTLINE.halfWidth;
+  const halfL = BOARD_OUTLINE.halfLength;
+  shape.moveTo(0, halfL);
+  shape.bezierCurveTo(halfW * 0.82, halfL * 0.985, halfW, halfL * 0.72, halfW, halfL * 0.3);
+  shape.bezierCurveTo(halfW, -halfL * 0.25, halfW * 0.88, -halfL * 0.78, halfW * 0.55, -halfL * 0.985);
+  shape.quadraticCurveTo(0, -halfL * 1.01, -halfW * 0.55, -halfL * 0.985);
+  shape.bezierCurveTo(-halfW * 0.88, -halfL * 0.78, -halfW, -halfL * 0.25, -halfW, halfL * 0.3);
+  shape.bezierCurveTo(-halfW, halfL * 0.72, -halfW * 0.82, halfL * 0.985, 0, halfL);
+}
+
+function cubicAt(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const u = 1 - t;
+  return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+}
+
+function solveCubicY(y0: number, y1: number, y2: number, y3: number, target: number): number {
+  let lo = 0;
+  let hi = 1;
+  const fa = y0 - target;
+  for (let i = 0; i < 40; i++) {
+    const m = (lo + hi) * 0.5;
+    const fm = cubicAt(y0, y1, y2, y3, m) - target;
+    if (fm * fa <= 0) hi = m;
+    else lo = m;
+  }
+  return (lo + hi) * 0.5;
+}
+
+/**
+ * Maximum hull half-width (x) at board-local z, including the extrusion
+ * bevel. Returns 0 outside the board's planform. Conservative to within
+ * ~1 mm of the rendered mesh (which also over-samples the curves at 48
+ * segments), so clearance >= 0 means the real hull is also clear.
+ */
+export function boardHullHalfWidth(z: number): number {
+  const halfW = BOARD_OUTLINE.halfWidth;
+  const halfL = BOARD_OUTLINE.halfLength;
+  const bevel = BOARD_OUTLINE.bevelSize;
+  const tailMaxZ = halfL * 0.9975;
+  if (z < -halfL || z > tailMaxZ) return 0;
+  const Y = -z;
+  if (Y >= halfL * 0.3) {
+    const t = solveCubicY(halfL, halfL * 0.985, halfL * 0.72, halfL * 0.3, Y);
+    return cubicAt(0, halfW * 0.82, halfW, halfW, t) + bevel;
+  }
+  if (Y >= -halfL * 0.985) {
+    const t = solveCubicY(halfL * 0.3, -halfL * 0.25, -halfL * 0.78, -halfL * 0.985, Y);
+    return cubicAt(halfW, halfW, halfW * 0.88, halfW * 0.55, t) + bevel;
+  }
+  const y0 = -halfL * 0.985;
+  const ym = -halfL * 1.01;
+  const q = (Y - y0) / (2 * (ym - y0));
+  if (q > 0.25 || q < 0) return 0;
+  return halfW * 0.55 * Math.sqrt(Math.max(0, 1 - 4 * q)) + bevel;
+}
+
+/** Rail half-width used by hands/legs when sitting on the board. */
+export function boardRailHalfWidth(z: number): number {
+  return boardHullHalfWidth(z);
+}
+
+/**
+ * Board-local calm-sea waterline: the floating board settles at heave 0.055
+ * on a flat sea (stepBoard equilibrium), so the sea surface sits ~5.5 cm
+ * below the boardGroup origin (pitch +-0.035 moves it +-1 cm along the body).
+ * Seated ankles/feet are asserted below this line.
+ */
+export const CALM_WATERLINE_Y = -0.055;
 
 /** Shared limb and foot dimensions (metres in board-local space). */
 export const BODY_LIMBS = {
@@ -51,12 +157,60 @@ export const BODY_LIMBS = {
   footSoleOffset: 0.094 * 0.86,
   /** Foot geometry origin sits this far forward (-z) of the ankle. */
   footForward: 0.14,
+  /** Ankle offset above the foot mesh origin in standing placement (metres). */
+  footAnkleY: 0.085 - 0.004 + 0.094 * 0.86,
+  /** Slimmer shin radii: seated shins pass outside the rail for clearance. */
+  shinRadiusKnee: 0.034,
+  shinRadiusAnkle: 0.024,
+  /** Relaxed seated foot hangs toes-down underwater. */
+  seatedFootPitch: -0.65,
 } as const;
 
 /**
- * Torso capsule geometry (before per-pose mesh scale). CapsuleGeometry takes
- * radius + cylinder length; the geometry is baked narrower in x and flatter
- * in z so the torso reads as a ribcage rather than a ball.
+ * Foot mesh origin for an ankle hung at `footPitch` (rotation.x, negative =
+ * toes down) with `footYaw` (rotation.y). Mirrors the scene's Euler order
+ * (XYZ: Rx * Ry) so the ankle joint sits exactly at the ankle anchor while the
+ * foot mesh stays attached to the shin.
+ */
+export function footOriginForAnkle(
+  ankle: Vec3Like,
+  footPitch: number,
+  footYaw: number,
+  scale: number = BODY_LIMBS.footScale,
+): Vec3Like {
+  const oy = BODY_LIMBS.footAnkleY;
+  const oz = BODY_LIMBS.footForward;
+  // Rx(pitch) * Ry(yaw) applied to the scaled ankle offset (0, oy, oz).
+  const x1 = Math.sin(footYaw) * oz;
+  const y1 = oy;
+  const z1 = Math.cos(footYaw) * oz;
+  const cp = Math.cos(footPitch);
+  const sp = Math.sin(footPitch);
+  const x2 = x1;
+  const y2 = y1 * cp - z1 * sp;
+  const z2 = y1 * sp + z1 * cp;
+  // scale is applied to the mesh geometry; the offsets above are already the
+  // scaled world distances (oy/oz are defined in world metres at footScale).
+  void scale;
+  return { x: ankle.x - x2, y: ankle.y - y2, z: ankle.z - z2 };
+}
+
+/** Signed clearance outside the solid hull (positive = clear, negative = inside). */
+export function boardClearance(p: Vec3Like): number {
+  const hw = boardHullHalfWidth(p.z);
+  if (hw <= 0) return Infinity;
+  const top = deckSurfaceY(p.z);
+  const side = Math.abs(p.x) - hw;
+  const above = p.y - top;
+  return Math.max(side, above);
+}
+
+/**
+ * Torso capsule anchor dimensions (before per-pose mesh scale). Originally
+ * sized for a rendered capsule; the torso mesh is gone and these numbers now
+ * exist ONLY to derive invisible shoulder-root anchors (torsoShoulder) so arm
+ * roots keep their body-relative placement without drawing a torso in any
+ * state.
  */
 export const TORSO_CAPSULE = {
   radius: 0.145,
@@ -83,8 +237,11 @@ export interface LegAnchors {
   hip: Vec3Like;
   knee: Vec3Like;
   ankle: Vec3Like;
+  /** Foot mesh origin (not the ankle joint); sole = origin + footSoleOffset at pitch 0. */
   foot: Vec3Like;
   footYaw: number;
+  /** Foot mesh rotation.x: 0 = flat deck stance, negative = toes down underwater. */
+  footPitch: number;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -144,8 +301,8 @@ export function solveKnee(
 }
 
 /**
- * Surface point of the torso capsule for a pose, given the local capsule
- * coordinates. Used to bind shoulder joints to the real torso mesh.
+ * Surface point of the (never rendered) torso anchor for a pose, given local
+ * capsule coordinates. Used only to bind arm shoulder roots.
  */
 export function torsoSurfacePoint(torso: TorsoPose, local: Vec3Like): Vec3Like {
   const x = local.x * torso.scaleX;
@@ -173,7 +330,7 @@ export interface SeatedBodyPose {
   hipX: number; hipY: number; hipZ: number;
   kneeX: number; kneeY: number; kneeZ: number;
   ankleX: number; ankleY: number; ankleZ: number;
-  footX: number; footY: number; footZ: number; footYaw: number; footScale: number;
+  footX: number; footY: number; footZ: number; footYaw: number; footPitch: number; footScale: number;
   torsoY: number; torsoZ: number; torsoRotX: number;
   torsoScaleX: number; torsoScaleY: number; torsoScaleZ: number;
   shoulderX: number; shoulderY: number; shoulderZ: number;
@@ -188,32 +345,42 @@ export interface SeatedBodyPose {
  * (pitch included) as the body, so the pose itself stays fixed relative to
  * the board at every pitch.
  *
- * Layout: hips just forward of centre, knees solved up from the deck,
- * shins descending to flat feet planted ahead of the knees, hands gripping
- * the actual rails (x = +/-0.275), and a torso capsule whose shoulder
- * anchors lie on its surface so the arm roots stay attached.
+ * Layout: hips low on the deck (deck + 0.075), thighs nearly flat on the
+ * deck, low knees just above the hips near the rails (x ~0.276, z ~-0.224),
+ * shins angling down and outboard past the rails into the water, ankles
+ * below the calm waterline, feet hanging toes-down fully submerged. Hands
+ * rest on the rail edges beside the hips/knees. The torso numbers are
+ * invisible shoulder-root anchors only: never rendered.
  */
 export function seatedBodyPose(_portrait: boolean, _boardPitch = 0): SeatedBodyPose {
   const footScale = BODY_LIMBS.footScale;
   const footSoleOffset = BODY_LIMBS.footSoleOffset;
-  const hipX = 0.085;
+  const hipX = 0.08;
   const hipZ = 0.05;
-  const hipY = deckSurfaceY(hipZ) + 0.14;
-  // Compact sit: ankles sit closer to the hips so the knees stay high and
-  // the deck feet project BELOW the knees in the player view (never floating
-  // up toward the horizon), while the ankles still clear the deck.
-  const ankleX = 0.13;
-  const ankleZ = -0.34;
-  const ankleY = deckSurfaceY(ankleZ) + 0.078;
-  const footX = 0.115;
-  const footZ = ankleZ - BODY_LIMBS.footForward;
-  const footY = deckSurfaceY(footZ) + 0.004 - footSoleOffset;
+  const hipY = deckSurfaceY(hipZ) + 0.075;
+  // Ankles below the calm waterline and well outside the rail. Exact
+  // thigh = shin = 0.34 with the knee as low/inboard as a non-penetrating
+  // calf allows: the solved knee sits ~0.046 m above the hip near the rail
+  // (x ~0.276, z ~-0.224). Moving the knee to x 0.22-0.24 would push the
+  // straight shin through the rail top corner because the limb lengths are
+  // fixed and the shin has real thickness, so the geometric optimum is used.
+  const ankleX = 0.45;
+  const ankleY = -0.07;
+  const ankleZ = -0.26;
+  const footYaw = -0.18;
+  const footPitch = BODY_LIMBS.seatedFootPitch;
   const knee = solveKnee(
     { x: hipX, y: hipY, z: hipZ },
     { x: ankleX, y: ankleY, z: ankleZ },
     BODY_LIMBS.thigh,
     BODY_LIMBS.shin,
-    { x: 0.20, y: 1, z: -0.05 },
+    { x: 0.051, y: 0.813, z: -0.579 },
+  );
+  const foot = footOriginForAnkle(
+    { x: ankleX, y: ankleY, z: ankleZ },
+    footPitch,
+    footYaw,
+    footScale,
   );
   const torso: TorsoPose = {
     y: 0.405,
@@ -228,18 +395,18 @@ export function seatedBodyPose(_portrait: boolean, _boardPitch = 0): SeatedBodyP
     hipX, hipY, hipZ,
     kneeX: Math.abs(knee.x), kneeY: knee.y, kneeZ: knee.z,
     ankleX, ankleY, ankleZ,
-    footX, footY, footZ,
-    footYaw: -0.18, footScale, footSoleOffset,
+    footX: Math.abs(foot.x), footY: foot.y, footZ: foot.z,
+    footYaw, footPitch, footScale, footSoleOffset,
     torsoY: torso.y, torsoZ: torso.z, torsoRotX: torso.rotX,
     torsoScaleX: torso.scaleX, torsoScaleY: torso.scaleY, torsoScaleZ: torso.scaleZ,
     shoulderX: Math.abs(shoulder.x), shoulderY: shoulder.y, shoulderZ: shoulder.z,
-    // Head over the low seated chest (see the torso hem), eye line a hand
-    // above the shoulders so the knees and deck feet read below it. The
-    // seated widen is a normal 10 deg (94 portrait / 78 landscape), no
-    // longer the old 12 deg portrait-only special case.
-    eyeY: 0.80,
-    eyeZ: 0.20,
-    framingPitch: 0.12,
+    // Eye above the low seated shoulders, set back from the knees so the low
+    // thighs/knees, rail hands and the submerged calves read below the horizon
+    // in both portrait and landscape (horizon stays in frame with the
+    // framing pitch below the vertical half-FOV).
+    eyeY: 0.90,
+    eyeZ: 0.48,
+    framingPitch: 0.22,
     fovWiden: 10,
     torso,
   };
@@ -252,6 +419,7 @@ export function seatedLegAnchors(pose: SeatedBodyPose, side: number): LegAnchors
     ankle: { x: pose.ankleX * side, y: pose.ankleY, z: pose.ankleZ },
     foot: { x: pose.footX * side, y: pose.footY, z: pose.footZ },
     footYaw: pose.footYaw * side,
+    footPitch: pose.footPitch,
   };
 }
 
@@ -269,15 +437,15 @@ export interface StandingBodyPose {
 /**
  * Standing surf crouch: staggered feet planted on the deck, knees solved
  * forward from the hips with the same thigh/shin lengths as the seated rig,
- * a full-height torso with shoulders on its surface, and the ride eye above
- * the shoulders. Left foot is the front foot (toward the nose).
+ * invisible torso anchor numbers giving shoulder roots, and the ride eye
+ * above the shoulders. Left foot is the front foot (toward the nose).
  */
 export function standingBodyPose(_portrait: boolean, _boardPitch = 0): StandingBodyPose {
   const footScale = BODY_LIMBS.footScale;
   const footSoleOffset = BODY_LIMBS.footSoleOffset;
   // Surf crouch: hips sit low over the board centre (between the staggered
   // feet), both knees solved below the hips and forward over the toes, and
-  // the torso capsule rises from the pelvis to just below the eye line.
+  // the invisible torso anchor rises from pelvis to shoulder roots.
   const hipZ = -0.04;
   const hipY = deckSurfaceY(hipZ) + 0.48;
   const torso: TorsoPose = {
@@ -312,8 +480,9 @@ export function standingBodyPose(_portrait: boolean, _boardPitch = 0): StandingB
       z: footZ,
     };
     // Same outward foot splay convention as the seated feet: toes turn away
-    // from the board centreline on each side.
-    return { hip, knee, ankle, foot, footYaw: -0.22 * side };
+    // from the board centreline on each side. Standing feet stay flat on the
+    // deck (footPitch 0), so their behaviour is unchanged.
+    return { hip, knee, ankle, foot, footYaw: -0.22 * side, footPitch: 0 };
   };
   return {
     legs: {
@@ -339,15 +508,26 @@ export function standingShoulder(pose: StandingBodyPose, side: number): Vec3Like
   return side < 0 ? pose.shoulders.left : pose.shoulders.right;
 }
 
-/** Legs tucked along the tail for the prone -> seated transition. */
+/**
+ * Legs tucked along the tail for the prone -> seated transition. Every anchor
+ * rides above the deck (deck-relative, not a fixed world height) so the old
+ * tail-tuck ankle below deck / inside the tail hull can never recur.
+ */
 export function proneLegAnchors(side: number): LegAnchors {
   return {
-    hip: { x: 0.09 * side, y: 0.14, z: 0.46 },
-    knee: { x: 0.12 * side, y: 0.14, z: 0.95 },
-    ankle: { x: 0.10 * side, y: 0.115, z: 1.15 },
-    foot: { x: 0.12 * side, y: 0.12, z: 1.30 },
+    hip: { x: 0.09 * side, y: deckSurfaceY(0.46) + 0.075, z: 0.46 },
+    knee: { x: 0.12 * side, y: deckSurfaceY(0.95) + 0.074, z: 0.95 },
+    ankle: { x: 0.10 * side, y: deckSurfaceY(1.15) + 0.055, z: 1.15 },
+    foot: { x: 0.12 * side, y: deckSurfaceY(1.30) + 0.055, z: 1.30 },
     footYaw: -0.18 * side,
+    footPitch: 0,
   };
+}
+
+/** Smooth 0 -> 1 -> 0 transition arc (zero at both ends, zero slope). */
+function blendArc(t: number): number {
+  const s = Math.sin(Math.PI * Math.min(1, Math.max(0, t)));
+  return s * s;
 }
 
 /**
@@ -427,11 +607,24 @@ export function blendedLegAnchors(
   const knee = lerpPoint(lerpPoint(prone.knee, sit.knee, sitS), up.knee, popUpS);
   const ankle = lerpPoint(lerpPoint(prone.ankle, sit.ankle, sitS), up.ankle, popUpS);
   const foot = lerpPoint(lerpPoint(prone.foot, sit.foot, sitS), up.foot, popUpS);
+  // A straight lerp crosses the rail corner (underwater seated limbs <-> deck
+  // prone/standing limbs). Swing the lower limbs outboard and lift them in a
+  // smooth arc so the swing clears the hull instead of cutting through it.
+  const arc1 = blendArc(sitS);
+  const arc2 = blendArc(popUpS);
+  const out = side; // +x on the right, -x on the left
+  knee.x += out * 0.06 * arc1 + out * 0.04 * arc2;
+  knee.y += 0.08 * arc1 + 0.05 * arc2;
+  ankle.x += out * 0.16 * arc1 + out * 0.18 * arc2;
+  ankle.y += 0.22 * arc1 + 0.28 * arc2;
+  foot.x += out * 0.20 * arc1 + out * 0.22 * arc2;
+  foot.y += 0.30 * arc1 + 0.80 * arc2;
   return {
     hip,
     knee,
     ankle,
     foot,
     footYaw: lerp(lerp(prone.footYaw, sit.footYaw, sitS), up.footYaw, popUpS),
+    footPitch: lerp(lerp(prone.footPitch, sit.footPitch, sitS), up.footPitch, popUpS),
   };
 }

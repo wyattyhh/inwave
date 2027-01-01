@@ -446,17 +446,19 @@ function catmull(p0: number, p1: number, p2: number, p3: number, t: number): num
 // [wx, wz, wAbove, poleAzDeg, poleElDeg, wristFlex, yawOutRad, roll, mcpCurl, pipCurl]
 // wristFlex is palmar wrist flexion relative to the forearm axis.
 // u = 0 catch (fingertips pierce), 0.04..0.30 underwater pull, ~0.375 release, 0.45..0.85 aerial recovery.
-// The recovery arc (keys 4-6) sweeps a high elbow with a trailing relaxed wrist so
-// the swing reads as a graceful reach instead of a mechanical windmill.
+// The recovery arc (keys 4-6) sweeps the relaxed arm forward low and inboard
+// over the deck (inside the portrait frame, clear of the hull) with a
+// trailing relaxed wrist so the swing reads as a graceful reach instead of a
+// mechanical windmill or an outboard elbow cut by the phone edge.
 const ARM_KEYS: readonly (readonly number[])[] = [
-  [0.310, -0.740, 0.068, 46.0, -16.0, 0.80, 0.50, -0.16, 0.06, 0.10], // 0 catch: fingertips spear down ahead of the rail
-  [0.315, -0.705, 0.062, 50.0, -20.0, 0.82, 0.48, -0.10, 0.07, 0.12], // 1 early pull: open hand buried to the knuckles
-  [0.315, -0.655, 0.064, 54.0, -19.0, 0.78, 0.46, -0.06, 0.07, 0.12], // 2 mid pull: hand drives back underwater
-  [0.310, -0.610, 0.080, 58.0, -6.0, 0.58, 0.42, -0.04, 0.08, 0.15], // 3 release: wrist trails, fingertips exit last
-  [0.300, -0.635, 0.230, 62.0, 26.0, 0.02, 0.24, -0.30, 0.05, 0.09], // 4 recovery lift: high elbow, open hand clear of water
-  [0.292, -0.670, 0.265, 54.0, 23.0, -0.04, 0.18, -0.34, 0.04, 0.08], // 5 aerial swing forward, relaxed trailing hand
-  [0.296, -0.705, 0.215, 50.0, 12.0, 0.06, 0.26, -0.30, 0.05, 0.09], // 6 reach forward relaxed above surface
-  [0.302, -0.725, 0.120, 47.0, -4.0, 0.46, 0.34, -0.24, 0.06, 0.10], // 7 approach catch above surface
+  [0.370, -0.740, 0.068, 22.0, 22.0, 0.80, 0.50, -0.16, 0.06, 0.10],
+  [0.375, -0.705, 0.062, 24.0, 18.0, 0.82, 0.48, -0.10, 0.07, 0.12],
+  [0.372, -0.655, 0.064, 26.0, 18.0, 0.78, 0.46, -0.06, 0.07, 0.12],
+  [0.368, -0.615, 0.080, 28.0, 24.0, 0.58, 0.36, -0.04, 0.08, 0.15],
+  [0.250, -0.650, 0.235, 4.0, 30.0, 0.02, 0.10, -0.30, 0.05, 0.09],
+  [0.240, -0.680, 0.260, 2.0, 28.0, -0.04, 0.06, -0.34, 0.04, 0.08],
+  [0.270, -0.720, 0.215, 4.0, 26.0, 0.06, 0.14, -0.30, 0.05, 0.09],
+  [0.330, -0.735, 0.130, 12.0, 28.0, 0.46, 0.30, -0.24, 0.06, 0.10],
 ];
 
 // Prone rest: the hands lie relaxed on the sea just outboard of the rails,
@@ -472,22 +474,22 @@ const ARM_KEYS: readonly (readonly number[])[] = [
 // hand and hides it behind the sleeve; keeping the fingers near the rail
 // points them forward, which reads broadside AND clears the forearm, so
 // all four digits separate on screen instead of merging into one mitten.
-const REST_VALUES = [0.400, -0.740, 0.012, 42.0, -2.0, -0.05, 0.25, 0.02, 0.02, 0.05];
+const REST_VALUES = [0.360, -0.780, 0.012, 16.0, 34.0, -0.05, 0.22, 0.02, 0.02, 0.05];
 
-// Seated hands gripping the rails beside the deck feet: wrists sit ~0.03 m
-// above the deck top (0.099) with fingers draping DOWN over the rail
-// (wristFlex +0.32 tips the palm forward-down instead of splaying it up at
-// the camera), and a relaxed grip curl (mcp 0.18 / pip 0.30) closes the
-// fingers around the rail. The shoulder drops forward to meet the low seated
-// torso so the elbow bends naturally and the forearm enters from the lower
-// outer corner instead of over-extending or hiding behind the deck.
+// Seated hands resting on the rail edges beside the low hips/knees: wrists
+// sit ~0.05 m above the deck top (0.099) with fingers draping DOWN over the
+// rail (wristFlex +0.32 tips the palm forward-down instead of splaying it up
+// at the camera), and a relaxed grip curl (mcp 0.18 / pip 0.30) closes the
+// fingers over the rail. The shoulder drops forward to the low seated
+// shoulder anchors so the elbow bends naturally and the forearm enters from
+// the lower outer corner instead of over-extending or hiding behind the deck.
 // Waist/height reference is the board deck, not the water surface, so a
 // steep wave can never drag the seated hands through the board.
 // Pole azimuth is measured from -z (forward) toward +x (outboard): small
 // positive azimuth + elevation puts the elbow outboard, forward and up from
 // the shoulder, while staying inside the narrow portrait frustum (a large
 // outboard azimuth sent the elbows off the right edge of the phone frame).
-const SIT_ARM_VALUES = [0.275, -0.24, 0.130, 12.0, 22.0, 0.32, 0.10, -0.25, 0.18, 0.30];
+const SIT_ARM_VALUES = [0.330, -0.220, 0.150, 12.0, 22.0, 0.32, 0.10, -0.25, 0.18, 0.30];
 
 // Standing balance pose: hands relaxed beside the hips, elbows out and
 // slightly bent, fingers softly curled (used once the pop-up reaches the
@@ -650,12 +652,13 @@ function computeCanonicalBoneMatrices(
   const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitS) * (1 - standS);
   const sitPose = seatedBodyPose(false, 0);
   const standPose = standingBodyPose(false, 0);
-  const narrow = THREE.MathUtils.clamp((widthScale - 0.55) / 0.45, 0, 1);
-  // Narrow portrait prone pulls the shoulder sockets inboard with the rest
-  // pose so the upper arms enter from the bottom edge instead of grazing the
-  // right frame edge; landscape keeps the full shoulder width.
-  const proneSx = 0.19 * widthScale * (0.68 + 0.32 * narrow);
-  const pronSy = 0.105;
+  // Full-width prone shoulder: no portrait shrink. The shoulder sits above
+  // the deck (not at deck height) so the upper-arm root never enters the
+  // board hull, while the arm keeps its full reach to the rail. WidthScale is
+  // kept only for signature compatibility and is deliberately ignored.
+  void widthScale;
+  const proneSx = 0.20;
+  const pronSy = 0.175;
   const proneSz = -0.30;
   const sxProneSit = proneSx * (1 - sitS) + sitPose.shoulderX * sitS;
   const syProneSit = pronSy * (1 - sitS) + sitPose.shoulderY * sitS;
@@ -667,20 +670,14 @@ function computeCanonicalBoneMatrices(
   );
 
   vW.set(
-    wx * widthScale + turnSpread * 0.5 - popUp * 0.05,
+    wx + turnSpread * 0.5 - popUp * 0.05,
     waterRefLocalY + wa + popUp * 0.12,
     wz + popUp * 0.07,
   );
-  // Narrow portrait prone: pull the pole azimuth inboard so the elbow stays
-  // inside the right frame edge and the forearm enters from the bottom corner
-  // instead of being sliced off at the side of the screen.
-  const uprightPole = Math.max(sitS, standS);
-  const poleLateral = THREE.MathUtils.lerp(0.25 + 0.75 * narrow, 1, uprightPole);
-  const basePoleAz = Math.atan2(Math.sin(paz) * poleLateral, Math.cos(paz));
   vPole.set(
-    vS.x + Math.sin(basePoleAz) * Math.cos(pel) * 0.55,
+    vS.x + Math.sin(paz) * Math.cos(pel) * 0.55,
     vS.y + Math.sin(pel) * 0.55,
-    vS.z - Math.cos(basePoleAz) * Math.cos(pel) * 0.55,
+    vS.z - Math.cos(paz) * Math.cos(pel) * 0.55,
   );
 
   const maxReach = L_UPPER + L_FORE - 0.012;

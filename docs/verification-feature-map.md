@@ -16,50 +16,90 @@ with the merge report.
 ## Sit / wait / read waves
 - Player: opens page, sits on board facing sea, watches sets arrive.
 - Drive: script idle phase + player view noon/night.
-- Proof: sitting body/legs visible, no clipping/vanishing; distant wave readable
-  by glitter/shape before it arrives; landmarks present day and night.
+- Proof: sitting legs/hands visible with no rendered torso (owner-approved
+  torso-free rig in `fix/body-rig-v2`), low hips/knees on the deck, shins and
+  feet hanging outboard underwater, no clipping/vanishing; distant wave
+  readable by glitter/shape before it arrives; landmarks present day and night.
 - Gotchas: sitting body disappearing was the known open FAIL; fixed on
-  branch `fix/mobile-body-rig` (see the body-rig entry below), pending
-  Wyatt's phone playtest.
+  branch `fix/mobile-body-rig`; seated anatomy then rebuilt torso-free on
+  `fix/body-rig-v2` (see the body-rig entry below), pending Wyatt's phone
+  playtest.
 
 ## First-person body rig (seated / standing / prone arms)
-- Player: pulls down to sit (hands on the real rails, knees up, feet on deck
-  below the knees); catches and pops up to stand (torso, shoulders, arms,
-  thighs, shins and deck feet all present and continuous); lies prone
-  (forearms enter from the bottom, elbows inside the frame).
-- Drive: `node --test test/seated-body-frustum.test.mjs`
-  (13/13 with `test/arms.test.mjs`); geometry is read from the pure module
-  `src/body-pose.ts` and projected through the same board pitch frame the
-  scene uses (`seatCameraPitch` / `boardFramePoint` / `boardFrameLook`).
-- Proof (measured, 2026-01-02, branch `fix/mobile-body-rig`):
-  - Seated camera shares the board pitch frame; feet project below the knees
-    with >= 0.015 NDC gap at all board pitches [-0.25, 0, 0.058, 0.25, 0.518]
-    in both viewports (landscape foot -0.36 vs knee -0.28; portrait -0.27 vs
-    -0.21 at pitch 0).
-  - Seated widen is a normal 10 deg (94 portrait / 78 landscape, down from
-    the old 96 portrait special case); torso top 0.610, shoulders
-    (+/-0.142, 0.502, 0.045) on the torso capsule surface; wrist x = 0.275
-    (real rail) above deck 0.031 in both orientations; wrist NDC outside the
-    knee by 0.113 (portrait) / 0.032 (landscape); all 790 skinned arm
-    vertices in frame, 0 vertices crossing the centreline.
-  - Standing skeleton complete: hip y 0.579, torso 0.489..0.951, shoulders
-    (+/-0.154, 0.829, 0.003), eye (1.02, 0.16), knees y 0.512 / 0.289 below
-    the hip, ankles 0.184, feet z -0.42 / -0.02 with sole-deck 4 mm, exact
-    thigh/shin 0.34 m shared with the seated rig; standing arm roots bound to
-    the torso surface, wrist 0.29/0.48/-0.07 (0.381 above deck), 0 centreline
-    crossings; `torsoOpacity = max(bodySit, popUpS)` and `armsOpacity = 1`
-    so nothing vanishes at pop-up completion; one shared foot mesh family
-    replaces the old crossfading deck/water feet.
-  - Prone portrait: narrow-screen elbow pole + shoulder inset keeps the elbow
-    at NDC x 0.33, wrist 0.68, mesh x 0.16..0.83 (y -1.08..-0.40): elbow,
-    forearm and hand inside the frame, upper arm root entering from the
-    bottom edge.
+- Player: pulls down to sit (no torso mesh is drawn; hips sit low on the deck,
+  low knees near the rails, shins/calves/feet hang outboard past the rails
+  underwater, hands rest on the real rails beside the hips/knees); catches and
+  pops up to stand (invisible torso anchors + shoulders, arms, thighs, shins
+  and deck feet all present and continuous); lies prone (forearms enter from
+  the bottom, elbows inside the frame, hands rest on water outboard of rails).
+- Drive: `node --test test/seated-body-frustum.test.mjs test/arms.test.mjs
+  test/motion-continuity.test.mjs` (8 + 8 + 5 = 21/21 on branch
+  `fix/body-rig-v2`); geometry is read from the pure module `src/body-pose.ts`
+  and projected through the same board pitch frame the scene uses
+  (`seatCameraPitch` / `boardFramePoint` / `boardFrameLook`).
+- Proof (measured, 2027-01-01, branch `fix/body-rig-v2`, base `30255d5`):
+  - Torso removed everywhere: `src/scene.ts` has no torso mesh/material/
+    `TORSO_CAPSULE`/`torsoBob`/`torsoOpacity` reference, `occluders =
+    [boardMesh]`; `src/body-pose.ts` keeps torso numbers (`TORSO_CAPSULE`,
+    `TorsoPose`, `torsoShoulder`) only as invisible shoulder-root anchors
+    ("never rendered"). Seated shoulder anchor (+/-0.142, 0.502, 0.045);
+    standing shoulder anchors +/-0.154/0.829/0.003 stay below the eye.
+  - Board hull single source of truth: `traceBoardOutline()` builds the
+    `ExtrudeGeometry` in `scene.ts`, and `boardHullHalfWidth()`/
+    `boardRailHalfWidth()` derive the planform + 0.014 bevel from the same
+    curves (matches the rendered mesh within ~1 mm).
+  - Seated skeleton shared by both orientations: hip (0.08, 0.1737, 0.05) =
+    deck + 0.075 m; knee (0.2755, 0.2196, -0.2244) = 0.0456 m above the hip,
+    0.1206 m above the deck, ~0.013 m inboard of the rail; ankle (0.45, -0.07,
+    -0.26) = 0.015 m below the mean calm waterline (-0.055 m) and still
+    0.0059 m below at the worst calm pitch (+0.035); relaxed toes-down foot
+     (`footPitch = -0.65`) origin (0.4751, -0.2822, -0.2717), foot bbox x
+    0.386..0.563, y -0.312..-0.0901 (top >= 0.042 m below the calm waterline
+    across the pitch band), z -0.472..-0.199; exact thigh = shin = 0.34 m via
+    `solveKnee`; seated limb-surface cloud + foot bbox 0 vertices inside the
+    hull, worst hull clearance +0.0238 m (shin near the rail). Note: knee x
+    0.22-0.24 requested in the brief is geometrically infeasible with a
+    straight 0.34 m shin clearing the rail, so the non-penetrating optimum
+    x = 0.2755 is used.
+  - Seated hands on the rails: `SIT_ARM_VALUES` gives wrist (0.33, 0.15,
+    -0.22) = 0.051 m above the deck, 0.0545 m outboard of the knee, 0.0415 m
+    outboard of the hull half-width; palm (0.3414, 0.1144, -0.2782) = 0.0154 m
+    above the deck; 0 arm vertices inside the hull, min arm hull clearance
+    +0.0053 m, 0 centreline crossings; wrist NDC outside the knee by 0.09
+    portrait / 0.03 landscape at pitch 0.
+  - Seated camera rides the board pitch frame: eye (0, 0.90, 0.48),
+    framingPitch 0.22, fovWiden 10 -> FOV 78 landscape / 94 portrait; horizon
+    visible (NDC y 0.81 landscape / 0.61 portrait); thigh-mid/knee/ankle/foot
+    bbox corners + arm vertices all inside |NDC| <= 0.95 at board pitches
+    [-0.25, 0, 0.058, 0.25, 0.518] in both viewports (foot bbox max 0.91
+    portrait / 0.53 landscape; seated arm max 0.75 portrait / 0.34 landscape).
+  - Underwater-leg cue: clipped transparent overlay copies (`shinWet`,
+    `footWet`, per-leg horizontal world clipping plane at `heightAt`) keep
+    the submerged calves/feet readable below the surface plus a subtle surface
+    `legTint` while seated; no permanent foam ring (calm waterline foam test
+    untouched) and `uBodySplash` slots 4/5 stay reserved for kick/monkey.
+  - Prone arms fixed and collision-checked: rest wrist/hand outboard on the
+    water; REST min hull clearance +0.0011 m; 400 stroke phases x both arms
+    have 0 skinned vertices inside the hull, worst clearance +0.0009 m at
+    u = 0.435, 0 centreline crossings. Portrait prone camera eye z 0.04,
+    FOV 102 (84 + 18), pitch 0.05: REST forearm/hand NDC x 0.597..0.879,
+    y -0.412..-0.275; recovery u 0.45..0.85 worst |NDC| 0.900 at u = 0.45;
+    `widthScale` is ignored (0.55 == 1 bit-identical); pull-phase hands may
+    leave the bottom corner in portrait per owner approval.
+  - Transitions: prone -> seated and seated -> standing sampled at 20 steps
+    per transition, both sides, both orientations, all five board pitches:
+    0 limb-surface vertices inside the hull, worst conservative clearance
+    +0.0032 m (seated -> standing step 19), smooth (max foot/ankle/knee step
+    < 0.25 m). Prone and standing keep `footPitch = 0`; standing keeps the
+    complete skeleton (0.34 m limbs, 4 mm sole-deck, arms attached to the
+    invisible shoulder anchors).
 - Gotchas: whole-body mesh projection probe only (headless Chromium here has
   no WebGL context, see STATE.md), so final visual judgment is Wyatt's phone
-  playtest on the preview. The standing torso reads in the lower frame from
-  the existing 1.02 m ride eye; hands at hip level sit below the bottom edge
-  in landscape at the neutral ride pitch (visible when looking down / in
-  portrait).
+  playtest on the preview. Knees sit at x = 0.2755 rather than the brief's
+  x 0.22-0.24 because a straight 0.34 m shin with real radius cannot clear
+  the rail from that inboard position. The standing torso no longer exists
+  as a mesh, so the old "torso reads in the lower frame" note is obsolete;
+  arms root at the invisible shoulder anchors.
 
 ## Turn + chase
 - Player: drag down to turn toward shore, paddle chase, look back at wave.
@@ -101,8 +141,8 @@ with the merge report.
 - Proof: pop-up continuous, no teleport; naive-player catch anchors approx
   good 78% / exceptional 96% / average 31% / closeout 0% (simulation, method
   stated); probabilistic, never guaranteed, never impossible on a good wave.
-  Standing body complete (torso/arms/legs/feet) through the pop-up - see the
-  body-rig entry above.
+  Standing body complete (invisible torso shoulder-root anchors + arms/legs/
+  feet, no rendered torso) through the pop-up - see the body-rig entry above.
 - Gotchas: rendered wave and gameplay wave are the same equation; no faking.
 
 ## Ride: free camera + sustained-look turn + kick-out (Wyatt 2027-01-01)
@@ -253,8 +293,9 @@ with the merge report.
   dusk anchor values are untouched; splash CSS night skyTop expectation
   updated to #162b4a (`test/entry-flicker.test.mjs`).
 - Gotchas: badge ghosting / corner wordmark legibility known open FAILs;
-  `test/seated-body-frustum.test.mjs` 2 failures are pre-existing on base
-  `e603a63` (body lane owned by another session, not this slice).
+  `test/seated-body-frustum.test.mjs`'s 2 failures on base `e603a63` were
+  resolved by `fix/mobile-body-rig` and the suite was rewritten for
+  `fix/body-rig-v2` (passing).
 
 ## Sea reflection & waterline foam (no twin streaks, calm = contact line only)
 - Player: opens to calm flat water (no white foam ring around board); after

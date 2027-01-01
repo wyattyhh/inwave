@@ -732,7 +732,7 @@ export const DEFAULT_REEF_PARAMS: ReefParams = {
   reefFlankRise: 5,
   reefWidth: 70,
   reefPeakX: 22,
-  reefCrestZ: -80,
+  reefCrestZ: -60,
   reefFaceRun: 110,
   lagoonDepth: 7,
   lagoonRun: 60,

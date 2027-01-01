@@ -115,6 +115,16 @@ export interface PoseStepInput {
   trimTarget?: number;
   /** Head-only look-back offset target (rad); 0 eases the gaze forward. */
   glanceTarget?: number;
+  /** Optional tighter tracker bounds for the standing riding look (rad/s). */
+  glanceRateCap?: number | undefined;
+  /** Optional tracker time constant for the standing riding look (s). */
+  glanceTrackTau?: number | undefined;
+  /** Optional velocity-tracker time constant for the standing riding look (s). */
+  glanceVelTau?: number | undefined;
+  /** Optional acceleration limit for the standing riding look (rad/s^2). */
+  glanceMaxAccel?: number | undefined;
+  /** Optional jerk limit for the standing riding look (rad/s^3). */
+  glanceMaxJerk?: number | undefined;
   /** Body/shoulder heading target without glance (defaults to desiredYaw). */
   bodyTargetYaw?: number;
   /**
@@ -283,6 +293,21 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   // or a sudden release turns the head along one graceful, monotonic arc
   // instead of whipping across in one frame. It never feeds the body chain.
   const glanceTarget = input.glanceTarget ?? 0;
+  const gRateCap = Number.isFinite(input.glanceRateCap)
+    ? Math.max(0.05, input.glanceRateCap as number)
+    : GLANCE_MAX_RATE;
+  const gTrackTau = Number.isFinite(input.glanceTrackTau)
+    ? Math.max(0.01, input.glanceTrackTau as number)
+    : GLANCE_TRACK_TAU;
+  const gVelTau = Number.isFinite(input.glanceVelTau)
+    ? Math.max(0.01, input.glanceVelTau as number)
+    : GLANCE_VEL_TAU;
+  const gMaxAccel = Number.isFinite(input.glanceMaxAccel)
+    ? Math.max(0.1, input.glanceMaxAccel as number)
+    : GLANCE_MAX_ACCEL;
+  const gMaxJerk = Number.isFinite(input.glanceMaxJerk)
+    ? Math.max(1, input.glanceMaxJerk as number)
+    : GLANCE_MAX_JERK;
   const gPrev = prev.filters?.glance;
   let gV = 0;
   let gA = 0;
@@ -290,18 +315,26 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     gV = gPrev.v;
     gA = gPrev.a;
   }
-  const gVDes = GLANCE_MAX_RATE * Math.tanh((glanceTarget - prev.glanceYaw) / (GLANCE_TRACK_TAU * GLANCE_MAX_RATE));
-  const gADes = clamp((gVDes - gV) / GLANCE_VEL_TAU, -GLANCE_MAX_ACCEL, GLANCE_MAX_ACCEL);
-  gA += clamp(gADes - gA, -GLANCE_MAX_JERK * dt, GLANCE_MAX_JERK * dt);
+  const gVDes = gRateCap * Math.tanh((glanceTarget - prev.glanceYaw) / (gTrackTau * gRateCap));
+  const gADes = clamp((gVDes - gV) / gVelTau, -gMaxAccel, gMaxAccel);
+  gA += clamp(gADes - gA, -gMaxJerk * dt, gMaxJerk * dt);
   gV += gA * dt;
-  if (gV > GLANCE_MAX_RATE) {
-    gV = GLANCE_MAX_RATE;
+  if (gV > gRateCap) {
+    gV = gRateCap;
     if (gA > 0) gA = 0;
-  } else if (gV < -GLANCE_MAX_RATE) {
-    gV = -GLANCE_MAX_RATE;
+  } else if (gV < -gRateCap) {
+    gV = -gRateCap;
     if (gA < 0) gA = 0;
   }
-  const glanceYaw = prev.glanceYaw + gV * dt;
+  // For the tighter standing riding look only, clamp to monotone arrival so
+  // a release or reversal never overshoots; keep `gV` as the tracker's own
+  // smooth velocity so a clipped step never injects a jerk spike. Outside
+  // riding, the established glance tracker is unchanged.
+  const ridingLook = input.glanceRateCap !== undefined;
+  const gStep = ridingLook
+    ? clamp(gV * dt, Math.min(0, glanceTarget - prev.glanceYaw), Math.max(0, glanceTarget - prev.glanceYaw))
+    : gV * dt;
+  const glanceYaw = prev.glanceYaw + gStep;
 
   // Base gaze leads the desired direction; the head-only glance adds on top
   // without feeding the body chain. The body follows the base gaze (or an

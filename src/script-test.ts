@@ -12,10 +12,11 @@
 
 import { buildDragFrame, idleFrame, referenceDistance, type DragFrame } from "./input.ts";
 import { DEFAULT_PARAMS, type Params } from "./params.ts";
+import { CAMERA_LOOK, RIDING_LOOK, stepCameraLook, type CameraLookResult } from "./camera-look.ts";
 import { BASE_GAZE_PITCH } from "./pose.ts";
-import { RIDE } from "./riding.ts";
+import { RIDE, createRideState } from "./riding.ts";
 import { STEERING } from "./steering.ts";
-import { SURFER_STATES, wrapAngle } from "./state-machine.ts";
+import { SHORE_YAW, SURFER_STATES, wrapAngle } from "./state-machine.ts";
 import {
   createSurfer,
   recommendedTakeoffAngle,
@@ -207,6 +208,24 @@ interface PhaseMetrics {
   maxAbsYawRate: number;
   maxChaseAngle: number;
   minChaseAngle: number;
+  /** Max wrapped per-frame gaze yaw step (rad). */
+  maxGazeStep: number;
+  /** Max per-frame stabilised camera yaw step (rad). */
+  maxCameraStep: number;
+  /** Max per-frame stabilised camera FOV step (deg). */
+  maxCameraFovStep: number;
+  /** Max camera yaw step in the 1.5 s after the ride ends (rad). */
+  maxExitCameraStep: number;
+  /** Max camera FOV step in the 1.5 s after the ride ends (deg). */
+  maxExitCameraFovStep: number;
+  /** Max per-frame steering look step (rad). */
+  maxSteeringLookStep: number;
+  /** |look| (rad) when the sustained-look onset angle was first crossed. */
+  onsetAngleSeen: number | null;
+  /** Step-relative time when the onset angle was first crossed (s). */
+  onsetCrossT: number | null;
+  /** Seconds from crossing the onset angle to the route starting to move. */
+  steeringOnsetT: number | null;
   minX: number;
   maxX: number;
   minZ: number;
@@ -241,6 +260,15 @@ function newMetrics(state: SurferState): PhaseMetrics {
     maxAbsYawRate: Math.abs(state.locomotion.yawRate),
     maxChaseAngle: state.chaseAngle,
     minChaseAngle: state.chaseAngle,
+    maxGazeStep: 0,
+    maxCameraStep: 0,
+    maxCameraFovStep: 0,
+    maxExitCameraStep: 0,
+    maxExitCameraFovStep: 0,
+    maxSteeringLookStep: 0,
+    onsetAngleSeen: null,
+    onsetCrossT: null,
+    steeringOnsetT: null,
     minX: state.locomotion.x,
     maxX: state.locomotion.x,
     minZ: state.locomotion.z,
@@ -325,6 +353,57 @@ function recordMetrics(m: PhaseMetrics, s: SurferState, t: number, params: Param
   m.catchPhases.add(s.catch.phase);
 }
 
+/**
+ * Drive the exact camera-look filter the live scene renders, and record the
+ * per-frame angular steps during look and at the ride exit. This is what the
+ * ?tune script harness uses to prove the camera never whips or snaps.
+ */
+function recordCameraMetrics(
+  m: PhaseMetrics,
+  prev: SurferState,
+  cur: SurferState,
+  dt: number,
+  phaseT: number,
+  camState: CameraLookResult | null,
+  rideBlend: number,
+  exitT: number | null,
+): CameraLookResult {
+  const cam = stepCameraLook(camState, {
+    dt,
+    gazeYaw: cur.pose.gazeYaw,
+    lookBaseYaw: cur.pose.gazeYaw - cur.pose.glanceYaw,
+    gazePitch: cur.pose.gazePitch,
+    rideBlend,
+    baseFov: 84,
+  });
+  m.maxGazeStep = Math.max(m.maxGazeStep, Math.abs(wrapAngle(cur.pose.gazeYaw - prev.pose.gazeYaw)));
+  m.maxCameraStep = Math.max(m.maxCameraStep, Math.abs(cam.yawStep));
+  m.maxCameraFovStep = Math.max(m.maxCameraFovStep, Math.abs(cam.fovStep));
+  if (exitT !== null && phaseT - exitT <= 1.5) {
+    m.maxExitCameraStep = Math.max(m.maxExitCameraStep, Math.abs(cam.yawStep));
+    m.maxExitCameraFovStep = Math.max(m.maxExitCameraFovStep, Math.abs(cam.fovStep));
+  }
+  const prevSteer = prev.riding?.steering;
+  const steer = cur.riding?.steering;
+  if (steer) {
+    if (prevSteer) {
+      m.maxSteeringLookStep = Math.max(m.maxSteeringLookStep, Math.abs(steer.look - prevSteer.look));
+    }
+    if (m.onsetCrossT === null && Math.abs(steer.look) >= STEERING.onsetAngle) {
+      m.onsetAngleSeen = Math.abs(steer.look);
+      m.onsetCrossT = phaseT;
+    } else if (
+      m.steeringOnsetT === null &&
+      m.onsetCrossT !== null &&
+      Math.abs(steer.route) > 1e-4
+    ) {
+      // Latency from first crossing the onset angle to the route beginning to move.
+      m.steeringOnsetT = phaseT - m.onsetCrossT;
+    }
+  }
+  return cam;
+}
+
 // --- Step and scenario runner ----------------------------------------------
 
 interface ExpectContext {
@@ -358,6 +437,10 @@ interface ScenarioSpec {
   field: WaveFieldLike;
   outcome: ((p: number) => CatchOutcome) | null;
   steps: StepSpec[];
+  /** Optional standing-ride starting state for camera/steering scenarios. */
+  initialState?: SurferState | undefined;
+  /** Simulation clock at the start of the scenario (s). */
+  startT?: number | undefined;
 }
 
 class Sim {
@@ -367,16 +450,30 @@ class Sim {
   readonly field: WaveFieldLike;
   readonly params: Params;
   readonly shared: Record<string, number> = {};
+  /** Stabilised camera look filter, driven exactly as the scene drives it. */
+  camera: CameraLookResult | null = null;
+  rideBlend = 0;
+  /** Absolute sim time of the most recent RIDING -> prone exit. */
+  exitT: number | null = null;
 
-  constructor(field: WaveFieldLike, params: Params, dt: number) {
+  constructor(
+    field: WaveFieldLike,
+    params: Params,
+    dt: number,
+    initial?: SurferState | undefined,
+    startT = 0,
+  ) {
     this.field = field;
     this.params = params;
     this.dt = dt;
+    if (initial) this.state = initial;
+    this.t = startT;
+    this.camera = stepCameraLook(null, { dt: 0, gazeYaw: this.state.pose.gazeYaw, gazePitch: this.state.pose.gazePitch, rideBlend: 0, baseFov: 84 });
   }
 }
 
 function runScenario(spec: ScenarioSpec, params: Params, dt: number): ScriptStepReport[] {
-  const sim = new Sim(spec.field, params, dt);
+  const sim = new Sim(spec.field, params, dt, spec.initialState, spec.startT);
   const reports: ScriptStepReport[] = [];
   setOutcomeOverride(spec.outcome);
   try {
@@ -391,9 +488,24 @@ function runScenario(spec: ScenarioSpec, params: Params, dt: number): ScriptStep
       for (; ticks < maxTicks; ticks++) {
         const phaseT = sim.t - startT;
         const frame = step.input(phaseT, sim.state);
-        const next = stepSurfer(sim.state, frame, dt, sim.t, sim.field, params).state;
+        const prev = sim.state;
+        const next = stepSurfer(prev, frame, dt, sim.t, sim.field, params).state;
         sim.state = next;
         sim.t += dt;
+        if (prev.mode === "RIDING" && next.mode !== "RIDING") sim.exitT = sim.t;
+        sim.rideBlend +=
+          ((next.mode === "RIDING" ? 1 : 0) - sim.rideBlend) *
+          (1 - Math.exp(-dt / CAMERA_LOOK.exitTau));
+        sim.camera = recordCameraMetrics(
+          metrics,
+          prev,
+          next,
+          dt,
+          sim.t - startT,
+          sim.camera,
+          sim.rideBlend,
+          sim.exitT,
+        );
         recordMetrics(metrics, sim.state, sim.t, params);
         if (step.until?.(sim.state, sim.t - startT)) {
           ended = true;
@@ -740,6 +852,7 @@ function perfectWaveScenario(): ScenarioSpec {
             { name: "look steered back explicitly (no auto re-centre)", pass: Math.abs(c.end.riding?.steering?.lookTarget ?? 1) <= 0.15, detail: `look target ${fmt(c.end.riding?.steering?.lookTarget ?? NaN)}` },
             { name: "no trim from look drag", pass: Math.abs(c.metrics.maxTrim) <= 1e-6 && Math.abs(c.metrics.minTrim) <= 1e-6, detail: `trim ${fmt(c.metrics.minTrim)}..${fmt(c.metrics.maxTrim)}` },
             { name: "standing through look", pass: c.metrics.maxPop >= RIDE.popupThreshold - 1e-6 && c.end.pose.sit === 0, detail: `popUp=${fmt(c.end.pose.popUp)} sit=${fmt(c.end.pose.sit)}` },
+            { name: "max camera angular step during look", pass: c.metrics.maxCameraStep <= CAMERA_LOOK.maxYawRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxCameraStep, 4)} rad/frame (cap ${fmt(CAMERA_LOOK.maxYawRate * SCRIPT_DT, 4)})` },
           ],
         },
       },
@@ -765,6 +878,7 @@ function perfectWaveScenario(): ScenarioSpec {
             { name: "look steered back explicitly (no auto re-centre)", pass: Math.abs(c.end.riding?.steering?.lookTarget ?? 1) <= 0.15, detail: `look target ${fmt(c.end.riding?.steering?.lookTarget ?? NaN)}` },
             { name: "no trim from look drag", pass: Math.abs(c.metrics.maxTrim) <= 1e-6 && Math.abs(c.metrics.minTrim) <= 1e-6, detail: `trim ${fmt(c.metrics.minTrim)}..${fmt(c.metrics.maxTrim)}` },
             { name: "standing through look", pass: c.metrics.maxPop >= RIDE.popupThreshold - 1e-6 && c.end.pose.sit === 0, detail: `popUp=${fmt(c.end.pose.popUp)} sit=${fmt(c.end.pose.sit)}` },
+            { name: "max camera angular step during look", pass: c.metrics.maxCameraStep <= CAMERA_LOOK.maxYawRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxCameraStep, 4)} rad/frame (cap ${fmt(CAMERA_LOOK.maxYawRate * SCRIPT_DT, 4)})` },
           ],
         },
       },
@@ -782,6 +896,8 @@ function perfectWaveScenario(): ScenarioSpec {
             { name: "no auto paddle-back", pass: c.end.mode !== "TURNING" && c.end.mode !== "CHASE" && c.end.mode !== "LIE_DOWN", detail: `mode=${c.end.mode} (player controls return)` },
             { name: "no failure outcome", pass: c.end.outcome === null, detail: `expected cleared outcome on gentle exit, got ${String(c.end.outcome)}` },
             { name: "ride state cleared", pass: c.end.riding === null && c.end.rideWave === null, detail: `riding=${String(c.end.riding)} rideWave=${c.end.rideWave ? "set" : "null"}` },
+            { name: "max camera angular step at ride exit", pass: c.metrics.maxExitCameraStep <= CAMERA_LOOK.maxYawRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxExitCameraStep, 4)} rad/frame (no snap, cap ${fmt(CAMERA_LOOK.maxYawRate * SCRIPT_DT, 4)})` },
+            { name: "max camera FOV step at ride exit", pass: c.metrics.maxExitCameraFovStep <= CAMERA_LOOK.maxFovRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxExitCameraFovStep, 3)} deg/frame` },
           ],
         },
       },
@@ -1035,13 +1151,142 @@ function wipeoutScenario(): ScenarioSpec {
   };
 }
 
+// --- Camera stabilisation / steering-onset scenario -------------------------
+
+/** Deterministic long clean wave so the camera scenario never runs out of face. */
+export function createCameraWave(): Wave {
+  return createWave({
+    ...PERFECT_WAVE_SPEC,
+    id: "camera-0",
+    arrival: 100,
+    height: 1.6,
+    peelSpeed: 0.3,
+    steepness: 0.8,
+    shoulderLength: 70,
+  });
+}
+
+/** A surfer already standing on the camera wave at `t`. */
+export function createStandingState(wave: Wave, t: number): SurferState {
+  const base = createSurfer();
+  return {
+    ...base,
+    mode: "RIDING",
+    rideWave: wave,
+    activeWaveId: wave.id,
+    locomotion: {
+      ...base.locomotion,
+      x: wave.peakX + wave.peelDir * 8,
+      z: waveCrestZ(wave, t) + 3.5,
+      yaw: SHORE_YAW,
+      speed: waveSpeed(wave),
+    },
+    pose: {
+      ...base.pose,
+      gazeYaw: SHORE_YAW,
+      bodyYaw: SHORE_YAW,
+      boardYaw: SHORE_YAW,
+      popUp: 1,
+      sit: 0,
+    },
+    riding: createRideState(t),
+  };
+}
+
+function cameraScenario(): ScenarioSpec {
+  const wave = createCameraWave();
+  const t0 = wave.breakStart + 1;
+  return {
+    name: "camera",
+    field: { activeWavesAt: () => [wave] },
+    outcome: () => "ride",
+    initialState: createStandingState(wave, t0),
+    startT: t0,
+    steps: [
+      {
+        id: "brief-look",
+        label: "32 brief look (camera only, eases back on release)",
+        // 34 px @ 320 viewport = 0.28 reference widths = 0.57 rad target (< 0.63 onset).
+        input: (phaseT) => (phaseT < 0.25 ? frame(34, 0) : idleFrame()),
+        until: (_s, phaseT) => phaseT >= 1.2,
+        maxDuration: 1.3,
+        expect: {
+          state: (c) => ok(c.end.mode === "RIDING", `expected RIDING, got ${c.end.mode}`),
+          heading: (c) => ok(Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= lookSteerBound(c), `expected no steering from a brief look, got ${fmt(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw))}`),
+          gaze: (c) => ok(c.metrics.maxGlance > 0.15, `expected the camera to look, got max |glance|=${fmt(c.metrics.maxGlance)}`),
+          extras: (c) => [
+            { name: "brief look = look only (route untouched)", pass: Math.abs(c.end.riding?.steering?.route ?? 1) <= 0.005, detail: `route=${fmt(c.end.riding?.steering?.route ?? NaN, 4)}` },
+            { name: "release eases back", pass: Math.abs(c.end.riding?.steering?.look ?? 1) < 0.08, detail: `look=${fmt(c.end.riding?.steering?.look ?? NaN)}` },
+            { name: "max gaze angular step during brief look", pass: c.metrics.maxGazeStep <= RIDING_LOOK.maxRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxGazeStep, 4)} rad/frame (cap ${fmt(RIDING_LOOK.maxRate * SCRIPT_DT, 4)})` },
+            { name: "max camera angular step during brief look", pass: c.metrics.maxCameraStep <= CAMERA_LOOK.maxYawRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxCameraStep, 4)} rad/frame (cap ${fmt(CAMERA_LOOK.maxYawRate * SCRIPT_DT, 4)})` },
+            { name: "max camera FOV step", pass: c.metrics.maxCameraFovStep <= CAMERA_LOOK.maxFovRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxCameraFovStep, 3)} deg/frame` },
+          ],
+        },
+      },
+      {
+        id: "sustained-look",
+        label: "33 sustained look (36 deg / 0.35 s onset, below kick-out)",
+        // 90 px @ 320 viewport = 0.74 widths = 1.52 rad target (< 2.0 exit angle).
+        input: (phaseT) => (phaseT < 0.9 ? frame(90, 0) : idleFrame()),
+        until: (_s, phaseT) => phaseT >= 1.3,
+        maxDuration: 1.4,
+        expect: {
+          state: (c) => ok(c.end.mode === "RIDING", `expected RIDING, got ${c.end.mode}`),
+          heading: (c) => ok(Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= lookSteerBound(c), `expected bounded carve, got ${fmt(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw))}`),
+          gaze: (c) => ok(c.metrics.maxGlance > 0.2, `expected the camera to look, got max |glance|=${fmt(c.metrics.maxGlance)}`),
+          extras: (c) => [
+            { name: "sustained-look onset angle ~35-40 deg", pass: c.metrics.onsetAngleSeen !== null && c.metrics.onsetAngleSeen >= 0.60 && c.metrics.onsetAngleSeen <= 0.78, detail: `${c.metrics.onsetAngleSeen === null ? "never" : fmt((c.metrics.onsetAngleSeen * 180) / Math.PI, 1) + " deg"}` },
+            { name: "sustained-look onset timing ~0.35 s", pass: c.metrics.steeringOnsetT !== null && c.metrics.steeringOnsetT >= 0.30 && c.metrics.steeringOnsetT <= 0.48, detail: `${c.metrics.steeringOnsetT === null ? "never" : fmt(c.metrics.steeringOnsetT, 3) + " s"}` },
+            { name: "route engaged after onset", pass: Math.abs(c.end.riding?.steering?.route ?? 0) > 0.01, detail: `route=${fmt(c.end.riding?.steering?.route ?? NaN, 4)}` },
+            { name: "stays below kick-out exit angle", pass: Math.abs(c.end.riding?.steering?.look ?? 1) < RIDE.kickoutExitAngle, detail: `look=${fmt(c.end.riding?.steering?.look ?? NaN)} (exit ${fmt(RIDE.kickoutExitAngle)})` },
+            { name: "max gaze angular step during sustained look", pass: c.metrics.maxGazeStep <= RIDING_LOOK.maxRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxGazeStep, 4)} rad/frame (cap ${fmt(RIDING_LOOK.maxRate * SCRIPT_DT, 4)})` },
+            { name: "max camera angular step during sustained look", pass: c.metrics.maxCameraStep <= CAMERA_LOOK.maxYawRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxCameraStep, 4)} rad/frame` },
+          ],
+        },
+      },
+      {
+        id: "exit-continuity",
+        label: "34 ride exit (continuous camera, no snap)",
+        input: inputIdle,
+        until: (s) => s.mode !== "RIDING",
+        maxDuration: 60.0,
+        expect: {
+          state: (c) => ok(c.end.mode === "PADDLE" || c.end.mode === "LINEUP", `expected gentle prone exit, got ${c.end.mode}`),
+          heading: (c) => ok(Number.isFinite(c.end.locomotion.yaw), `finite exit heading ${fmt(c.end.locomotion.yaw)}`),
+          gaze: (c) => ok(Number.isFinite(c.end.pose.gazeYaw), `finite exit gaze ${fmt(c.end.pose.gazeYaw)}`),
+          extras: (c) => [
+            { name: "max camera angular step at ride exit", pass: c.metrics.maxExitCameraStep <= CAMERA_LOOK.maxYawRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxExitCameraStep, 4)} rad/frame (cap ${fmt(CAMERA_LOOK.maxYawRate * SCRIPT_DT, 4)})` },
+            { name: "max camera FOV step at ride exit", pass: c.metrics.maxExitCameraFovStep <= CAMERA_LOOK.maxFovRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxExitCameraFovStep, 3)} deg/frame` },
+          ],
+        },
+      },
+      {
+        id: "exit-settle",
+        label: "35 post-exit settle (1.5 s continuous)",
+        input: inputIdle,
+        until: (_s, phaseT) => phaseT >= 1.5,
+        maxDuration: 1.6,
+        expect: {
+          state: (c) => ok(c.end.mode === "PADDLE" || c.end.mode === "LINEUP", `expected prone after exit, got ${c.end.mode}`),
+          heading: (c) => ok(Number.isFinite(c.end.locomotion.yaw), `finite heading ${fmt(c.end.locomotion.yaw)}`),
+          gaze: (c) => ok(Number.isFinite(c.end.pose.gazeYaw), `finite gaze ${fmt(c.end.pose.gazeYaw)}`),
+          extras: (c) => [
+            { name: "max camera angular step across exit blend", pass: c.metrics.maxExitCameraStep <= CAMERA_LOOK.maxYawRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxExitCameraStep, 4)} rad/frame` },
+            { name: "max camera FOV step across exit blend", pass: c.metrics.maxExitCameraFovStep <= CAMERA_LOOK.maxFovRate * SCRIPT_DT + 1e-6, detail: `${fmt(c.metrics.maxExitCameraFovStep, 3)} deg/frame` },
+          ],
+        },
+      },
+    ],
+  };
+}
+
 // --- Public API -------------------------------------------------------------
 
 /** Run the full deterministic perfect-wave script and return all checks. */
 export function runPerfectWaveScript(options: ScriptRunOptions = {}): ScriptReport {
   const params = options.params ?? { ...DEFAULT_PARAMS };
   const dt = options.dt !== undefined && options.dt > 0 ? options.dt : SCRIPT_DT;
-  const scenarios = [perfectWaveScenario(), missScenario(), wipeoutScenario()];
+  const scenarios = [perfectWaveScenario(), missScenario(), wipeoutScenario(), cameraScenario()];
   const steps: ScriptStepReport[] = [];
   for (const scenario of scenarios) {
     steps.push(...runScenario(scenario, params, dt));
@@ -1213,6 +1458,9 @@ export interface ScriptStepObserved {
   maxSit: number;
   maxAbsGlance: number;
   maxChaseAngle: number;
+  maxCameraStep: number;
+  maxExitCameraStep: number;
+  steeringOnsetT: number | null;
   outcomeSeen: CatchOutcome | null;
   headingDeg: number;
   gazeDeg: number;
@@ -1287,6 +1535,9 @@ interface ObservedBuilder {
   maxSit: number;
   maxAbsGlance: number;
   maxChaseAngle: number;
+  maxCameraStep: number;
+  maxExitCameraStep: number;
+  steeringOnsetT: number | null;
   outcomeSeen: CatchOutcome | null;
   last?: SurferSample;
 }
@@ -1308,6 +1559,9 @@ function buildObserved(
     maxSit: state.pose.sit,
     maxAbsGlance: Math.abs(state.pose.glanceYaw),
     maxChaseAngle: Math.max(Math.abs(state.chaseAngle), Math.abs(state.pose.glanceYaw)),
+    maxCameraStep: 0,
+    maxExitCameraStep: 0,
+    steeringOnsetT: null,
     outcomeSeen: state.outcome,
     last: sample,
   };
@@ -1346,6 +1600,9 @@ function finishObserved(obs: ObservedBuilder, sample: SurferSample): ScriptStepO
     maxSit: obs.maxSit,
     maxAbsGlance: obs.maxAbsGlance,
     maxChaseAngle: obs.maxChaseAngle,
+    maxCameraStep: obs.maxCameraStep,
+    maxExitCameraStep: obs.maxExitCameraStep,
+    steeringOnsetT: obs.steeringOnsetT,
     outcomeSeen: obs.outcomeSeen,
     headingDeg: toDeg(sample.heading),
     gazeDeg: toDeg(sample.gaze),
@@ -1420,6 +1677,9 @@ class Runner implements ScriptRunner {
   private paramsEnd: Params;
   private lastOutcome: CatchOutcome | null = null;
   private lastCtx: ScriptObserveContext;
+  private camera: CameraLookResult | null;
+  private rideBlend = 0;
+  private exitT: number | null = null;
 
   constructor(def: ScriptDefinition, initial: SurferState, params: Params) {
     this.def = def;
@@ -1427,6 +1687,7 @@ class Runner implements ScriptRunner {
     this.paramsStart = { ...params };
     this.paramsEnd = { ...params };
     this.lastCtx = { state: initial, t: 0, params, waves: [], field: null, outcome: null };
+    this.camera = stepCameraLook(null, { dt: 0, gazeYaw: initial.pose.gazeYaw, gazePitch: initial.pose.gazePitch, rideBlend: 0, baseFov: 84 });
     this.startStep();
   }
 
@@ -1509,6 +1770,28 @@ class Runner implements ScriptRunner {
     this.paramsEnd = { ...params };
     this.elapsed += dt;
     if (state.outcome !== null) this.lastOutcome = state.outcome;
+    if (this.lastState.mode === "RIDING" && state.mode !== "RIDING") this.exitT = t;
+    this.rideBlend +=
+      ((state.mode === "RIDING" ? 1 : 0) - this.rideBlend) *
+      (1 - Math.exp(-dt / CAMERA_LOOK.exitTau));
+    this.camera = stepCameraLook(this.camera, {
+      dt,
+      gazeYaw: state.pose.gazeYaw,
+      lookBaseYaw: state.pose.gazeYaw - state.pose.glanceYaw,
+      gazePitch: state.pose.gazePitch,
+      rideBlend: this.rideBlend,
+      baseFov: 84,
+    });
+    this.active.obs.maxCameraStep = Math.max(
+      this.active.obs.maxCameraStep,
+      Math.abs(this.camera.yawStep),
+    );
+    if (this.exitT !== null && t - this.exitT <= 1.5) {
+      this.active.obs.maxExitCameraStep = Math.max(
+        this.active.obs.maxExitCameraStep,
+        Math.abs(this.camera.yawStep),
+      );
+    }
     const ctx = this.ctxFor(state, t, params, field, waves);
     this.lastCtx = ctx;
     this.active.lastCtx = ctx;

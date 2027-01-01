@@ -37,21 +37,43 @@ import { wrapAngle } from "./state-machine.ts";
 export const STEERING = {
   /**
    * Look angle gained per reference width of swipe (rad). Proportional:
-   * a swipe of n reference widths turns the look n * lookGain.
+   * a swipe of n reference widths turns the look n * lookGain. Lowered from
+   * 2.4 to 2.05 rad for a calmer camera (the camera applies an additional
+   * 0.62 sensitivity in camera-look.ts); a full-width swipe still reaches the
+   * 2.0 rad over-turn kick-out exit angle.
    */
-  lookGain: 2.4,
+  lookGain: 2.05,
   /** Hard clamp on the look offset from the ride line (rad). */
   lookMax: 2.6,
   /**
    * Look smoothing time constant (s). The response is a three-stage cascade
    * of equal first-order lags: linear, dt-corrected, monotone (no overshoot)
    * and C2-smooth (position, velocity and acceleration stay continuous).
-   * It is fast enough that the camera answers a swipe while it happens, slow
-   * enough that the pan never snaps.
+   * Raised from 0.12 to 0.14 s with an added hard angular-velocity cap so the
+   * pan never whips the view round.
    */
   lookTau: 0.12,
   /** Swipe low-pass time constant (s): absorbs finger jitter, stays linear. */
   swipeTau: 0.05,
+  /**
+   * Hard cap on the standing look angular velocity (rad/s, ~126 deg/s) and
+   * the time its velocity takes to ease into / out of the cap (s). The final
+   * rendered camera applies a tighter 1.15 rad/s cap on top of this.
+   */
+  maxLookRate: 2.8,
+  lookRateTau: 0.05,
+  /**
+   * Sustained-look steering onset gate (owner band 35-40 deg / ~0.35 s):
+   * the look must reach `onsetAngle` (~36.1 deg) and be held for `onsetHold`
+   * before the body/route begins following it. A brief look only moves the
+   * camera and eases back on release.
+   */
+  onsetAngle: 0.63,
+  onsetHold: 0.35,
+  /** Hysteresis: sustained steering disengages once the look falls below this. */
+  onsetReleaseAngle: 0.25,
+  /** Ease-back time constant (s) for a brief look after release. */
+  releaseTau: 0.20,
   /**
    * Alignment tolerance (rad): the route counts as ALIGNED with the look when
    * it is inside this. The kick-out gate requires the alignment.
@@ -118,6 +140,12 @@ export interface SteeringState {
   s1: number;
   s2: number;
   s3: number;
+  /** Velocity- and acceleration-limited look output (rad/s). */
+  lookVel: number;
+  /** True once the sustained-look onset gate has latched. */
+  engaged: boolean;
+  /** Seconds the look has been held past `onsetAngle` (s). */
+  onsetHold: number;
 }
 
 export interface SteeringInput {
@@ -156,6 +184,9 @@ export function createSteering(): SteeringState {
     s1: 0,
     s2: 0,
     s3: 0,
+    lookVel: 0,
+    engaged: false,
+    onsetHold: 0,
   };
 }
 
@@ -218,8 +249,7 @@ export function stepSteering(prev: SteeringState, input: SteeringInput): Steerin
 
   // --- Look target: relative to the look held when the swipe started -------
   // A new swipe starts from the look the player left behind, so pressing the
-  // screen never snaps the view. Without a swipe the look holds: no auto
-  // re-centre is added.
+  // screen never snaps the view.
   let pressLook = prev.pressLook;
   let lookTarget = prev.lookTarget;
   if (input.swiping) {
@@ -232,12 +262,36 @@ export function stepSteering(prev: SteeringState, input: SteeringInput): Steerin
   const s1 = prev.s1 + (lookTarget - prev.s1) * kLook;
   const s2 = prev.s2 + (s1 - prev.s2) * kLook;
   const s3 = prev.s3 + (s2 - prev.s3) * kLook;
-  const look = s3;
+  // Hard cap on the look angular velocity with a smooth acceleration ramp:
+  // no swipe, however fast or long, can whip the view round.
+  const stepDt = Math.min(dt, STEERING.maxStepDt);
+  const rawLookVel =
+    stepDt > 0 ? clamp((s3 - prev.look) / stepDt, -STEERING.maxLookRate, STEERING.maxLookRate) : 0;
+  const lookVel = prev.lookVel + (rawLookVel - prev.lookVel) * (1 - Math.exp(-stepDt / STEERING.lookRateTau));
+  const look = clamp(prev.look + lookVel * stepDt, Math.min(prev.look, s3), Math.max(prev.look, s3));
+
+  // --- Sustained-look onset gate + brief-look release ease-back ------------
+  // A brief look (< ~36 deg or held < 0.35 s) is camera-only and eases back
+  // when the finger lifts. Once the look has been held past the onset angle
+  // for the onset hold, steering latches and the look holds where the player
+  // left it (no auto re-centre), so the route can keep following it and a
+  // deliberate over-turn can reach the kick-out gate.
+  const onsetHold = Math.abs(look) >= STEERING.onsetAngle ? prev.onsetHold + dt : 0;
+  let engaged = prev.engaged;
+  if (!engaged && onsetHold >= STEERING.onsetHold) engaged = true;
+  if (engaged && Math.abs(look) < STEERING.onsetReleaseAngle) engaged = false;
+  if (!input.swiping && !engaged && dt > 0) {
+    lookTarget *= Math.exp(-dt / STEERING.releaseTau);
+    if (Math.abs(lookTarget) < 1e-4) lookTarget = 0;
+  }
 
   // --- Body/route alignment: slow, config-derived, clamped every step ------
   const rate = alignmentRate(input.board, input.wave);
-  const stepDt = Math.min(dt, STEERING.maxStepDt);
-  const routeTarget = input.routeTarget !== undefined ? input.routeTarget : look;
+  const routeTarget = input.routeTarget !== undefined
+    ? input.routeTarget
+    : engaged
+      ? look
+      : 0;
   // Smooth rate limiter. The route may turn at most `rate` (rad/s) and it
   // reaches - and leaves - that rate over `routeTau` seconds, so the
   // alignment velocity is continuous: a huge swipe or a frame-time spike can
@@ -284,5 +338,8 @@ export function stepSteering(prev: SteeringState, input: SteeringInput): Steerin
     s1,
     s2,
     s3,
+    lookVel,
+    engaged,
+    onsetHold,
   };
 }

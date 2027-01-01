@@ -73,6 +73,7 @@ import {
   stepPose,
   type PoseState,
 } from "./pose.ts";
+import { RIDING_LOOK } from "./camera-look.ts";
 import {
   RIDE,
   createRideState,
@@ -657,7 +658,14 @@ function stepRidingSurfer(
     // The standing look is a HEAD/CAMERA offset on top of the base gaze: the
     // camera pans where the player looks, while the body and the route only
     // follow it slowly (the alignment rate). It never reaches the body chain.
+    // The pose gaze keeps the full standing look so gaze leads body leads
+    // board; the camera-only sensitivity and rate caps live in camera-look.ts.
     glanceTarget: ride.lookOffset,
+    glanceRateCap: RIDING_LOOK.maxRate,
+    glanceTrackTau: RIDING_LOOK.trackTau,
+    glanceVelTau: RIDING_LOOK.velTau,
+    glanceMaxAccel: RIDING_LOOK.maxAccel,
+    glanceMaxJerk: RIDING_LOOK.maxJerk,
     sitTarget: 0,
     kickTarget: 0,
   });

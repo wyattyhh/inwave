@@ -523,7 +523,7 @@ test("route2 binding: carve line changes the rider's zone relative to peel", () 
     let t = t0;
     const offsets = [];
     const zones = new Set();
-    for (let i = 0; i < Math.round(1.8 / DT); i++) {
+    for (let i = 0; i < Math.round(3.0 / DT); i++) {
       state = stepSurfer(state, frameFn(i), DT, t, field, P).state;
       t += DT;
       if (state.riding) {
@@ -535,10 +535,11 @@ test("route2 binding: carve line changes the rider's zone relative to peel", () 
     return { offsets, zones, state };
   };
   const idle = run(() => idleFrame());
-  // dx 110 @ 320px viewport is a ~45deg sustained look, past the 36deg
-  // steerAngleMin gate (owner spec 2027-01-01); dx 70 (~29deg) is now
-  // correctly camera-only and must not steer.
-  const carve = run((i) => (i < Math.round(1.2 / DT) ? buildDragFrame(true, 110, 0, 180, VIEW) : idleFrame()));
+  // dx 150 @ 320px viewport is a ~45deg sustained look at the calmer
+  // lookGain (2.05 rad/reference width), past the 36deg / 0.35s onset gate.
+  // Hold it long enough for the alignment-rate route to reach the shoulder;
+  // a dx 70 (~21deg) look stays camera-only and must not steer.
+  const carve = run((i) => (i < Math.round(2.0 / DT) ? buildDragFrame(true, 150, 0, 180, VIEW) : idleFrame()));
   assert.ok(idle.offsets.length > 30 && carve.offsets.length > 30);
   const minIdle = Math.min(...idle.offsets);
   const minCarve = Math.min(...carve.offsets);

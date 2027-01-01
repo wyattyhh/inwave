@@ -40,6 +40,7 @@ import {
 import { createLandmarkField } from "./landmark-mesh.ts";
 import { RIDE_CAMERA } from "./params.ts";
 import { stepRideCamera, type RideCameraState } from "./ride-camera.ts";
+import { createCameraLookState, stepCameraLook, type CameraLookState } from "./camera-look.ts";
 export { RIDE_CAMERA };
 import {
   WORDMARK_LETTERS_D,
@@ -2111,6 +2112,9 @@ export function createScene(
   let bodyFollow: BodyFollowState = createBodyFollow();
   // Route 2 wave-frame riding camera state (damped yaw/pitch/fov/orientation).
   let rideCamState: RideCameraState | null = null;
+  // Stabilised final camera look (damping + angular velocity cap + continuous
+  // wave-frame exit fade).
+  let cameraLookState: CameraLookState | null = null;
 
   // Pop-up success feedback state. The moment TAKEOFF settles into standing
   // RIDING (surfer.ts crosses RIDE.popupThreshold, observed here as the
@@ -2773,9 +2777,7 @@ export function createScene(
       // damped; it blends in over the same rideBlend as the standing eye so
       // entering and leaving the ride never jumps. Kick-out / exit returns
       // the camera to its normal non-riding look as rideBlend eases to 0.
-      let camYaw = lookYaw;
-      let camPitch = lookPitch;
-      let rideFov: number | null = null;
+      let waveFrame: { yaw: number; pitch: number; fov: number } | undefined;
       if (view && !monkeyMode && rideBlend > 0.001) {
         const rideWave = view.rideWaveId
           ? waves.find((w) => w.id === view.rideWaveId) ?? null
@@ -2798,19 +2800,16 @@ export function createScene(
             peelOffset: view.peelOffset,
             kickOut: view.rideKickOut === true,
           };
-          rideCamState = rideBlend > 0.001
-            ? stepRideCamera(rideCamState, camInput)
-            : rideCamState;
+          rideCamState = stepRideCamera(rideCamState, camInput);
           if (rideCamState) {
-            const blendW = THREE.MathUtils.smoothstep(rideBlend, 0, 1);
-            camYaw = lookYaw + wrapPi(rideCamState.lookYaw - lookYaw) * blendW;
-            camPitch = THREE.MathUtils.lerp(lookPitch, rideCamState.lookPitch, blendW);
-            rideFov = rideCamState.fov;
+            waveFrame = {
+              yaw: rideCamState.lookYaw,
+              pitch: rideCamState.lookPitch,
+              fov: rideCamState.fov,
+            };
           }
         }
       }
-      const forcedPitch = pitchOverride();
-      if (forcedPitch !== null) camPitch = lookPitch;
       // Prone framing lift: the gameplay gaze sits 7.7 deg below the horizon
       // (pose.ts BASE_GAZE_PITCH, which this lane does not own), which from a
       // prone eye only 0.37 m above the deck pushes the board nose up into
@@ -2822,7 +2821,30 @@ export function createScene(
       // out as the rider sits up or stands, and it fades out completely with
       // rideBlend so the wave-frame riding camera is never disturbed.
       const proneFrame = (1 - bodySit) * (1 - popUpS);
-      camPitch -= proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
+      const forcedPitch = pitchOverride();
+      const targetPitch = forcedPitch !== null
+        ? lookPitch
+        : lookPitch - proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
+      // Prone framing is wider (owner round 3: the board should take less of
+      // the frame), and clearly wider in portrait where the board otherwise
+      // fills half the frame; the widening blends out as the rider sits up
+      // or stands so the seated and standing framing are unchanged.
+      const proneWiden = 3.5 * (1 - bodySit) * (1 - popUpS) * (camera.aspect < 1 ? 1.15 : 1);
+      const nonRideFov = (camera.aspect < 1 ? 84 : 68) + proneWiden;
+      // Final stabilised aim: damping + hard angular-velocity caps on look and
+      // FOV, and a held-and-faded wave-frame offset at ride exit (no twitch).
+      const camLook = stepCameraLook(cameraLookState, {
+        dt: animDt,
+        gazeYaw: lookYaw,
+        lookBaseYaw: view ? lookYaw - (view.glanceYaw ?? 0) : yaw,
+        gazePitch: targetPitch,
+        rideBlend,
+        waveFrame,
+        baseFov: nonRideFov,
+      });
+      cameraLookState = camLook;
+      const camYaw = camLook.yaw;
+      const camPitch = camLook.pitch;
       const breathYaw = camYaw + Math.sin(t * 0.09) * 0.02;
       const cp = Math.cos(camPitch);
       const lookDir = new THREE.Vector3(
@@ -2851,15 +2873,7 @@ export function createScene(
           rideLean * RIDE_CAMERA.cameraLeanRoll * rideBlend -
           Math.sin(turtleRoll) * 0.22) * (1 - 0.7 * lookBack),
       );
-      // Prone framing is wider (owner round 3: the board should take less of
-      // the frame), and clearly wider in portrait where the board otherwise
-      // fills half the frame; the widening blends out as the rider sits up
-      // or stands so the seated and standing framing are unchanged.
-      const proneWiden = 3.5 * (1 - bodySit) * (1 - popUpS) * (camera.aspect < 1 ? 1.15 : 1);
-      const nonRideFov = (camera.aspect < 1 ? 84 : 68) + proneWiden;
-      camera.fov = rideFov === null
-        ? nonRideFov
-        : THREE.MathUtils.lerp(nonRideFov, rideFov, THREE.MathUtils.smoothstep(rideBlend, 0, 1));
+      camera.fov = camLook.fov;
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld(true);
       }

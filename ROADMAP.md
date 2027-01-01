@@ -14,6 +14,11 @@ Each milestone is done only when Wyatt has played it and nodded.
     (base `d2d0338b`: first readable wave 9.57 s -> 4.57 s, longest lull
     37 s -> 23 s cap, CPU/GPU parity bug in the face onset fixed) - pending
     Wyatt's harsh acceptance.
+  - 2027-01-02 (owner playtest): branch `fix/opening-perfect-then-realistic`
+    (base `8bacc8e`) - one fixed perfect opening wave at 15 s then realistic
+    rhythm (gap 12-18 s, lull 30-55 s, no caps); first readable 4.52 s,
+    longest arrival gap 53.70-54.96 s, 2.55-2.80 waves/min per seed - pending
+    Wyatt's phone playtest.
 - [ ] Turn-around animation, interruptible, stops at intermediate angle; push up again to paddle
 - [ ] Paddling and catch judgement; missing a wave does nothing
 

@@ -494,9 +494,12 @@ export const WAVE_CAP = {
 //                        peak position) and draws its in-set gap.
 // Between sets the scheduler inserts a lull: a calm spell with no waves,
 // whose duration is drawn inside the configured [lullMin, lullMax] bounds.
-// The very first set after start/reset is fixed and deterministic: it is
-// guaranteed good (rideable, pleasant heights) and consumes no randomness at
-// all, so the opening experience is identical for every seed.
+// The very first set after start/reset is a fixed testing fixture (owner,
+// 2027-01-01: "just one perfect wave, like test code; realistic after that"):
+// one deterministic, guaranteed perfect wave, consuming no randomness at all,
+// so the opening experience is identical for every seed. Every following set
+// is the realistic two-level random rhythm inside the configured gap/lull
+// bounds.
 
 export const SET_RANDOMNESS = {
   /** Peak height modulation depth: set envelope high = 1+depth, low = 1-depth. */
@@ -536,15 +539,16 @@ export const SET_RANDOMNESS = {
 } as const;
 
 // ---------------------------------------------------------------------------
-// Opening-wave policy (owner: "first set on open is a fixed good set")
+// Opening-wave policy (owner: one fixed perfect opening wave, realistic after)
 // ---------------------------------------------------------------------------
 //
 // The opening of the game is the one moment the owner watches most closely:
 // the page opens prone in the lineup and the first wave has to READ within
-// seconds. Four rules, all enforced by the scheduler:
+// seconds. Three rules, all enforced by the scheduler:
 //
-//   1. The first set is FIXED and GOOD (no randomness, no weak waves), so
-//      the opening is identical on every seed.
+//   1. The opening is a FIXED PERFECT WAVE fixture (no randomness, no weak
+//      waves, no lull in front of it), identical on every seed. Everything
+//      after it follows the realistic configured rhythm.
 //   2. The first wave reaches the lineup `firstArrival` seconds after the
 //      open, so its crest is already inside the reading range and the wall
 //      is standing and breaking while the player looks up - not 20 s of
@@ -552,9 +556,10 @@ export const SET_RANDOMNESS = {
 //   3. The wave's crest band sits INSIDE the player's spawn frustum: the
 //      head breaks within the forward cone, so the wave starts breaking
 //      where the player is looking.
-//   4. Lulls are CAPPED: the sea never goes empty for longer than
-//      `lullCap` in the shipped rhythm, and no two waves of a set are
-//      further apart than `gapCap`, however the set rhythm is tuned.
+//
+// There are NO rhythm caps: after the opening wave, in-set gaps and lulls
+// track the configured [waveGapMin, waveGapMax] / [lullMin, lullMax] bounds,
+// so tuning the realistic rhythm in ?tune is always honoured.
 
 export const OPENING = {
   /**
@@ -563,19 +568,6 @@ export const OPENING = {
    * the wall is standing and peeling in view from the open onwards.
    */
   firstArrival: 15,
-  /** Fixed in-set gap of the opening set (deterministic, never a draw). */
-  firstGap: 11,
-  /**
-   * Cap on the inter-set lull (seconds of calm between two sets). The sea
-   * never goes empty for longer than this in the shipped rhythm, so a wave
-   * is always within reach: the old 18-38 s lull left the player staring at
-   * flat water for up to 38 s between sets. The cap trims the top of the
-   * configured lull range; a configured minimum above the cap is an explicit
-   * tune of the set rhythm and still wins.
-   */
-  lullCap: 23,
-  /** Cap on the in-set gap between two waves of the same set (seconds). */
-  gapCap: 20,
   /**
    * Horizontal half-angle of the player's forward view (radians). The prone
    * framing is 71.5 deg wide in landscape, so the head of a wave breaking
@@ -1557,14 +1549,14 @@ export class WaveSetScheduler {
 
   private beginSet(): void {
     if (this.setIndex > 0) {
-      // Lull before every set after the opening one: a calm spell inside the
-      // configured bounds, capped by OPENING.lullCap so the sea never goes
-      // empty for longer than the cap however the rhythm is tuned, then the
-      // level-1 draws for the new set.
-      this.nextArrival += this.clampedRange(
-        this.params.lullMin,
-        this.params.lullMax,
-        OPENING.lullCap,
+      // Lull before every set after the opening one: the configured calm
+      // spell between sets, drawn straight inside [lullMin, lullMax] (no cap;
+      // the realistic rhythm is the owner's choice), then the level-1 draws
+      // for the new set.
+      this.nextArrival += range(
+        this.rng,
+        Math.min(this.params.lullMin, this.params.lullMax),
+        Math.max(this.params.lullMin, this.params.lullMax),
       );
       this.setSize = intRange(
         this.rng,
@@ -1578,26 +1570,12 @@ export class WaveSetScheduler {
       );
       this.drawSetBaseline();
     } else {
-      // Fixed opening set: no lull, no randomness, guaranteed good.
+      // Fixed opening fixture: no lull, no randomness, guaranteed perfect.
       this.setSize = Math.max(1, Math.round(this.params.firstSetSize));
       this.setEnergy = clamp(this.params.firstSetEnergy, 0, 1);
     }
     this.positionInSet = 0;
     this.wavesLeft = this.setSize;
-  }
-
-  /**
-   * A random gap inside [lo, hi], capped at `cap` so the shipped rhythm can
-   * never open a gap longer than the cap (the sea always keeps a wave
-   * coming). The cap trims the top of the configured range; a configured
-   * minimum above the cap still wins, because that is an explicit tune of
-   * the set rhythm (test/wave-randomness.test.mjs: the lull tracks its
-   * configured bounds).
-   */
-  private clampedRange(lo: number, hi: number, cap: number): number {
-    const a = Math.min(lo, hi);
-    const b = Math.min(Math.max(lo, hi), cap);
-    return range(this.rng, a, Math.max(a, b));
   }
 
   /**
@@ -1844,26 +1822,18 @@ export class WaveSetScheduler {
     const wave = this.setIndex === 0 ? this.drawFirstSetWave() : this.drawRandomWave();
     this.positionInSet++;
     this.wavesLeft--;
+    const gapLo = Math.min(this.params.waveGapMin, this.params.waveGapMax);
+    const gapHi = Math.max(this.params.waveGapMin, this.params.waveGapMax);
     if (this.wavesLeft <= 0) {
       this.setIndex++;
     } else if (this.setIndex === 0) {
-      // Fixed in-set gap for the opening set: deterministic, never a draw.
-      const gapLo = Math.min(this.params.waveGapMin, this.params.waveGapMax);
-      const gapHi = Math.max(this.params.waveGapMin, this.params.waveGapMax);
-      this.nextArrival += clamp(
-        Math.min((gapLo + gapHi) / 2, OPENING.firstGap, OPENING.gapCap),
-        1,
-        30,
-      );
+      // Fixed in-set gap for the multi-wave tuned opening fixture
+      // (deterministic, never a draw; the shipped fixture is a single wave).
+      this.nextArrival += clamp((gapLo + gapHi) / 2, 1, 30);
     } else {
-      // Level-2 arrival jitter: each in-set gap is drawn inside the bounds
-      // the set-level model fixed for this set, capped so two waves are
-      // never further apart than OPENING.gapCap.
-      this.nextArrival += this.clampedRange(
-        this.params.waveGapMin,
-        this.params.waveGapMax,
-        OPENING.gapCap,
-      );
+      // Level-2 arrival jitter: each in-set gap is drawn inside the configured
+      // [waveGapMin, waveGapMax] bounds (no cap; realistic rhythm).
+      this.nextArrival += range(this.rng, gapLo, gapHi);
     }
     return wave;
   }

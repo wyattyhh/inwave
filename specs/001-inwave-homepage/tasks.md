@@ -40,6 +40,18 @@
   arrival gap 36.96-37.97 s -> 22.58-22.99 s, worst crest saddle 2.20 %.
   Proof: `test/opening-wave.test.mjs`, `scripts/opening-wave-probe.mjs`,
   `docs/verification-feature-map.md`. Pending Wyatt's harsh acceptance.
+- Status 2027-01-02 (owner playtest): branch `fix/opening-perfect-then-realistic`
+  (base `8bacc8e`) — opening fixture reduced to one fixed exceptional wave
+  at 15 s; lull/gap caps removed; shipped rhythm is now realistic
+  (`waveGapMin/Max` 12/18, `lullMin/Max` 30/55). Measured: first readable
+  wave 4.52 s deterministic, opening set 1 exceptional @15 s, longest
+  arrival gap 53.70-54.96 s, rhythm 2.55-2.80 waves/min per seed (mean
+  2.66), worst crest saddle 1.83-2.20 %. Ride duration on realistic schedule
+  (n=60): median 10.758 / p25 9.954 / mean 10.933 s, exits only wave-done +
+  whitewater-end. Proof: `test/opening-wave.test.mjs`,
+  `test/wave-field.test.mjs`, `scripts/ride-duration-probe.mjs`,
+  `decisions/2027-01-02-single-perfect-opener-realistic-rhythm.md`.
+  Pending Wyatt's phone playtest.
 
 ### 1.4 Sea, sky, glitter scene — done 2026-12-30
 - Role: rendering/visual model proposes shaders, Lucy lands

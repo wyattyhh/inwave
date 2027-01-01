@@ -129,8 +129,10 @@ test("finding 1: a normal carve never exits off-shoulder while the wave face is 
 
 test("finding 1: production journey does not end at a live pocket before the wave peels out", () => {
   const field = new WaveField(DEFAULT_PARAMS, "scan-seed-7");
-  const wave = field.wavesAt(40).find((w) => w.id === "scan-seed-7-6");
-  assert.ok(wave, "the seeded wave exists");
+  // Opening fixture ids shift with the schedule; pick the first good wave in
+  // the live field rather than a hard-coded id.
+  const wave = field.wavesAt(40).find((w) => w.quality === "good");
+  assert.ok(wave, "the seeded good wave exists");
   const rec = journey("scan-seed-7", wave);
   assert.ok(rec, "the catch fired");
   assert.notEqual(

@@ -32,7 +32,10 @@ function journey(waveQuality, maxRides = 1) {
   const field = new WaveField(P, "naive-player");
   const rides = [];
   setOutcomeOverride(() => "ride");
-  outer: for (const wave of field.wavesAt(40)) {
+  // Realistic rhythm (2027-01-01): a 30-55 s lull means only a few waves sit
+  // inside wavesAt(40)'s short buffer window; scan the buffered schedule to
+  // find one good and one exceptional ride.
+  outer: for (const wave of field.schedule()) {
     if (rides.length >= maxRides) break;
     if (wave.quality !== waveQuality) continue;
     let state = createSurfer();

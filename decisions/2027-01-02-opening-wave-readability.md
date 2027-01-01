@@ -1,5 +1,10 @@
 # Opening-wave readability (2027-01-02)
 
+> Superseded in part by `2027-01-02-single-perfect-opener-realistic-rhythm.md`
+> (owner playtest: one fixed perfect opening wave, no gap/lull caps, realistic
+> 12-18 s gaps and 30-55 s lulls). The 15 s first arrival, frustum peak clamp,
+> CPU/GPU face-onset parity fix and RNG-free opening stay in force.
+
 Context → Options considered → Decision → Consequences.
 
 ## Context

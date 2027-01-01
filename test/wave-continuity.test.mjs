@@ -72,7 +72,9 @@ function rideOnRealField(waveQuality, maxRides = 3) {
   const field = new WaveField(P, "naive-player");
   const rides = [];
   setOutcomeOverride(() => "ride");
-  for (const wave of field.wavesAt(40)) {
+  // Realistic rhythm (2027-01-01): scan the buffered schedule so good and
+  // exceptional rides are found beyond wavesAt(40)'s short buffer window.
+  for (const wave of field.schedule()) {
     if (rides.length >= maxRides) break;
     if (wave.quality !== waveQuality) continue;
     let state = createSurfer();
@@ -115,6 +117,7 @@ function rideOnRealField(waveQuality, maxRides = 3) {
         rec.lastCaught = state.riding?.caughtTime ?? 0;
         rec.lastLostFace = state.riding?.lostFaceTime ?? 0;
         rec.lastShoulderPos = state.riding?.shoulderPos ?? 0;
+        rec.lastCaughtHeld = state.riding?.caughtHeld === true;
       }
       t += DT;
     }
@@ -155,17 +158,24 @@ test("ridden wave face persists while riding, through the closeout", () => {
     // half grace, unreadable-face fade past half grace, or a shoulder
     // run-out); exits far from breakEnd pass as before. Half-grace
     // thresholds (1.5 s of 3.0 s, 0.8 s of 1.6 s) because the last recorded
-    // riding frame is one frame before the exit fires.
+    // riding frame is one frame before the exit fires. caughtHeld is the
+    // designed whitewater gentle end: once the 3 s catch grace has completed
+    // the sticky flag stays set while the board is behind the front, and the
+    // ride ends when the foam at the rider falls under whitewaterSpentFoam
+    // (e.g. naive-player-16: caughtHeld true, foam 0.125 -> 0.12, exit
+    // whitewater-end 0.33 s past breakEnd with caughtTime 0).
     const nearBreakEnd = Math.abs(r.exitT - r.wave.breakEnd) <= 1.0;
     const designedEnd =
       r.lastCaught > 1.5 ||
+      r.lastCaughtHeld === true ||
       r.lastLostFace > 0.8 ||
       r.lastShoulderPos > 0.85;
     assert.ok(
       !nearBreakEnd || designedEnd,
       `ride ended at peel completion with no designed-end evidence ` +
       `(exit ${r.exitT?.toFixed(2)} vs breakEnd ${r.wave.breakEnd.toFixed(2)}, ` +
-      `caught ${r.lastCaught?.toFixed(2) ?? "?"}, lostFace ${r.lastLostFace?.toFixed(2) ?? "?"}, ` +
+      `caught ${r.lastCaught?.toFixed(2) ?? "?"}, held ${r.lastCaughtHeld}, ` +
+      `lostFace ${r.lastLostFace?.toFixed(2) ?? "?"}, ` +
       `shoulderPos ${r.lastShoulderPos?.toFixed(2) ?? "?"})`,
     );
   }
@@ -200,7 +210,9 @@ test("closeout whitewater keeps travelling several board lengths, decaying gradu
   // Follow the fresh whitewater (just behind the spent front) shoreward from
   // closeEnd for every good/exceptional wave in the audit window.
   let checked = 0;
-  for (const wave of field.wavesAt(40)) {
+  // Scan the buffered schedule: with the realistic 30-55 s lull a good wave
+  // is not guaranteed inside wavesAt(40)'s short buffer window.
+  for (const wave of field.schedule()) {
     if (wave.quality !== "good" && wave.quality !== "exceptional") continue;
     // Only auditable closeouts: the whitewater must still be inside the
     // visible band when the wall closes (waves whose crest already crossed

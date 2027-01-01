@@ -181,7 +181,9 @@ test("p09: after a missed wave (weak glide) there is no auto paddle-back", () =>
   setOutcomeOverride(() => "weak");
   let endState = null;
   let endT = 0;
-  outer: for (const wave of field.wavesAt(40)) {
+  // Scan the buffered schedule: with the realistic 30-55 s lull the short
+  // wavesAt(40) window holds only the opener and closeouts for this seed.
+  outer: for (const wave of field.schedule()) {
     if (wave.quality !== "good") continue;
     let state = createSurfer();
     let t = wave.arrival - 6.8;

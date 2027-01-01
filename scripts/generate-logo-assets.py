@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cut the blue liquid letters out of assets/logo-source.webp and
+"""Cut the blue liquid letters out of assets/logo-source-wyatt.jpg and
 regenerate every logo surface from that one cutout:
 
   assets/logo-cutout.png   full-res transparent cutout (source of truth)
@@ -9,11 +9,12 @@ regenerate every logo surface from that one cutout:
   public/apple-touch-icon.png  180px, solid Night ground
   public/og-image.png      1200x630 share image
 
-The source photo has the letters on a cream ground with a soft warm
-shadow. The letters are the only strongly blue thing in frame, so the
-matte is blueness (B - mean(R,G)) thresholded, holes filled except
-large low-blue counters (the A hole stays transparent), edge feathered
-and decontaminated against the cream ground colour. No shadow is kept.
+Wyatt's own finished logo on a white ground (2027-01-02). The matte is
+blueness (B - R) thresholded, holes filled except large low-blue
+counters (the A hole stays transparent). The alpha edge is a smooth
+signed-distance feather biased slightly inward so no pale fringe or
+shadow halo survives, and fringe colours are pulled to the nearest
+solid interior colour.
 
 Requires: pip install pillow numpy scipy
 Run:  python3 scripts/generate-logo-assets.py
@@ -30,41 +31,45 @@ ROOT = Path(__file__).resolve().parent.parent
 NIGHT = (6, 42, 58)        # #062a3a
 TEAL_DEEP = (10, 74, 99)   # #0a4a63
 TEAL_SEA = (14, 122, 138)  # #0e7a8a
-CREAM = np.array([253, 246, 237], dtype=np.float32)
 
 
 def cutout() -> Image.Image:
     arr = np.asarray(
-        Image.open(ROOT / "assets/logo-source.webp").convert("RGB")
+        Image.open(ROOT / "assets/logo-source-wyatt.jpg").convert("RGB")
     ).astype(np.float32)
-    blue = arr[..., 2] - (arr[..., 0] + arr[..., 1]) / 2
+    blue = arr[..., 2] - arr[..., 0]
 
-    core = ndimage.binary_closing(blue > 12, structure=np.ones((5, 5)))
+    core = ndimage.binary_closing(blue > 22, structure=np.ones((5, 5)))
     filled = ndimage.binary_fill_holes(core)
-
-    def drop_counters(mask, reference):
-        holes = mask & ~reference
-        lab, n = ndimage.label(holes)
-        for i in range(1, n + 1):
-            m = lab == i
-            if m.sum() > 600 and blue[m].mean() < 2:
-                mask[m] = False
-        return mask
-
-    filled = drop_counters(filled, core)
+    holes = filled & ~core
+    lab, n = ndimage.label(holes)
+    for i in range(1, n + 1):
+        m = lab == i
+        if m.sum() > 100 and blue[m].mean() < 6:
+            filled[m] = False
     lab, n = ndimage.label(filled)
     sizes = ndimage.sum(filled, lab, range(1, n + 1))
-    keep = np.isin(lab, [i + 1 for i, s in enumerate(sizes) if s > 800])
-    mask = ndimage.binary_fill_holes(ndimage.binary_dilation(keep, iterations=1))
-    mask = drop_counters(mask, ndimage.binary_dilation(core, iterations=1))
+    keep = np.isin(lab, [i + 1 for i, s in enumerate(sizes) if s > 400])
+    keep = ndimage.binary_opening(keep, structure=np.ones((3, 3)))
+    keep = ndimage.binary_closing(keep, structure=np.ones((3, 3)))
+    lab, n = ndimage.label(keep)
+    sizes = ndimage.sum(keep, lab, range(1, n + 1))
+    keep = np.isin(lab, [i + 1 for i, s in enumerate(sizes) if s > 400])
 
-    alpha = ndimage.gaussian_filter(mask.astype(np.float32), 1.0)
-    ramp = np.clip((blue + 4) / 16, 0, 1)
-    interior = ndimage.binary_erosion(keep, iterations=3).astype(np.float32)
-    alpha = np.clip(np.minimum(alpha, np.maximum(ramp, interior)), 0, 1)
+    din = ndimage.distance_transform_edt(keep)
+    dout = ndimage.distance_transform_edt(~keep)
+    signed = din - dout
+    alpha = np.clip((signed - 1.1) / 2.0, 0, 1)
+    alpha = alpha * alpha * (3 - 2 * alpha)
+    alpha = ndimage.gaussian_filter(alpha, 0.6)
 
-    a = alpha[..., None]
-    fg = np.clip(np.where(a > 0.02, (arr - (1 - a) * CREAM) / np.maximum(a, 0.02), 0), 0, 255)
+    solid = din > 5
+    _, inds = ndimage.distance_transform_edt(~solid, return_indices=True)
+    nearest = arr[inds[0], inds[1]]
+    band = np.clip(1 - (din - 1.1) / 5, 0, 1)[..., None]
+    fg = arr * (1 - band * 0.9) + nearest * (band * 0.9)
+    fg = np.where(solid[..., None], arr, fg)
+
     img = Image.fromarray(np.dstack([fg, alpha * 255]).astype(np.uint8), "RGBA")
     bbox = img.getchannel("A").getbbox()
     pad = 12

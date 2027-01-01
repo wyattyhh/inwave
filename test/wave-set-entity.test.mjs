@@ -335,7 +335,7 @@ test("first-set parameters are live-tunable and stay deterministic", () => {
   const strong = cloneParams(DEFAULT_PARAMS);
   strong.firstSetEnergy = 1;
   const strongSet = generateWaves(strong, rngFromSeed("s4"), 30, OPENING.firstArrival, "s4").filter((w) => w.setIndex === 0);
-  const mean = (arr) => arr.reduce((s, v) => s + 0, 0) / arr.length;
+  const mean = (arr) => arr.reduce((s, v) => s + v, 0) / arr.length;
   assert.ok(mean(weakSet.map((w) => w.height)) < mean(a.map((w) => w.height)), "weaker opening energy, smaller waves");
   assert.ok(mean(strongSet.map((w) => w.height)) > mean(a.map((w) => w.height)), "stronger opening energy, bigger waves");
 });

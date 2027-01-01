@@ -1174,7 +1174,7 @@ function makeDeckTexture(): THREE.CanvasTexture {
       ctx.shadowBlur = 6;
       ctx.shadowOffsetY = 3;
       ctx.globalAlpha = 0.92;
-      ctx.drawImage(logoImg, 66, 250, 380, 117);
+      ctx.drawImage(logoImg, 66, 250, 380, 111);
       ctx.restore();
       if (deckTexture) deckTexture.needsUpdate = true;
     };

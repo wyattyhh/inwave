@@ -11,6 +11,13 @@
 
 ## 1. Wordmark
 
+> Superseded 2027-01-01: the logo is the rounded 3D liquid blue-letter
+> mark cut out of `assets/logo-source.webp` (cream ground and white
+> shadow removed; `scripts/generate-logo-assets.py` regenerates the
+> corner badge, board logo, favicons, apple-touch-icon and og-image
+> from that one cutout). The Zilla Slab spec below is the old direction,
+> kept for reference.
+
 The wordmark is the lowercase word **inwave**, set in **Zilla Slab SemiBold (600)**.
 
 - **Case**: always lowercase. Never `Inwave`, never `INWAVE`.

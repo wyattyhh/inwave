@@ -39,7 +39,14 @@ import {
 } from "./render/wave-glsl.ts";
 import { createLandmarkField } from "./landmark-mesh.ts";
 import { RIDE_CAMERA } from "./params.ts";
-import { stepRideCamera, type RideCameraState } from "./ride-camera.ts";
+import {
+  createRideExitHold,
+  stepRideExitHold,
+  stepRideCamera,
+  type RideCameraKeyPoints,
+  type RideCameraFrame,
+  type RideCameraState,
+} from "./ride-camera.ts";
 export { RIDE_CAMERA };
 import {
   WORDMARK_LETTERS_D,
@@ -1155,6 +1162,18 @@ function createSeaGeometry(nx = 176, nz = 280): THREE.BufferGeometry {
   return geometry;
 }
 
+/** The solved wave-frame riding camera (diagnostics / capture report). */
+export interface RideFramingReport {
+  eye: { x: number; y: number; z: number };
+  yaw: number;
+  pitch: number;
+  fov: number;
+  aspect: number;
+  points: RideCameraKeyPoints;
+  /** Wave-frame diagnostics: the peel signs and the along-line distances. */
+  frame: RideCameraFrame["frame"];
+}
+
 export function createScene(
   canvas: HTMLCanvasElement,
   params: Params,
@@ -1172,6 +1191,15 @@ export function createScene(
     if (typeof runtime === "number" && Number.isFinite(runtime)) return runtime;
     return pitchParam;
   };
+  // Review-only ride-camera aim overrides (?camYaw=&camPitch=, radians) so a
+  // deterministic capture can inspect a specific framing. Normal play never
+  // sets them, so the riding composition is unchanged.
+  const camYawParam = searchParams.has("camYaw") ? Number(searchParams.get("camYaw")) : NaN;
+  const camPitchParam = searchParams.has("camPitch") ? Number(searchParams.get("camPitch")) : NaN;
+  const reviewCamYaw = (): number | undefined =>
+    Number.isFinite(camYawParam) ? camYawParam : undefined;
+  const reviewCamPitch = (): number | undefined =>
+    Number.isFinite(camPitchParam) ? camPitchParam : undefined;
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
@@ -1904,6 +1932,18 @@ export function createScene(
   // and rolls the board and camera without snapping.
   let rideBlend = 0;
   let rideLean = 0;
+  // Exit hold: after the ride ends (kick-out / wave done) the wave-frame
+  // camera keeps the departed wave framed while the rider lies back down, so
+  // the wave they just rode never snaps out of the picture.
+  const rideExitHold = createRideExitHold();
+  // Wave-frame stand-off weight (0 = first person on the rider's eye).
+  let rideStandOff = 0;
+  /**
+   * The wave-frame riding camera's last solved framing (diagnostics: the
+   * capture harness reports it so a frozen frame can be checked against the
+   * composition contract).
+   */
+  let rideCameraFraming: RideFramingReport | null = null;
   let prevViewYaw: number | null = null;
   // Body follow-through chain: chest -> hips -> legs/feet decoupled from the
   // board heading with progressive lag (see src/body-follow.ts). Replaces the
@@ -1947,6 +1987,10 @@ export function createScene(
     },
     getStrokePhase(): number {
       return mov.strokePhase;
+    },
+    /** Last solved wave-frame riding camera (diagnostics / capture report). */
+    getRideFraming(): RideFramingReport | null {
+      return rideCameraFraming;
     },
     /**
      * Sound-ready hook for the pop-up success moment (TAKEOFF -> standing
@@ -2047,9 +2091,26 @@ export function createScene(
       // The riding camera eases to a wider, lower standing view while the
       // rider stands on the wave; the board/camera lean follows the gaze lead
       // first (before the heading catches up), then the actual yaw rate.
+      // Exit hold: keep the wave-frame camera (and the wave it is holding)
+      // alive for a moment after the ride ends so the prone transition still
+      // shows the wave the rider just left.
+      // Exit hold: keep the wave-frame camera (and the wave it is holding)
+      // alive for a moment after the ride ends so the prone transition still
+      // shows the wave they just left. The hold decays in bounded steps: a
+      // long frame (a stall, or the capture fast-forward) must not drop the
+      // departed wave out of the picture in one go.
+      stepRideExitHold(
+        rideExitHold,
+        viewMode === "RIDING",
+        view ? view.rideWaveId || null : null,
+        Math.min(animDt, 0.5),
+        RIDE_CAMERA.exitHold,
+      );
       const rideTarget = viewMode === "RIDING" ? 1 : 0;
+      const rideFraming = rideTarget === 1 || rideExitHold.timer > 0;
       if (animDt > 0) {
-        rideBlend += (rideTarget - rideBlend) * (1 - Math.exp(-animDt / RIDE_CAMERA.blendTau));
+        const blendTarget = rideFraming ? 1 : 0;
+        rideBlend += (blendTarget - rideBlend) * (1 - Math.exp(-animDt / RIDE_CAMERA.blendTau));
       }
       const fovNow = ridingFov(camera.aspect, rideBlend);
       if (Math.abs(camera.fov - fovNow) > 1e-4) {
@@ -2231,7 +2292,11 @@ export function createScene(
       // upper body: a chest that rises with the sit blend below the eye line
       // so the seated view shows a body instead of a disembodied board. The
       // chest fades out through the pop-up as the rider stands.
-      const torsoOpacity = bodySit * (1 - popUpS) * (monkeyMode ? 0 : 1);
+      // First person: the torso would fill the frame, so it stays hidden
+      // while standing. The wave-frame camera stands off the rider, so the
+      // body (chest, shoulders, arms) is visible again in that view.
+      const torsoOpacity =
+        Math.max(bodySit * (1 - popUpS), rideStandOff) * (monkeyMode ? 0 : 1);
       torsoMesh.visible = torsoOpacity > 0.02;
       torsoMaterial.opacity = torsoOpacity;
       // Seated chest below the eye line: the old seated capsule reached
@@ -2535,17 +2600,24 @@ export function createScene(
       const lookYaw = view ? view.gazeYaw : yaw;
       const lookPitch = lookPitchEff;
       // --- Wave-frame riding camera (Route 2) -----------------------------
-      // While riding, the framing is computed in the wave frame (peel
-      // direction / face look-ahead / safe margins per orientation) and
-      // damped; it blends in over the same rideBlend as the standing eye so
-      // entering and leaving the ride never jumps. Kick-out / exit returns
-      // the camera to its normal non-riding look as rideBlend eases to 0.
+      // While riding, the framing is computed in the wave frame (the face
+      // above the rider, the unbroken arm/shoulder down the peel line, the
+      // whitewater behind the breaking front) and damped; it blends in over
+      // the same rideBlend as the standing eye so entering and leaving the
+      // ride never jumps. The wave the rider is on sits behind and beside
+      // them, so the wave-frame camera floats ahead of the rider (open-water
+      // side) and looks back into the wave: the board and legs anchor the
+      // lower third while the wave fills the frame.
       let camYaw = lookYaw;
       let camPitch = lookPitch;
       let rideFov: number | null = null;
+      rideStandOff = 0;
       if (view && !monkeyMode && rideBlend > 0.001) {
-        const rideWave = view.rideWaveId
-          ? waves.find((w) => w.id === view.rideWaveId) ?? null
+        // After the ride ends the view no longer carries a wave id, so the
+        // exit hold keeps the departed wave alive for the prone transition.
+        const rideWaveId = view.rideWaveId || rideExitHold.waveId;
+        const rideWave = rideWaveId
+          ? waves.find((w) => w.id === rideWaveId) ?? null
           : null;
         if (rideWave) {
           const camInput = {
@@ -2564,6 +2636,8 @@ export function createScene(
             zone: view.rideZone,
             peelOffset: view.peelOffset,
             kickOut: view.rideKickOut === true,
+            reviewYaw: reviewCamYaw(),
+            reviewPitch: reviewCamPitch(),
           };
           rideCamState = rideBlend > 0.001
             ? stepRideCamera(rideCamState, camInput)
@@ -2573,6 +2647,29 @@ export function createScene(
             camYaw = lookYaw + wrapPi(rideCamState.lookYaw - lookYaw) * blendW;
             camPitch = THREE.MathUtils.lerp(lookPitch, rideCamState.lookPitch, blendW);
             rideFov = rideCamState.fov;
+            // Wave-frame stand-off: the camera floats ahead of the rider on
+            // the open-water side and looks back into the wave, so the wave
+            // and the rider's own board can share the frame.
+            camera.position.set(
+              THREE.MathUtils.lerp(camera.position.x, rideCamState.eye.x, blendW),
+              THREE.MathUtils.lerp(camera.position.y, rideCamState.eye.y, blendW),
+              THREE.MathUtils.lerp(camera.position.z, rideCamState.eye.z, blendW),
+            );
+            clampCameraAboveWater();
+            rideStandOff = blendW;
+            rideCameraFraming = {
+              eye: {
+                x: camera.position.x,
+                y: camera.position.y,
+                z: camera.position.z,
+              },
+              yaw: camYaw,
+              pitch: camPitch,
+              fov: rideFov ?? camera.fov,
+              aspect: camera.aspect,
+              points: rideCamState.lastFrame.points,
+              frame: rideCamState.lastFrame.frame,
+            };
           }
         }
       }
@@ -2685,7 +2782,7 @@ export function createScene(
         window.dispatchEvent(new CustomEvent("inwave:popup-success", { detail }));
       }
       wasRiding = ridingNow;
-      if (rideTarget === 0 && rideBlend < 0.01) rideCamState = null;
+      if (!rideFraming && rideBlend < 0.01) rideCamState = null;
       if (animDt > 0) burstAge += animDt;
       burstEnv *= Math.exp(-Math.max(animDt, 0) / 1.15);
       if (burstEnv < 0.002) burstEnv = 0;
@@ -2708,7 +2805,9 @@ export function createScene(
 
       // Hands fade from view as the pop-up rises to standing height (never a
       // hard disappear), and the deck feet fade in once the surfer stands.
-      const armsOpacity = (1 - THREE.MathUtils.smoothstep(popUp, 0.4, 0.58)) * (monkeyMode ? 0 : 1);
+      const armsOpacity =
+        Math.max(1 - THREE.MathUtils.smoothstep(popUp, 0.4, 0.58), rideStandOff * 0.98) *
+        (monkeyMode ? 0 : 1);
       const armsVisible = armsOpacity > 0.01;
       leftArm.group.visible = armsVisible;
       rightArm.group.visible = armsVisible;

@@ -675,6 +675,12 @@ export const RIDE_CAMERA = {
   rideLookDown: 0.30,
   /** Blend time into/out of the riding camera framing (s). */
   blendTau: 0.42,
+  /**
+   * How long the wave-frame camera keeps the departed wave framed after the
+   * ride ends (s), so the prone transition still shows the wave the rider
+   * just left.
+   */
+  exitHold: 2.6,
   /** Extra board roll into the carve (rad at full lean). */
   boardLeanRoll: 0.16,
   /** Camera roll follows the gaze/carve lean (fraction of full lean). */
@@ -685,6 +691,107 @@ export const RIDE_CAMERA = {
   gazeLeanGain: 1.1,
   yawRateLeanGain: 0.18,
   leanTau: 0.27,
+  // --- Wave-frame riding camera (the wave the rider is on) -----------------
+  /**
+   * How far the wave-frame camera floats ahead of the rider (m, along the
+   * board heading). The wave the rider is on is always behind and to the
+   * side, so the camera sits on the open-water side of the rider and looks
+   * back into the wave: the rider's board and legs anchor the lower third
+   * while the wave face, arm/shoulder and whitewater fill the frame behind.
+   */
+  standOff: 3.8,
+  /** How far the wave-frame camera floats above the rider's eye (m). */
+  standUp: 1.25,
+  /**
+   * How far the wave-frame camera keeps itself from the wave's crest line
+   * (m). When the rider rides high on the face (close to the crest) the
+   * camera pulls back onto the open water so the whole breaking section -
+   * the face, the unbroken arm/shoulder and the whitewater - still fits the
+   * frame; when the rider is out on the flat the short stand-off applies.
+   */
+  waveFramingDistance: 10.5,
+  /**
+   * How far the wave-frame camera slides toward the wave side of the rider
+   * (m, along the reef). The camera looks back into the wave from the
+   * open-water side, so the rider's wave-side shoulder and trailing arm
+   * separate from the body silhouette and read in frame.
+   */
+  standSide: 0.9,
+  /**
+   * Minimum distance between the wave-frame camera and the rider (m). The
+   * camera stands off on the far side of the rider from the wave; when the
+   * rider is right on the wall the stand-off grows along the line so the
+   * camera never ends up on top of them (a camera at the rider's shoulder
+   * frames nothing but their own shoulder).
+   */
+  minStandDistance: 2.4,
+  /**
+   * How much the head turn leans the camera toward the wave side (fraction
+   * of standSide per full look). A small lean only: the big reveal comes
+   * from the aim swinging onto the arm, not from moving the camera.
+   */
+  gazeSideGain: 0.25,
+  /**
+   * Lead down the unbroken wall (m) used as the look target: the wave's
+   * arm/shoulder, always ahead of the breaking front. Landscape takes a
+   * longer lead (wide glass), portrait a shorter one (narrow horizontal
+   * glass has to keep the arm, the whitewater and the face in frame).
+   */
+  armLeadLandscape: 9.0,
+  armLeadPortrait: 3.5,
+  /**
+   * How far the head turn swings the wave-frame aim toward the wave's
+   * arm/shoulder (rad). The aim is built in the wave frame (it sits between
+   * the unbroken arm and the whitewater), so the head turn is the only thing
+   * that rotates it onto the arm.
+   */
+  gazeSwingLandscape: 0.28,
+  gazeSwingPortrait: 0.18,
+  /**
+   * How much the solver may pull the aim away from the wave-frame centre
+   * (rad). Bounded so a head turn can never be cancelled by the framing
+   * solver: when the glass cannot hold the wave any more it widens instead.
+   */
+  solverYawAuthority: 0.05,
+  /**
+   * How far the wave-frame aim may swing from the wave's arm toward the
+   * whitewater (rad). The aim sits between the two ends of the breaking
+   * section; the swing is bounded because a section that wraps around the
+   * camera (a rider right on the wall) has no meaningful middle. The swing
+   * is measured on the unwrapped arc, so the aim stays continuous when the
+   * section crosses the +-pi wrap instead of spinning to the far side.
+   */
+  aimSwingMax: 1.4,
+  /** How far the look target sits shoreward of the crest line (m): on the face. */
+  armFaceBias: 0.5,
+  /** Height bias of the look target above the local wave surface (m). */
+  armHeightBias: 0.35,
+  /** NDC height the look target is framed at (positive = above the centre). */
+  aimNdc: 0.16,
+  /** Distance behind the breaking front used as the whitewater key point (m). */
+  foamLead: 0.8,
+  /** Highest NDC the board/leg anchors may sit at (lower third anchor). */
+  boardNdcMax: -0.34,
+  /**
+   * Extra slack (NDC) kept below the board band when the camera height is
+   * solved, so the solver has room to place the wave inside the frame.
+   */
+  boardNdcMargin: 0.06,
+  /** Lowest NDC the board/leg anchors may sit at. */
+  boardNdcMin: -0.99,
+  /** The horizon must stay in the upper portion of the frame (NDC y). */
+  horizonNdcMin: 0.10,
+  /**
+   * Narrowest vertical FOV the framing solver may fall back to (deg). A
+   * longer lens separates the horizon and the rider more in NDC, so the
+   * vertical bands stay compatible when the camera cannot be raised.
+   */
+  fovMin: 58,
+  /**
+   * Widest vertical FOV the framing solver may fall back to (deg). A wider
+   * lens pulls a wave wall that would sit too high back into the frame.
+   */
+  fovMax: 118,
 } as const;
 
 /** Apply numeric overrides from URL search params (tune panel / review hooks). */

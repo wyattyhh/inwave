@@ -101,6 +101,50 @@ with the merge report.
   when the front passed that point earlier) — continuity is measured behind
   the moving front, not at a stale point.
 
+## Wave-frame riding camera (branch `ride-camera-frame`, 2027-01-01)
+- Player: rides a right-hander; the frame must read as surfing a right-hander:
+  the wave face, the rider's wave-side arm/shoulder and the whitewater are in
+  shot, the board and legs anchor the lower third, the horizon stays in the
+  upper portion. A head turn toward the wave reveals the arm/shoulder; the
+  exit reads in order (wave passing under the feet, then prone with the
+  departed wave still in frame).
+- Drive: `?capture=ride|gaze|exit|kickout` (src/capture.ts, deterministic
+  fixed-step journey with a pinned catch) + `scripts/capture-shots.mjs`
+  (Playwright, 432x768 portrait / 768x432 landscape) +
+  `test/route2-riding-camera.test.mjs` (10 projection/geometry assertions).
+- Proof: the capture status carries a `framing` report (eye, yaw, pitch, fov
+  and the projected NDC of the wave face / arm / whitewater / board / feet /
+  shoulder / rider arm). Measured on the captured frames (2027-01-01):
+  - ride portrait: face (-0.05, 0.56), arm (-0.39, 0.52), whitewater
+    (+0.39, 0.50), board (+0.32, -0.50), feet (+0.27, -0.44), shoulder
+    (+0.15, -0.16), arm (+0.13, -0.24), horizon +0.100.
+  - ride landscape: face (+0.07, 0.64), arm (-0.25, 0.50), whitewater
+    (+0.25, 0.59), board (+0.21, -0.65), feet (+0.19, -0.57), horizon +0.100.
+  - gaze (head turn to the wave): the arm/shoulder swings toward the centre
+    (portrait -0.37, landscape -0.21) while the rider stays in the lower
+    third - the head turn reveals the arm, it does not lose the rider.
+  - exit (prone after the ride): the departed wave is still framed - face
+    (+0.55, 0.10) portrait / (+0.46, 0.16) landscape, whitewater (-0.18,
+    0.32) / (+0.09, 0.45) - with the prone board in the lower third
+    (+0.73, -0.44) / (+0.57, -0.71).
+  - kick-out (over-turn exit, the harshest case): the rider stays BETWEEN
+    the camera and the departed wave - board (+0.04, -0.47) portrait,
+    face (+0.31, 0.27), whitewater (-0.43, 0.39).
+  - right-hander convention (verified in code and by a mirrored test):
+    x runs along the reef, z points shoreward, facing shore (+z) the rider's
+    right is -x, so `peelDir = -1` is the right-hander; the unbroken
+    arm/shoulder lies AHEAD of the breaking front along the peel direction
+    (world x sign = peelDir = -x = the rider's right) and the whitewater
+    lies behind the front (the other side). In the camera frame (looking
+    back into the wave) the arm reads on the LEFT and the whitewater on the
+    RIGHT for a right-hander; a left-hander mirrors it exactly.
+- Gotchas: the true horizon is geometrically hidden behind the wave wall, so
+  the horizon's NDC is a proxy (the sky occupies the upper portion); a rider
+  exactly on the crest line is a degenerate frame (the section wraps around
+  the camera - the rider and the wall at their own x stay in frame, but the
+  section's two ends do not); a very long breaking section (peel offset >= 16 m
+  from the front) can push the arm past the narrow portrait glass.
+
 ## Paddle back (manual only)
 - Player: after ride/kick-out, prone paddling back out manually.
 - Drive: script paddle-back phase; test/p09-manual-paddle-back.test.mjs

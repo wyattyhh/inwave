@@ -3,6 +3,7 @@ import { paramsFromSearch } from "./params.ts";
 import type { Params } from "./wave.ts";
 import { paletteAt } from "./time-color.ts";
 import { createScene } from "./scene.ts";
+import { projectPoint } from "./ride-camera.ts";
 import { PointerDrag } from "./input.ts";
 import { createSurfer, setOutcomeOverride, stepSurfer } from "./surfer.ts";
 import {
@@ -16,6 +17,11 @@ import {
 import type { SeaState, SoundToggleState } from "./sound.ts";
 import type { OceanSound } from "./audio.ts";
 import type { ScriptRunner, ScriptWaveConfig } from "./script-test.ts";
+// The deterministic capture harness is a review-only tool: it is loaded
+// lazily (like the script harness) so neither it nor its script-test
+// dependency lands in the initial bundle for normal visitors.
+import type { CapturePhase } from "./capture.ts";
+type CaptureModule = typeof import("./capture.ts");
 
 // --- Pure timing / performance logic (exported for the perf test) -----------
 // Everything above the boot() call is DOM-free so `node --test` can import and
@@ -344,6 +350,16 @@ function boot(): void {
   // ?script=perfect-wave runs the deterministic scripted movement harness and
   // reports its pass/fail list (lazy chunk, never touches normal gameplay).
   const scriptName = search.get("script");
+  // ?capture=ride|gaze|exit|kickout freezes a deterministic ride frame
+  // (fixed step, fixed seed, pinned catch outcome) for camera-framing review
+  // shots. The harness is loaded lazily; the simulation waits for it.
+  const capturePhaseRaw = search.get("capture");
+  const capturePhase = (
+    capturePhaseRaw !== null &&
+    ["ride", "gaze", "exit", "kickout"].includes(capturePhaseRaw)
+  )
+    ? (capturePhaseRaw as CapturePhase)
+    : null;
 
   // --- Scripted movement harness (?script=perfect-wave) ------------------------
   // Deterministic pure-logic run (perfect wave + scripted inputs asserting
@@ -542,6 +558,78 @@ function boot(): void {
     }, reducedMotion ? 30 : 1650);
   }
 
+  /**
+   * Wave-frame riding camera report for the capture harness: the solved
+   * framing plus the projected NDC of the key wave points, so a frozen
+   * frame can be checked against the composition contract.
+   */
+  const framingReport = (): unknown => {
+    const framing = scene.getRideFraming();
+    if (!framing) return null;
+    const pose = {
+      position: framing.eye,
+      yaw: framing.yaw,
+      pitch: framing.pitch,
+      fov: framing.fov,
+      aspect: framing.aspect,
+    };
+    const ndc = (point: { x: number; y: number; z: number }) => {
+      const p = projectPoint(point, pose);
+      return p ? { x: p.x, y: p.y } : null;
+    };
+    const horizon = projectPoint(
+      {
+        x: framing.eye.x + Math.sin(framing.yaw) * 1000,
+        y: framing.eye.y,
+        z: framing.eye.z - Math.cos(framing.yaw) * 1000,
+      },
+      pose,
+    );
+    return {
+      eye: framing.eye,
+      yaw: framing.yaw,
+      pitch: framing.pitch,
+      fov: framing.fov,
+      frame: framing.frame,
+      points: framing.points,
+      horizon: horizon ? { x: horizon.x, y: horizon.y } : null,
+      waveFace: ndc(framing.points.waveFace),
+      arm: ndc(framing.points.upcoming),
+      foam: ndc(framing.points.foam),
+      board: ndc(framing.points.rider),
+      feet: ndc(framing.points.feet),
+      shoulder: ndc(framing.points.shoulder),
+      riderArm: ndc(framing.points.riderArm),
+    };
+  };
+
+  // --- ?capture=ride|gaze|exit deterministic ride capture ---------------------
+  // A reproducible ride frame for camera-framing review: fixed step, fixed
+  // seed, pinned catch outcome, frozen at the requested phase. The capture
+  // state is exposed on window.inwaveCapture so a screenshot script can
+  // wait for it instead of guessing a delay.
+  // --- ?capture=ride|gaze|exit deterministic ride capture ---------------------
+  // A reproducible ride frame for camera-framing review: fixed step, fixed
+  // seed, pinned catch outcome, frozen at the requested phase. The capture
+  // state is exposed on window.inwaveCapture so a screenshot script can
+  // wait for it instead of guessing a delay.
+  //
+  // The harness loads lazily (it pulls in the scripted-journey module, which
+  // must stay out of the initial bundle). The simulation waits for it, so the
+  // captured journey is identical on every machine.
+  let captureModule: CaptureModule | null = null;
+  let captureRun: InstanceType<CaptureModule["CaptureRun"]> | null = null;
+  if (capturePhase !== null) {
+    void import("./capture.ts").then((mod) => {
+      captureModule = mod;
+      captureRun = new mod.CaptureRun(capturePhase);
+      // Pin the catch to a ride so the frame is identical on every run.
+      setOutcomeOverride(() => "ride");
+      // No first-visit hint over a review frame.
+      if (hintState.phase === "visible") dismissHint();
+    });
+  }
+
   // --- Procedural ocean sound (lazy, default off) ----------------------------
   // The pure sound-state module (labels, sea-state mapping) stays out of the
   // initial graph too: the toggle state is a single flag until the visitor
@@ -690,8 +778,15 @@ function boot(): void {
       frames = 0;
     }
 
-    const t = still ? startOffset : review || scriptClock ? waveClock : elapsed + startOffset;
-    const waveFade = still ? 1 : Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
+    const t = still
+      ? startOffset
+      : review || scriptClock || capturePhase !== null
+        ? waveClock
+        : elapsed + startOffset;
+    const waveFade =
+      still || capturePhase !== null
+        ? 1
+        : Math.min(1, Math.max(0, (elapsed - 0.4) / 4));
     const palette = paletteAt(new Date(), hourOverride, {
       nightLift: params.nightLift,
       sunsetWarmth: params.sunsetWarmth,
@@ -704,14 +799,41 @@ function boot(): void {
 
     let simT = t;
     if (dtReal > 0) {
-      const substeps = review ? reviewSteps : 1;
+      // Capture mode runs a fixed-step, deterministic ride so the frozen frame
+      // is identical on every machine (normal play keeps the real clock).
+      // The simulation waits for the lazily loaded harness, so the captured
+      // journey starts from the same state every time.
+      const captureLoaded = captureRun !== null;
+      const captureActive = captureLoaded && !captureRun!.isReady;
+      // A finished capture is a frozen frame: the simulation stops so the
+      // screenshot shows exactly the state the harness froze on.
+      const captureFrozen = captureLoaded && captureRun!.isReady;
+      const captureDt = captureModule?.CAPTURE_DT ?? 1 / 60;
+      const captureSteps = captureModule?.CAPTURE_STEPS_PER_FRAME ?? 360;
+      const substeps = captureFrozen
+        ? 0
+        : captureActive
+          ? captureSteps
+          : capturePhase !== null
+            ? 0
+            : review
+              ? reviewSteps
+              : 1;
+      const stepDt = captureActive ? captureDt : dtReal;
       for (let i = 0; i < substeps; i++) {
         const activeRunner = scriptRunner && scriptRunner.running ? scriptRunner : null;
-        const inputFrame = activeRunner ? activeRunner.input() : realInput;
-        if (review || scriptClock) waveClock += dtReal;
-        const stepT = review || scriptClock ? waveClock : t;
+        const inputFrame = captureActive
+          ? captureRun!.input()
+          : activeRunner
+            ? activeRunner.input()
+            : realInput;
+        if (review || scriptClock || captureActive) waveClock += stepDt;
+        const stepT = review || scriptClock || captureActive ? waveClock : t;
         simT = stepT;
-        surfer = stepSurfer(surfer, inputFrame, dtReal, stepT, field, params).state;
+        surfer = stepSurfer(surfer, inputFrame, stepDt, stepT, field, params).state;
+        if (captureActive) {
+          captureRun!.step(surfer, stepDt, params, field);
+        }
         if (activeRunner) {
           activeRunner.observe(surfer, dtReal, waveClock, params, field);
           if (!activeRunner.running) {
@@ -808,18 +930,39 @@ function boot(): void {
         reviewState.sound = soundState.enabled;
         reviewState.quality = qualityScale;
       }
+      if (captureRun) {
+        const status = captureRun.status();
+        (globalThis as Record<string, unknown>).inwaveCapture = {
+          ...status,
+          mode: surfer.mode,
+          line: surfer.riding?.line ?? "",
+          popUp: surfer.pose.popUp,
+          x: surfer.locomotion.x,
+          z: surfer.locomotion.z,
+          yaw: surfer.locomotion.yaw,
+          gazeYaw: surfer.pose.gazeYaw,
+          waveId: surfer.rideWave?.id ?? "",
+          peelOffset: surfer.riding?.peelOffset ?? 0,
+          framing: framingReport(),
+        };
+      }
     }
 
     // Review fast-forward also advances the visual animation clock by the same
     // simulated time so poses stay in sync with locomotion.
     scene.update(
-      still ? startOffset : review || scriptClock ? waveClock : t,
+      still ? startOffset : review || scriptClock || capturePhase !== null ? waveClock : t,
       palette,
       field,
       params,
       waveFade,
       false,
-      review ? dtReal * reviewSteps : dtReal,
+      capturePhase !== null
+        ? (captureModule?.CAPTURE_DT ?? 1 / 60) *
+          (captureModule?.CAPTURE_STEPS_PER_FRAME ?? 360)
+        : review
+          ? dtReal * reviewSteps
+          : dtReal,
     );
     if (!firstFrameMarked) {
       firstFrameMarked = true;

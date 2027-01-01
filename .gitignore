@@ -2,3 +2,6 @@
 node_modules/
 dist/
 .DS_Store
+# Review artefacts: the deterministic capture screenshots (scripts/capture-shots.mjs).
+# The repo tracks no review images - only the public/ product assets.
+shots/

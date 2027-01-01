@@ -117,12 +117,14 @@ wave readable after P01 visual follow-up) deploys to inwave.cc root.
 - Depends: 2.3
 - Deliverable: catch triggers pop-up animation, viewpoint rises, foreground switches to board + feet, gaze yaw/pitch from drag offset within a limited range over a wide FOV.
 - Verify: fixed-seed ride screenshots (look down at feet, sideways at shoulder, back at shore); no viewpoint clipping through the face.
+- Status 2027-01-01 (branch `ride-camera-frame`): the standing viewpoint is a wave-frame camera (src/ride-camera.ts) — the frame holds the wave face, the rider's wave-side arm/shoulder, the whitewater and the board/legs in the lower third, with the horizon in the upper portion, in portrait and landscape; a head turn toward the wave reveals the arm/shoulder. Deterministic capture `?capture=ride|gaze|exit|kickout` + `test/route2-riding-camera.test.mjs` (10 assertions) are the proof; Wyatt's playtest verdict pending.
 
 ### 3.2 Face physics and steering
 - Role: wave-field + logic models, Lucy integrates
 - Depends: 3.1
 - Deliverable: velocity from face slope and shoulder position, gaze-heading steering with lag and turn-rate cap, trim high/low for speed, cutback against the peel, ride exit conditions → prone paddle-back state. No wipeout punishment.
 - Verify: unit tests for speed/steering/exit cases; manual rides on a good right-hander end to end; cutback exits cleanly behind the wave.
+- Status 2027-01-01 (branch `ride-camera-frame`): the ride exit now keeps the departed wave framed through the prone transition (exit hold 2.6 s), including the over-turn (kick-out) exit, where the camera stays on the rider's side of the wall so the prone rider reads in the foreground with the wave they just left behind them.
 
 **M3 gate**: Wyatt rides waves by looking where he wants to go, and nods.
 

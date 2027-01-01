@@ -145,7 +145,16 @@ with the merge report.
 - Drive: `?time=` overrides (noon / sunset / night) + player view.
 - Proof: night readable and beautiful, landmarks not vanished, hint legible,
   transitions smooth, no drawn sun/clouds per concept.
-- Gotchas: badge ghosting / corner wordmark legibility known open FAILs.
+- Gotchas: badge ghosting known open FAIL. The corner is now the mark alone
+  (no text, no link, no box); the deck badge is the same raster printed
+  under the board's finish (specular knock-down, warm tint, directional
+  sheen, grain mask, multiply into the deck, contact shadow) and the rail
+  pinline runs under the ink, visible only between the letters.
+- Asset storage: the binary logo assets (WebP, PNG icons, OG card) are
+  committed as base64 sidecars under `public/` (`<name>.b64`) and decoded to
+  their exact bytes by `scripts/build.mjs` / `scripts/dev.mjs` on the way
+  into `dist/`. Proof: `test/logo-integration.test.mjs` decodes every
+  sidecar and asserts the built file is byte-identical to it.
 
 ## Sea reflection & waterline foam (no twin streaks, calm = contact line only)
 - Player: opens to calm flat water (no white foam ring around board); after

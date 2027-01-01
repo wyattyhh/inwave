@@ -10,10 +10,14 @@
 <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16.png">
 <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png">
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<!-- The corner badge and the deck badge use this one raster. Preloading it
+     lets the browser fetch it in parallel with the bundle, so the mark is
+     already decoded when the scene is built. -->
+<link rel="preload" as="image" type="image/webp" href="./logo.webp">
 <meta property="og:title" content="inwave">
 <meta property="og:description" content="Somewhere in the wave. A first-person surf-selection game: judge waves by glitter, turn, paddle, ride the shoulder. No score, no failure.">
 <meta property="og:image" content="https://inwave.cc/og-image.png">
-<meta property="og:image:alt" content="inwave — the Zilla Slab wordmark with a wave-curl i-dot, blue to pink on deep teal">
+<meta property="og:image:alt" content="inwave — the chrome wave wordmark on deep teal">
 <meta property="og:url" content="https://inwave.cc/">
 <meta property="og:type" content="website">
 <style>
@@ -44,13 +48,6 @@
     --iw-select-bg-hover: rgba(14, 122, 138, 0.72);
     --iw-btn-bg: rgba(14, 122, 138, 0.55);
     --iw-gradient: linear-gradient(100deg, var(--iw-blue), var(--iw-pink));
-    /* Corner identity: one quiet Night-mist pill under a single foam layer.
-       At 0.68 alpha over pure white foam the composite still clears AA
-       (foam 0.92 text = 5.2:1; wordmark foam = 5.8:1), so noon glitter,
-       sunset ember and night water all read the same. */
-    --iw-corner-bg: rgba(4, 26, 36, 0.68);
-    --iw-corner-edge: rgba(242, 248, 245, 0.16);
-    --iw-corner-text: rgba(242, 248, 245, 0.92);
     /* Pre-paint splash tokens (loading gradient before the WebGL first
        frame): the head script re-themes them by local time of day to match
        the scene's palette anchors (src/time-color.ts), and main.ts replaces
@@ -76,25 +73,51 @@
        that has not drawn yet pops over the gradient and reads as a flash. */
     opacity: 0; transition: opacity 400ms ease; }
   #scene.is-ready { opacity: 1; }
-  /* Corner identity (brand.md §6): inwave wordmark + GitHub + Wyatt, read as
-     one inline lockup. A single flat Night-mist pill (no blur, no radial fade,
-     no drop-shadow copy) sits behind one crisp foam layer, so the mark reads
-     cleanly over bright noon foam, sunset ember and night water alike — no
-     ghosting, no double layer. */
+  /* Corner identity (brand.md §6): the mark, alone. No text, no pill, no
+     box — the chrome logo floats over the sea and, under a fine pointer,
+     pops like a bubble on a spring: it overshoots, settles a touch larger
+     and returns to rest when the pointer leaves. The pop is a transform,
+     so nothing around it moves (a transform never reflows the page), and
+     the mark keeps its own footprint in the corner at every scale. */
   #corner { position: fixed; left: max(12px, env(safe-area-inset-left, 0px));
     bottom: max(10px, env(safe-area-inset-bottom, 0px)); z-index: 20;
-    display: block; padding: 0; border: none; background: none;
-    color: var(--iw-corner-text); font: 400 11px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-    letter-spacing: 0.08em; white-space: nowrap; pointer-events: none; }
-  /* Wordmark: the real Zilla Slab SemiBold letterforms with the wave-curl
-     i-dot, as one inline SVG vector layer (generated from the OFL font; no
-     webfont is loaded — see docs/brand.md §1). One clean foam fill at rest:
-     no filter, no offset or blurred ghost copy. */
-  #corner a{display:block;transition:transform .45s cubic-bezier(.34,1.8,.4,1)} #corner a:hover{transform:scale(1.18)} #corner img{display:block;width:clamp(110px,22vw,150px);height:auto;filter:drop-shadow(0 2px 6px rgba(0,40,80,.35))}
-  #corner .wordmark svg { display: block; width: clamp(88px, 18vw, 108px); height: auto; aspect-ratio: 3166 / 818; }
-  #corner a { color: inherit; text-decoration: none; pointer-events: auto; touch-action: manipulation; }
-  #corner a:hover, #corner a:focus-visible { color: var(--iw-foam-bright); outline: none; }
-  #corner a:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+    line-height: 0; pointer-events: none; }
+  #corner .logo { display: block; width: clamp(76px, 16vw, 100px); height: auto;
+    aspect-ratio: 512 / 148; transform-origin: 50% 50%; transform: scale(1);
+    /* A soft shadow lifts the mark off bright noon foam and off the night
+       water alike, so the chrome never dissolves into the sea. */
+    filter: drop-shadow(0 1px 3px var(--iw-shadow-deep));
+    transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1); }
+  /* A bubble pop, sampled from a damped spring (zeta 0.45, w0 13.5 rad/s):
+     the mark swells past its resting size and settles back onto it. */
+  @keyframes logo-bubble {
+    0%    { transform: scale(1); }
+    5.6%  { transform: scale(1.0139); }
+    11.1% { transform: scale(1.0453); }
+    16.7% { transform: scale(1.0810); }
+    22.2% { transform: scale(1.1116); }
+    27.8% { transform: scale(1.1324); }
+    33.3% { transform: scale(1.1428); }
+    38.9% { transform: scale(1.1444); }
+    44.4% { transform: scale(1.1401); }
+    50%   { transform: scale(1.1331); }
+    55.6% { transform: scale(1.1260); }
+    61.1% { transform: scale(1.1202); }
+    66.7% { transform: scale(1.1166); }
+    72.2% { transform: scale(1.1151); }
+    77.8% { transform: scale(1.1152); }
+    83.3% { transform: scale(1.1163); }
+    88.9% { transform: scale(1.1178); }
+    94.4% { transform: scale(1.1192); }
+    100%  { transform: scale(1.1202); }
+  }
+  /* Pointer-events only for a fine pointer: a finger that starts on the
+     mark must still reach the canvas, so the one-input drag is untouched.
+     The pop itself is a fine-pointer affordance, so touch never triggers it. */
+  @media (hover: hover) and (pointer: fine) {
+    #corner .logo { pointer-events: auto; cursor: pointer; }
+    #corner:hover .logo { animation: logo-bubble 700ms linear both; }
+  }
   #hint { position: fixed; left: 50%; bottom: calc(54px + env(safe-area-inset-bottom, 0px)); z-index: 15;
     transform: translate(-50%, 4px); opacity: 0; box-sizing: border-box;
     width: max-content; max-width: calc(100vw - 28px);
@@ -124,19 +147,21 @@
   #sound-toggle[data-sound="on"] .sound-off { display: none; }
   #sound-toggle[data-sound="on"] { color: var(--iw-foam-soft); border-color: var(--iw-hairline-strong); }
   @media (max-width: 520px) {
-    #corner { font-size: 10.5px; letter-spacing: 0.06em; padding: 4px 10px 5px; }
-    #corner .wordmark svg { width: clamp(80px, 22vw, 96px); }
+    #corner .logo { width: clamp(72px, 21vw, 92px); }
     #hint { font-size: 12px; letter-spacing: 0.05em; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
   }
   /* Short landscape phones: the hint pill sits at 46px from the bottom, so the
      corner tightens to stay fully below it (and clear of the sound toggle). */
   @media (max-height: 460px) and (orientation: landscape) {
-    #corner { bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 3px 10px 4px; }
-    #corner .wordmark svg { width: clamp(72px, 13vw, 84px); }
+    #corner { bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
+    #corner .logo { width: clamp(66px, 13vw, 80px); }
   }
   @media (prefers-reduced-motion: reduce) {
     #hint, #sound-toggle { transition: none; }
     #scene { transition: none; }
+    /* No bubble: the mark stays exactly where it is, no scale, no pop. */
+    #corner .logo { transition: none; }
+    #corner:hover .logo { animation: none; transform: scale(1); }
   }
 </style>
 <script>
@@ -172,7 +197,7 @@
 </head>
 <body>
 <canvas id="scene"></canvas>
-<footer id="corner"><a href="https://github.com/wyattyhh/inwave" target="_blank" rel="noopener noreferrer" aria-label="inwave on GitHub"><img src="/logo.webp" alt="inwave"></a></footer>
+<footer id="corner"><img class="logo" src="./logo.webp" width="512" height="148" alt="inwave" decoding="async" fetchpriority="low"></footer>
 <div id="hint" role="status" aria-live="polite">Drag up to paddle · hold back to turn</div>
 <button id="sound-toggle" type="button" aria-label="Ocean sound off" aria-pressed="false" data-sound="off" title="Ocean sound">
   <svg class="sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

@@ -13,6 +13,18 @@ Evidence: script assertions with numbers, player-view screenshots by Lucy only
 (agents: max 1 final screenshot). Cleanup: none (static page); evidence kept
 with the merge report.
 
+## Review hooks + player-view capture tooling
+- `?review` exposes `__inwave`, `__inwaveSetSteps` and `__inwaveSeated` on
+  `globalThis`/`window`. Production builds reserve all `__inwave*` property
+  names during minification (`scripts/build.mjs`, `reserveProps`), so the same
+  hooks work against `dist/` as in dev (internal single-underscore `_` props
+  stay mangled).
+- One-shot real WebGL capture: build first, then run
+  `node scripts/capture-player-view.mjs --file --synthetic --out /tmp/view.png --path "/?time=12&tune&review&steps=12" --width 390 --height 844 --dpr 1 --pose seated --capture-width 780 --capture-height 1688`.
+  `--pose seated|standing` drives the real full-loop script via `?tune`;
+  `--dump-state` prints the frozen `__inwave` / `__inwaveSeated` JSON. Use
+  `--url` for a preview URL, or omit `--file` to serve local `dist/`.
+
 ## Sit / wait / read waves
 - Player: opens page, sits on board facing sea, watches sets arrive.
 - Drive: script idle phase + player view noon/night.

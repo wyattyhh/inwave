@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { entryOutput, initialOutputs, injectModulePreload } from "./bundle-report.mjs";
+import { PROP_MANGLE_OPTIONS } from "./build-config.mjs";
 
 // Owner-approved budget (decisions/2026-12-30-threejs.md):
 // normal-visitor bundle gzip <= 300KB. The budget counts the whole initial
@@ -32,10 +33,9 @@ const result = await build({
   entryPoints: ["src/main.ts"],
   bundle: true,
   minify: true,
-  // Shorten underscore-prefixed internal properties (three.js private fields).
-  // Public/DOM API property names never start with "_", and every access to a
-  // mangled name lives inside this bundle, so the rename is consistent.
-  mangleProps: /^_/,
+  // Shorten underscore-prefixed internal properties (three.js private fields),
+  // reserving __inwave* review hooks (see scripts/build-config.mjs).
+  ...PROP_MANGLE_OPTIONS,
   format: "esm",
   target: "es2022",
   splitting: true,

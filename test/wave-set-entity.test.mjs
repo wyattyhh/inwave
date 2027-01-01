@@ -22,6 +22,7 @@ import { DEFAULT_PARAMS, cloneParams } from "../src/params.ts";
 import { rngFromSeed } from "../src/rng.ts";
 import {
   MAX_ACTIVE_WAVES,
+  OPENING,
   WAVE_SHAPE,
   WaveField,
   WaveSetScheduler,
@@ -231,10 +232,10 @@ test("peel-point progression is frame-rate independent", () => {
 test("WaveSetScheduler emits the identical schedule as generateWaves and the live field", () => {
   const params = cloneParams(DEFAULT_PARAMS);
   const key = (w) => [w.id, w.arrival, w.height, w.quality, w.setIndex, w.indexInSet, w.setSize, w.coreWidth, w.envelope].join("|");
-  const scheduler = new WaveSetScheduler(params, rngFromSeed("sched"), "sched", 20);
+  const scheduler = new WaveSetScheduler(params, rngFromSeed("sched"), "sched", OPENING.firstArrival);
   const streamed = [];
   for (let i = 0; i < 200; i++) streamed.push(scheduler.next());
-  const batch = generateWaves(params, rngFromSeed("sched"), 200, 20, "sched");
+  const batch = generateWaves(params, rngFromSeed("sched"), 200, OPENING.firstArrival, "sched");
   assert.deepEqual(streamed.map(key), batch.map(key), "stream == batch");
   const live = new WaveField(params, "sched").wavesAt(400);
   for (const w of live) {
@@ -266,7 +267,7 @@ test("first set is fixed, deterministic and guaranteed good on every seed", () =
     w.setIndex, w.indexInSet, w.setSize, w.envelope, w.setEnergy,
   ].join("|");
   const firstSets = seeds.map((seed) => {
-    const waves = generateWaves(params, rngFromSeed(seed), 30, 20, String(seed));
+    const waves = generateWaves(params, rngFromSeed(seed), 30, OPENING.firstArrival, String(seed));
     const set0 = waves.filter((w) => w.setIndex === 0);
     return set0.map(key).join("\n");
   });
@@ -274,12 +275,12 @@ test("first set is fixed, deterministic and guaranteed good on every seed", () =
   for (const first of firstSets.slice(1)) {
     assert.equal(first, firstSets[0], "first set identical across seeds");
   }
-  const waves = generateWaves(params, rngFromSeed("whatever"), 40, 20, "whatever");
+  const waves = generateWaves(params, rngFromSeed("whatever"), 40, OPENING.firstArrival, "whatever");
   const set0 = waves.filter((w) => w.setIndex === 0);
   // Guaranteed good: every opening wave is good or exceptional.
   assert.ok(set0.every(isGoodWave), `opening set qualities: ${set0.map((w) => w.quality).join(",")}`);
   assert.equal(set0.length, Math.round(params.firstSetSize));
-  assert.equal(set0[0].arrival, 20, "opening set arrives without a preceding lull");
+  assert.equal(set0[0].arrival, OPENING.firstArrival, "opening set arrives without a preceding lull");
   // Pleasant heights: inside the day's configured band.
   for (const w of set0) {
     assert.ok(w.height >= params.heightMin - 1e-9 && w.height <= params.heightMax * 1.15 + 1e-9, `opening height ${w.height.toFixed(2)}`);
@@ -321,8 +322,8 @@ test("first-set parameters are live-tunable and stay deterministic", () => {
   const params = cloneParams(DEFAULT_PARAMS);
   params.firstSetSize = 6;
   params.firstSetEnergy = 0.6;
-  const a = generateWaves(params, rngFromSeed("s1"), 30, 20, "s1").filter((w) => w.setIndex === 0);
-  const b = generateWaves(params, rngFromSeed("s2"), 30, 20, "s2").filter((w) => w.setIndex === 0);
+  const a = generateWaves(params, rngFromSeed("s1"), 30, OPENING.firstArrival, "s1").filter((w) => w.setIndex === 0);
+  const b = generateWaves(params, rngFromSeed("s2"), 30, OPENING.firstArrival, "s2").filter((w) => w.setIndex === 0);
   const key = (w) => [w.arrival, w.height, w.quality, w.envelope].join("|");
   assert.equal(a.length, 6, "retuned first-set size applies");
   assert.deepEqual(a.map(key), b.map(key), "retuned first set stays deterministic across seeds");
@@ -330,11 +331,11 @@ test("first-set parameters are live-tunable and stay deterministic", () => {
   // Weaker opening energy reads as smaller opening waves than the default.
   const weak = cloneParams(DEFAULT_PARAMS);
   weak.firstSetEnergy = 0.35;
-  const weakSet = generateWaves(weak, rngFromSeed("s3"), 30, 20, "s3").filter((w) => w.setIndex === 0);
+  const weakSet = generateWaves(weak, rngFromSeed("s3"), 30, OPENING.firstArrival, "s3").filter((w) => w.setIndex === 0);
   const strong = cloneParams(DEFAULT_PARAMS);
   strong.firstSetEnergy = 1;
-  const strongSet = generateWaves(strong, rngFromSeed("s4"), 30, 20, "s4").filter((w) => w.setIndex === 0);
-  const mean = (arr) => arr.reduce((s, v) => s + v, 0) / arr.length;
+  const strongSet = generateWaves(strong, rngFromSeed("s4"), 30, OPENING.firstArrival, "s4").filter((w) => w.setIndex === 0);
+  const mean = (arr) => arr.reduce((s, v) => s + 0, 0) / arr.length;
   assert.ok(mean(weakSet.map((w) => w.height)) < mean(a.map((w) => w.height)), "weaker opening energy, smaller waves");
   assert.ok(mean(strongSet.map((w) => w.height)) > mean(a.map((w) => w.height)), "stronger opening energy, bigger waves");
 });

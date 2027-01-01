@@ -22,7 +22,10 @@ import {
   DECK_TOP_Y,
   TORSO_CAPSULE,
   blendedLegAnchors,
+  boardFrameLook,
+  boardFramePoint,
   deckSurfaceY,
+  seatCameraPitch,
   seatedBodyPose,
   standingBodyPose,
   type LegAnchors,
@@ -1831,17 +1834,17 @@ export function createScene(
     gradientMap: toonRamp,
     transparent: true,
   });
-  // Water feet beside the board fade on their own schedule (they disappear
-  // under the rider during the pop-up while the knee stays in the chain), so
-  // they get their own material instance.
+  // Single foot mesh family shared by the seated and standing leg chains
+  // (the old separate feetGroup + legFootMaterial crossfade produced two
+  // feet per leg at staggered anchors during the pop-up).
   const legFootMaterial = new THREE.MeshToonMaterial({
     color: 0xc98f6c,
     gradientMap: toonRamp,
     transparent: true,
   });
 
-  // Standing feet: flat-colour outlined feet on the deck, revealed by the
-  // automatic pop-up and visible when looking down at the board.
+  // Deck foot: flat-colour outlined foot on the deck, visible when looking
+  // down at the seated or standing body.
   const footGeo = (() => {
     const shape = new THREE.Shape();
     // Heel at -y, five toe bumps at +y; the foot reads as a foot (not a
@@ -1882,37 +1885,6 @@ export function createScene(
     g.translate(0, 0.104, 0);
     return g;
   })();
-  const footMaterial = new THREE.MeshToonMaterial({
-    color: 0xc98f6c,
-    gradientMap: toonRamp,
-    transparent: true,
-    opacity: 0,
-  });
-  const footOutlineMat = new THREE.LineBasicMaterial({ color: 0x062a3a, transparent: true, opacity: 0 });
-  const footOutlineGeo = new THREE.EdgesGeometry(footGeo, 30);
-  const feetGroup = new THREE.Group();
-  const addFoot = (x: number, z: number, turn: number, scale: number): void => {
-    const foot = new THREE.Mesh(footGeo, footMaterial);
-    foot.position.set(x, 0, z);
-    foot.rotation.y = turn;
-    foot.scale.setScalar(scale);
-    const line = new THREE.LineSegments(footOutlineGeo, footOutlineMat);
-    line.position.copy(foot.position);
-    line.rotation.copy(foot.rotation);
-    line.scale.copy(foot.scale);
-    const ankle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.040, 0.048, 0.17, 8, 1, false),
-      footMaterial,
-    );
-    ankle.position.set(x + Math.sin(turn) * 0.075, 0.185, z + Math.cos(turn) * 0.075);
-    ankle.rotation.set(0.26 * Math.cos(turn), 0, -0.2);
-    feetGroup.add(foot, line, ankle);
-  };
-  addFoot(-0.14, -0.48, 0.22, 1.0);
-  addFoot(0.14, 0.12, -0.20, 0.94);
-  feetGroup.visible = false;
-  boardGroup.add(feetGroup);
-
   const leftArm = createArm(-1, skinMaterial, rashMaterial);
   const rightArm = createArm(1, skinMaterial, rashMaterial);
   boardGroup.add(leftArm.group, rightArm.group);
@@ -1932,8 +1904,13 @@ export function createScene(
   }
 
   // --- First-person body presence: torso, straddling legs, soft shadows -----
-  const torsoGeometry = new THREE.CapsuleGeometry(0.17, 0.26, 4, 14);
-  torsoGeometry.scale(1.15, 1, 0.68);
+  const torsoGeometry = new THREE.CapsuleGeometry(
+    TORSO_CAPSULE.radius,
+    TORSO_CAPSULE.length,
+    4,
+    14,
+  );
+  torsoGeometry.scale(TORSO_CAPSULE.xScale, 1, TORSO_CAPSULE.zScale);
   // Own material so the torso can fade in with the sit blend without
   // fighting the arms' pop-up fade that shares rashMaterial.
   const torsoMaterial = new THREE.MeshToonMaterial({
@@ -1954,7 +1931,7 @@ export function createScene(
   // The thigh geometry is built at the seated segment length so the
   // sit<->prone stretch stays near 1: a stretched lofted limb reads as a
   // bare cylinder, not a thigh.
-  const THIGH_GEOM_LEN = 0.56;
+  const THIGH_GEOM_LEN = BODY_LIMBS.thigh;
   const thighGeometry = makeLimbGeometry(
     THIGH_GEOM_LEN,
     [
@@ -1975,7 +1952,7 @@ export function createScene(
   const kneeGeometry = new THREE.SphereGeometry(0.044, 14, 10);
   kneeGeometry.scale(1, 0.94, 1.05);
   // Skin shin: deck-anchored while sitting, deck-stance while standing.
-  const shinGeometry = new THREE.CylinderGeometry(0.038, 0.046, 0.36, 10, 1, false);
+  const shinGeometry = new THREE.CylinderGeometry(0.038, 0.046, BODY_LIMBS.shin, 10, 1, false);
   const shinMaterial = new THREE.MeshToonMaterial({
     color: 0xc98f6c,
     gradientMap: toonRamp,
@@ -2464,6 +2441,7 @@ export function createScene(
       const bodySit = sitSmooth * (1 - popUpS);
       const portraitView = camera.aspect < 1;
       const seated = seatedBodyPose(portraitView, board.pitch);
+      const standing = standingBodyPose(portraitView, board.pitch);
       const lookPitchEff = pitchOverride() ?? (view
         ? THREE.MathUtils.clamp(
           view.gazePitch - rideEye.pitchLift + RIDE_CAMERA.rideLookDown * popUpS +
@@ -2508,33 +2486,27 @@ export function createScene(
         chestV: 0,
       };
       // First-person body presence: prone stays arms-only (chest flat under
-      // the camera was the old frame-eater), but sitting now carries a real
-      // upper body: a chest that rises with the sit blend below the eye line
-      // so the seated view shows a body instead of a disembodied board. The
-      // chest fades out through the pop-up as the rider stands.
-      const torsoOpacity = bodySit * (1 - popUpS) * (monkeyMode ? 0 : 1);
+      // the camera), sitting carries a seated torso, and standing carries a
+      // full-height torso instead of vanishing at the end of the pop-up.
+      const torsoOpacity = Math.max(bodySit, popUpS) * (monkeyMode ? 0 : 1);
       torsoMesh.visible = torsoOpacity > 0.02;
       torsoMaterial.opacity = torsoOpacity;
-      // Seated torso bottom edge: the old seated capsule reached almost to
-      // the seated eye height, so from the player view it read as one giant
-      // featureless dome that swallowed the board, knees and hands — or it
-      // sank completely below the bottom edge. The seated torso is now a low
-      // deck-anchored hem under the sight line: its bottom rests just above
-      // the deck and its rounded lower edge enters the lower frame while the
-      // board, thighs, knees, feet and hands read clearly beyond it.
+      const torsoSeat = seated.torso;
+      const torsoStand = standing.torso;
       torsoMesh.scale.set(
-        lerp(0.85, 0.52, bodySit),
-        lerp(0.8, 0.28, bodySit),
-        lerp(0.85, 0.56, bodySit),
+        lerp(lerp(0.85, torsoSeat.scaleX, bodySit), torsoStand.scaleX, popUpS),
+        lerp(lerp(0.8, torsoSeat.scaleY, bodySit), torsoStand.scaleY, popUpS),
+        lerp(lerp(0.85, torsoSeat.scaleZ, bodySit), torsoStand.scaleZ, popUpS),
       );
       torsoMesh.position.set(
         0,
-        lerp(0.23, seated.torsoY, bodySit) + torsoBob,
-        lerp(0.18, seated.torsoZ, bodySit) + pivot * 0.10,
+        lerp(lerp(0.23, torsoSeat.y, bodySit), torsoStand.y, popUpS) + torsoBob,
+        lerp(lerp(0.18, torsoSeat.z, bodySit), torsoStand.z, popUpS) + pivot * 0.10,
       );
-      // Prone: chest flat on the deck (head end toward the nose). Sitting:
-      // low hem over the hips with a relaxed forward lean. Standing: tall.
-      torsoMesh.rotation.x = lerp(-1.42, seated.torsoRotX, bodySit) - spineBend;
+      // Prone: chest flat on the deck (unseen). Sitting and standing: upright
+      // torso leaning slightly forward with the gaze carry-through.
+      torsoMesh.rotation.x =
+        lerp(lerp(-1.42, torsoSeat.rotX, bodySit), torsoStand.rotX, popUpS) - spineBend;
       // Follow-through chest: leads the board heading toward the gaze with a
       // small overshoot-and-settle (body-follow chain), no longer a fixed
       // 12% clip of the body delta.
@@ -2549,20 +2521,13 @@ export function createScene(
       // prone = tucked along the tail, out of the first-person view.
       const legSit = THREE.MathUtils.clamp(sit + kick * 0.55, 0, 1);
       const legSitS = legSit * legSit * (3 - 2 * legSit);
-      const feetFade = THREE.MathUtils.smoothstep(popUp, 0.28, 0.72);
+      const standLegFade = THREE.MathUtils.smoothstep(popUp, 0.18, 0.58);
       // Limb persistence: presence is a continuous blend of the same pose
-      // values that move the limbs, never a hard visible toggle. Legs fade
-      // in as the sit blend rises (or the pop-up raises the standing leg),
-      // fade out as the pop-up completes, and the geometry itself already
-      // lerps between the same anchors - so nothing pops in or out between
-      // states.
+      // values that move the limbs, never a hard visible toggle.
       const legPresence = Math.max(
         THREE.MathUtils.smoothstep(legSitS, 0.02, 0.3),
-        feetFade,
+        standLegFade,
       );
-      // Riding framing keeps the bent legs on screen: the same continuous
-      // presence blend that brings the feet in also carries the thighs/knees/
-      // shins, with no hard toggle at pop-up completion.
       const legsOpacity = legPresence;
       const legsVisible = legsOpacity > 0.01 && !monkeyMode;
       for (let li = 0; li < legRigs.length; li++) {
@@ -2571,53 +2536,31 @@ export function createScene(
         leg.knee.visible = legsVisible;
         leg.shin.visible = legsVisible;
         leg.foot.visible = legsVisible;
-        // Submerged-leg tint belongs to the feet-kick water entry only: the
-        // seated legs now stay ON the deck, so no dark decal floats on the
-        // sea beneath a dry rider.
         if (leg.tint) leg.tint.visible = legsVisible && kick > 0.05 && popUpS < 0.4;
         if (!legsVisible) continue;
         const s = leg.side;
         const alt = Math.sin(t * 9.0 + (s > 0 ? 0 : Math.PI));
         const kickZ = kick * 0.05 * alt;
-        // Sitting: hips on the deck, knees lifted ~0.29 m above the deck,
-        // shins descending to flat feet planted on the deck ahead of the
-        // knees, hands gripping the rails beside them. Prone: legs tuck back
-        // along the tail. Every anchor is deck-relative (deckSurfaceY), so a
-        // wave can never pull the seated legs through the board or under the
-        // water. Portrait narrows the lateral spread to stay inside the
-        // ~26deg horizontal half-FOV with margin.
-        const shx = seated.hipX * s;
-        const shy = seated.hipY;
-        const shz = seated.hipZ;
-        const skx = seated.kneeX * s;
-        const skz = seated.kneeZ + kickZ * 0.35;
-        const sky = deckSurfaceY(skz) +
-          (seated.kneeY - deckSurfaceY(seated.kneeZ)) + kick * 0.03 * alt;
-        // Standing: bent leg, knee over the ankle, foot flat on the deck.
-        // Half-squat stance: hips low, knees bent out over the rails and
-        // forward over the toes, so the lower ~1/3 of the riding frame holds
-        // the board, bent legs and feet with the nose leading ahead.
-        const thx = 0.10 * s;
-        const thy = 0.68;
-        const thz = 0.04;
-        const tkx = 0.19 * s;
-        const tky = 0.43;
-        const tkz = s > 0 ? -0.02 : -0.36;
+        // One shared leg chain per side: prone tuck -> seated deck anchors
+        // by legSitS, then -> standing crouch anchors by popUpS. Limb lengths
+        // and foot geometry are shared, so the same foot mesh serves every
+        // state with no second feet family to crossfade.
+        const base: LegAnchors = blendedLegAnchors(seated, standing, s, legSitS, popUpS);
+        const hipBaseX = base.hip.x;
+        const hipShiftX = bodyFrame.hipShift;
+        const hipX = hipBaseX + hipShiftX;
+        const hipY = base.hip.y;
+        const hipZ = base.hip.z;
         // Body follow-through on the leg chain: hips slide toward the inside
         // rail, knees rotate off the hips with lag (hipsYaw), feet/shins
         // trail with more lag (legsYaw), knees compress into the carve.
-        const hipShiftX = bodyFrame.hipShift;
-        const hipX = lerp(lerp(0.09, shx, legSitS), thx, popUpS) + hipShiftX;
-        const hipY = lerp(lerp(0.14, shy, legSitS), thy, popUpS);
-        const hipZ = lerp(lerp(0.46, shz, legSitS), thz, popUpS);
-        const kneeRawX = lerp(lerp(0.12, skx, legSitS), tkx, popUpS);
-        const kneeRawY = lerp(lerp(0.14, sky, legSitS), tky, popUpS);
-        const kneeRawZ = lerp(lerp(0.95, skz, legSitS), tkz, popUpS);
-        const kneeRot = rotY(kneeRawX - hipX, kneeRawZ - hipZ, bodyFrame.hipsYaw);
+        const kneeRot = rotY(base.knee.x - hipBaseX, base.knee.z - base.hip.z, bodyFrame.hipsYaw);
         const compressSide = 1 + 0.35 * s * THREE.MathUtils.clamp(bodyFrame.turnNorm, -1, 1);
         const kneeX = hipX + kneeRot.x;
-        const kneeY = kneeRawY - bodyFrame.kneeCompress * Math.max(0.3, compressSide);
-        const kneeZ = hipZ + kneeRot.z;
+        const kneeY =
+          base.knee.y + kick * 0.03 * alt -
+          bodyFrame.kneeCompress * Math.max(0.3, compressSide);
+        const kneeZ = hipZ + kneeRot.z + kickZ * 0.35;
         // Boardshorts run to the knee and the skin knee cap overlaps the hem
         // (no gap), so thigh -> knee reads as one continuous limb.
         const tdx = kneeX - hipX;
@@ -2634,62 +2577,40 @@ export function createScene(
           kneeZ,
           THIGH_GEOM_LEN,
         );
-        // Slim the boardshort leg in the seated view so it reads as a human
-        // thigh rather than a bulky pillar; prone/standing keep full width.
         const thighSlim = lerp(1, 0.78, legSitS);
         leg.thigh.scale.x = thighSlim;
         leg.thigh.scale.z = thighSlim;
         leg.knee.position.set(kneeX, kneeY, kneeZ);
-        // Knee cap aligned with the thigh axis so it reads as the end of the
-        // thigh, never a free-floating semicircle.
         bodySegDir.set(tdx / tlen, tdy / tlen, tdz / tlen);
         leg.knee.quaternion.setFromUnitVectors(BODY_UP, bodySegDir);
         const kneeStretch = lerp(1.06, 1.1, popUpS);
         leg.knee.scale.set(0.98, kneeStretch, 0.92);
-        // Skin shin: sitting shows a bent shin from the raised knee down to
-        // the ankle on the deck (never submerged); standing shows the bent
-        // leg down to the staggered deck feet. Both share the legsYaw lag.
-        if (leg.shin.visible) {
-          if (legSitS > 0.5 && popUpS < 0.3) {
-            const ankleRawX = seated.ankleX * s;
-            const ankleRawZ = seated.ankleZ + kickZ * 0.5;
-            const ankleRot = rotY(
-              ankleRawX - kneeRawX,
-              ankleRawZ - kneeRawZ,
-              bodyFrame.hipsYaw + bodyFrame.legsYaw,
-            );
-            const sitAnkleX = kneeX + ankleRot.x;
-            const sitAnkleZ = kneeZ + ankleRot.z;
-            const sitAnkleY = deckSurfaceY(sitAnkleZ) +
-              (seated.ankleY - deckSurfaceY(seated.ankleZ)) + kick * 0.04 * alt;
-            placeSegment(leg.shin, kneeX, kneeY - 0.02, kneeZ, sitAnkleX, sitAnkleY, sitAnkleZ, 0.36);
-          } else {
-            // Shins land on the same staggered foot anchors as the detailed
-            // deck feet (front left -0.48, back right +0.12), so the bent leg
-            // chain reads as one continuous half-squat stance.
-            const ankleRawX = s > 0 ? 0.14 : -0.14;
-            const ankleRawZ = s > 0 ? 0.12 : -0.48;
-            const ankleRot = rotY(ankleRawX - kneeRawX, ankleRawZ - kneeRawZ, bodyFrame.hipsYaw + bodyFrame.legsYaw);
-            const ankleX = kneeX + ankleRot.x;
-            const ankleZ = kneeZ + ankleRot.z;
-            placeSegment(leg.shin, kneeX, kneeY - 0.03, kneeZ, ankleX, 0.18, ankleZ, 0.36);
-          }
-        }
+        // Ankle follows the knee with the legsYaw lag; the shin and foot use
+        // this SAME solved ankle so the chain is continuous in every state.
+        const ankleRot = rotY(
+          base.ankle.x - base.knee.x,
+          base.ankle.z - base.knee.z,
+          bodyFrame.hipsYaw + bodyFrame.legsYaw,
+        );
+        const ankleX = kneeX + ankleRot.x;
+        const ankleY = base.ankle.y + kick * 0.02 * alt;
+        const ankleZ = kneeZ + ankleRot.z + kickZ * 0.5;
+        placeSegment(leg.shin, kneeX, kneeY - 0.01, kneeZ, ankleX, ankleY, ankleZ, BODY_LIMBS.shin);
         // Deck foot: toes forward with a slight outward splay, sole resting
-        // on the deck surface with a 4 mm clearance (no z-fighting, no
-        // clipping through the board at any sit angle or board pitch). The
-        // foot trails the knee with the legsYaw lag and yaws with the chain.
+        // on the deck surface with a 4 mm clearance.
         if (leg.foot.visible) {
-          const fs = seated.footScale;
+          const fs = standing.footScale;
           const footRx = kick * 0.12 * alt;
-          const footRy = seated.footYaw * s + bodyFrame.hipsYaw + bodyFrame.legsYaw;
-          const footRawX = seated.footX * s;
-          const footRawZ = seated.footZ + kickZ;
-          const footRot = rotY(footRawX - kneeRawX, footRawZ - kneeRawZ, bodyFrame.hipsYaw + bodyFrame.legsYaw);
+          const footRy = base.footYaw + bodyFrame.hipsYaw + bodyFrame.legsYaw;
+          const footRot = rotY(
+            base.foot.x - base.knee.x,
+            base.foot.z - base.knee.z,
+            bodyFrame.hipsYaw + bodyFrame.legsYaw,
+          );
           const fx = kneeX + footRot.x;
           const fz = kneeZ + footRot.z;
-          const fy = deckSurfaceY(fz) + 0.004 - seated.footSoleOffset +
-            kick * 0.03 * Math.max(0, alt);
+          const fy =
+            base.foot.y + kick * 0.03 * Math.max(0, alt);
           leg.foot.position.set(fx, fy, fz);
           leg.foot.rotation.set(footRx, footRy, 0);
           leg.foot.scale.setScalar(fs);
@@ -2808,16 +2729,17 @@ export function createScene(
         eyeY + headBob + trimShift * 0.02 * popUp,
         eyeZ + popUp * 0.02 - trimShift * 0.08 * popUp + pivot * 0.09,
       );
-      // Head position follows the board's heading and heave, but not its roll:
-      // the horizon stays level and calm even while a turtle-roll spins the
-      // board 360° underneath the rider (a fully inverted first-person horizon
-      // reads as a broken frame, not as a roll).
-      const camCos = Math.cos(yaw);
-      const camSin = Math.sin(yaw);
+      // Head position follows the board's heading, heave and (while seated)
+      // its pitch, but not its roll: the horizon stays level and calm even
+      // while a turtle-roll spins the board 360° underneath the rider. The
+      // seated camera shares the board pitch frame with the seated body, so
+      // a nose-up board never lifts the feet above the knees in the frame.
+      const seatPitch = seatCameraPitch(board.pitch, popUp, pivot, bodySit);
+      const camWorld = boardFramePoint(camLocal, yaw, seatPitch);
       camera.position.set(
-        boardGroup.position.x + camLocal.x * camCos - camLocal.z * camSin,
-        boardGroup.position.y + camLocal.y,
-        boardGroup.position.z + camLocal.x * camSin + camLocal.z * camCos,
+        boardGroup.position.x + camWorld.x,
+        boardGroup.position.y + camWorld.y,
+        boardGroup.position.z + camWorld.z,
       );
       // Camera-in-wave guard (display-only): while a crest passes the board
       // the sampled surface under the eye can momentarily rise above the
@@ -2894,12 +2816,8 @@ export function createScene(
       const proneFrame = (1 - bodySit) * (1 - popUpS);
       camPitch -= proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
       const breathYaw = camYaw + Math.sin(t * 0.09) * 0.02;
-      const cp = Math.cos(camPitch);
-      const lookDir = new THREE.Vector3(
-        Math.sin(breathYaw) * cp,
-        -Math.sin(camPitch),
-        -Math.cos(breathYaw) * cp,
-      );
+      const lookVec = boardFrameLook(breathYaw, yaw, camPitch, seatPitch);
+      const lookDir = new THREE.Vector3(lookVec.x, lookVec.y, lookVec.z);
       camera.up.set(0, 1, 0);
       camera.lookAt(
         camera.position.x + lookDir.x,
@@ -2968,7 +2886,7 @@ export function createScene(
           // from the same anchors the meshes use.
           clearance: {
             knee: Number((seatedReviewAnchors[1]!.y - deckSurfaceY(seatedReviewAnchors[1]!.z)).toFixed(4)),
-            footSole: Number((seatedReviewAnchors[2]!.y - 0.052 * seated.footScale - deckSurfaceY(seatedReviewAnchors[2]!.z)).toFixed(4)),
+            footSole: Number((seatedReviewAnchors[2]!.y - seated.footSoleOffset - deckSurfaceY(seatedReviewAnchors[2]!.z)).toFixed(4)),
           },
           debug: {
             camPos: camera.position.toArray().map((v) => Number(v.toFixed(3))),
@@ -3046,7 +2964,9 @@ export function createScene(
 
       // Hands fade from view as the pop-up rises to standing height (never a
       // hard disappear), and the deck feet fade in once the surfer stands.
-      const armsOpacity = (1 - THREE.MathUtils.smoothstep(popUp, 0.4, 0.58)) * (monkeyMode ? 0 : 1);
+      // Arms stay with the body through the pop-up into the standing stance
+      // (the old pop-up fade left the standing rider armless).
+      const armsOpacity = monkeyMode ? 0 : 1;
       const armsVisible = armsOpacity > 0.01;
       leftArm.group.visible = armsVisible;
       rightArm.group.visible = armsVisible;
@@ -3055,16 +2975,12 @@ export function createScene(
       // The drawn contour around the arms fades with the solid arm.
       leftArm.outlineMaterial.opacity = 0.92 * armsOpacity;
       rightArm.outlineMaterial.opacity = 0.92 * armsOpacity;
-      const feetOpacity = THREE.MathUtils.smoothstep(popUp, 0.28, 0.72);
-      feetGroup.visible = feetOpacity > 0.01 && !monkeyMode;
-      footMaterial.opacity = feetOpacity;
-      footOutlineMat.opacity = 0.72 * feetOpacity;
       // Leg chain materials ride the same continuous presence blend as the
-      // limb transforms; the water feet drop out earlier under the rider.
+      // limb transforms; the single foot family never crossfades itself out.
       shortsMaterial.opacity = legsOpacity;
       bodySkinMaterial.opacity = legsOpacity;
-      legFootMaterial.opacity = legsOpacity * (1 - THREE.MathUtils.smoothstep(popUp, 0.22, 0.45));
-      shinMaterial.opacity = legsOpacity * Math.max(feetFade, Math.min(1, legSitS * 1.5));
+      legFootMaterial.opacity = legsOpacity;
+      shinMaterial.opacity = legsOpacity;
 
       const armTempWorld = new THREE.Vector3();
       const crossTmp = new THREE.Vector3();
@@ -3075,13 +2991,10 @@ export function createScene(
       const targetRefLocalY = THREE.MathUtils.clamp(rawRefLocalY, -0.025, 0.055);
       if (animDt > 0) mov.waterRefY += (targetRefLocalY - mov.waterRefY) * (1 - Math.exp(-animDt / 0.45));
       const waterAt = (x: number, z: number): number => heightAt(x, z, t);
-      // Portrait pulls the hands clearly inside the frame edges (the old
-      // 0.74 left the wrists clipped mid-hand at the sides, which read as
-      // severed stumps); landscape keeps the full-width stroke. While
-      // seated in portrait the hands must instead reach back OUT to the
-      // rails: at the prone 0.55 scale they sit inboard of the chest
-      // silhouette and vanish behind it from the player view.
-      const widthScale = camera.aspect < 1 ? lerp(0.55, 0.70, sitSmooth) : 1;
+      // Portrait pulls the prone hands inside the frame edges; sitting and
+      // standing reach the real rails (x = +/-0.275) unscaled.
+      const uprightArmBlend = Math.max(sitSmooth, popUpS);
+      const widthScale = camera.aspect < 1 ? lerp(0.55, 1, uprightArmBlend) : 1;
       const eNorm = THREE.MathUtils.clamp(mov.effort / 1.1, 0, 1.5);
       // Smooth periodic time-warp shifts pull/recovery duty continuously with
       // effort while keeping phase velocity positive and C1-continuous.
@@ -3217,7 +3130,6 @@ export function createScene(
       bodySkinMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim * 0.95);
       legFootMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim * 0.95);
       shinMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim * 0.95);
-      footMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim);
       rashMaterial.color.setHex(0x4a8e9a).multiplyScalar(1 - 0.30 * bodyNight);
       torsoMaterial.color.setHex(0x1c4652).multiplyScalar(1 - 0.30 * bodyNight);
       shortsMaterial.color.setHex(0x2e5a64).multiplyScalar(1 - 0.22 * bodyNight);

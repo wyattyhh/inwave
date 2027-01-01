@@ -18,7 +18,48 @@ with the merge report.
 - Drive: script idle phase + player view noon/night.
 - Proof: sitting body/legs visible, no clipping/vanishing; distant wave readable
   by glitter/shape before it arrives; landmarks present day and night.
-- Gotchas: sitting body disappearing is a known open FAIL (gap queue).
+- Gotchas: sitting body disappearing was the known open FAIL; fixed on
+  branch `fix/mobile-body-rig` (see the body-rig entry below), pending
+  Wyatt's phone playtest.
+
+## First-person body rig (seated / standing / prone arms)
+- Player: pulls down to sit (hands on the real rails, knees up, feet on deck
+  below the knees); catches and pops up to stand (torso, shoulders, arms,
+  thighs, shins and deck feet all present and continuous); lies prone
+  (forearms enter from the bottom, elbows inside the frame).
+- Drive: `node --test test/seated-body-frustum.test.mjs`
+  (13/13 with `test/arms.test.mjs`); geometry is read from the pure module
+  `src/body-pose.ts` and projected through the same board pitch frame the
+  scene uses (`seatCameraPitch` / `boardFramePoint` / `boardFrameLook`).
+- Proof (measured, 2026-01-02, branch `fix/mobile-body-rig`):
+  - Seated camera shares the board pitch frame; feet project below the knees
+    with >= 0.015 NDC gap at all board pitches [-0.25, 0, 0.058, 0.25, 0.518]
+    in both viewports (landscape foot -0.36 vs knee -0.28; portrait -0.27 vs
+    -0.21 at pitch 0).
+  - Seated widen is a normal 10 deg (94 portrait / 78 landscape, down from
+    the old 96 portrait special case); torso top 0.610, shoulders
+    (+/-0.142, 0.502, 0.045) on the torso capsule surface; wrist x = 0.275
+    (real rail) above deck 0.031 in both orientations; wrist NDC outside the
+    knee by 0.113 (portrait) / 0.032 (landscape); all 790 skinned arm
+    vertices in frame, 0 vertices crossing the centreline.
+  - Standing skeleton complete: hip y 0.579, torso 0.489..0.951, shoulders
+    (+/-0.154, 0.829, 0.003), eye (1.02, 0.16), knees y 0.512 / 0.289 below
+    the hip, ankles 0.184, feet z -0.42 / -0.02 with sole-deck 4 mm, exact
+    thigh/shin 0.34 m shared with the seated rig; standing arm roots bound to
+    the torso surface, wrist 0.29/0.48/-0.07 (0.381 above deck), 0 centreline
+    crossings; `torsoOpacity = max(bodySit, popUpS)` and `armsOpacity = 1`
+    so nothing vanishes at pop-up completion; one shared foot mesh family
+    replaces the old crossfading deck/water feet.
+  - Prone portrait: narrow-screen elbow pole + shoulder inset keeps the elbow
+    at NDC x 0.33, wrist 0.68, mesh x 0.16..0.83 (y -1.08..-0.40): elbow,
+    forearm and hand inside the frame, upper arm root entering from the
+    bottom edge.
+- Gotchas: whole-body mesh projection probe only (headless Chromium here has
+  no WebGL context, see STATE.md), so final visual judgment is Wyatt's phone
+  playtest on the preview. The standing torso reads in the lower frame from
+  the existing 1.02 m ride eye; hands at hip level sit below the bottom edge
+  in landscape at the neutral ride pitch (visible when looking down / in
+  portrait).
 
 ## Turn + chase
 - Player: drag down to turn toward shore, paddle chase, look back at wave.
@@ -60,6 +101,8 @@ with the merge report.
 - Proof: pop-up continuous, no teleport; naive-player catch anchors approx
   good 78% / exceptional 96% / average 31% / closeout 0% (simulation, method
   stated); probabilistic, never guaranteed, never impossible on a good wave.
+  Standing body complete (torso/arms/legs/feet) through the pop-up - see the
+  body-rig entry above.
 - Gotchas: rendered wave and gameplay wave are the same equation; no faking.
 
 ## Ride: free camera + sustained-look turn + kick-out (Wyatt 2027-01-01)

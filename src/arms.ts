@@ -14,6 +14,7 @@ import {
   ARM_TAILS,
   ARM_VERTEX_COUNT,
 } from "./arm-mesh-data.ts";
+import { seatedBodyPose, standingBodyPose } from "./body-pose.ts";
 
 // Real MakeHuman CC0 arm + hand mesh on a 18-bone articulated rig. All limb and
 // hand surfaces come from the skinned MakeHuman geometry; code only computes bone
@@ -482,7 +483,16 @@ const REST_VALUES = [0.400, -0.740, 0.012, 42.0, -2.0, -0.05, 0.25, 0.02, 0.02, 
 // outer corner instead of over-extending or hiding behind the deck.
 // Waist/height reference is the board deck, not the water surface, so a
 // steep wave can never drag the seated hands through the board.
-const SIT_ARM_VALUES = [0.275, -0.18, 0.130, -50.0, -65.0, 0.32, 0.10, -0.25, 0.18, 0.30];
+// Pole azimuth is measured from -z (forward) toward +x (outboard): small
+// positive azimuth + elevation puts the elbow outboard, forward and up from
+// the shoulder, while staying inside the narrow portrait frustum (a large
+// outboard azimuth sent the elbows off the right edge of the phone frame).
+const SIT_ARM_VALUES = [0.275, -0.24, 0.130, 12.0, 22.0, 0.32, 0.10, -0.25, 0.18, 0.30];
+
+// Standing balance pose: hands relaxed beside the hips, elbows out and
+// slightly bent, fingers softly curled (used once the pop-up reaches the
+// standing stance instead of fading the arms away).
+const STAND_ARM_VALUES = [0.34, -0.14, 0.36, 55.0, 15.0, -0.04, 0.20, 0.02, 0.04, 0.06];
 
 // The wave arm: while the surfer pivots around, the arm OPPOSITE the turn
 // lifts off the rail and waves - the outside arm balances the rotation, so
@@ -634,13 +644,26 @@ function computeCanonicalBoneMatrices(
   // from the bottom corners (never cropped at the wrist).
   const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
+  const standS = THREE.MathUtils.smoothstep(popUp, 0.12, 0.62);
   // Seated hands drape over the rails with their own explicit grip shaping
   // (SIT_ARM_VALUES), so the idle relaxation must not soften them a second time.
-  const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitS);
+  const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitS) * (1 - standS);
+  const sitPose = seatedBodyPose(false, 0);
+  const standPose = standingBodyPose(false, 0);
+  const narrow = THREE.MathUtils.clamp((widthScale - 0.55) / 0.45, 0, 1);
+  // Narrow portrait prone pulls the shoulder sockets inboard with the rest
+  // pose so the upper arms enter from the bottom edge instead of grazing the
+  // right frame edge; landscape keeps the full shoulder width.
+  const proneSx = 0.19 * widthScale * (0.68 + 0.32 * narrow);
+  const pronSy = 0.105;
+  const proneSz = -0.30;
+  const sxProneSit = proneSx * (1 - sitS) + sitPose.shoulderX * sitS;
+  const syProneSit = pronSy * (1 - sitS) + sitPose.shoulderY * sitS;
+  const szProneSit = proneSz * (1 - sitS) + sitPose.shoulderZ * sitS;
   vS.set(
-    (0.19 * (1 - sitS) + 0.18 * sitS) * widthScale + turnSpread * 0.3,
-    0.105 * (1 - sitS) + 0.35 * sitS,
-    -0.30 * (1 - sitS) - 0.10 * sitS,
+    sxProneSit * (1 - standS) + standPose.shoulders.right.x * standS + turnSpread * 0.3,
+    syProneSit * (1 - standS) + standPose.shoulders.right.y * standS,
+    szProneSit * (1 - standS) + standPose.shoulders.right.z * standS,
   );
 
   vW.set(
@@ -648,10 +671,16 @@ function computeCanonicalBoneMatrices(
     waterRefLocalY + wa + popUp * 0.12,
     wz + popUp * 0.07,
   );
+  // Narrow portrait prone: pull the pole azimuth inboard so the elbow stays
+  // inside the right frame edge and the forearm enters from the bottom corner
+  // instead of being sliced off at the side of the screen.
+  const uprightPole = Math.max(sitS, standS);
+  const poleLateral = THREE.MathUtils.lerp(0.25 + 0.75 * narrow, 1, uprightPole);
+  const basePoleAz = Math.atan2(Math.sin(paz) * poleLateral, Math.cos(paz));
   vPole.set(
-    vS.x + Math.sin(paz) * Math.cos(pel) * 0.55,
+    vS.x + Math.sin(basePoleAz) * Math.cos(pel) * 0.55,
     vS.y + Math.sin(pel) * 0.55,
-    vS.z - Math.cos(paz) * Math.cos(pel) * 0.55,
+    vS.z - Math.cos(basePoleAz) * Math.cos(pel) * 0.55,
   );
 
   const maxReach = L_UPPER + L_FORE - 0.012;
@@ -788,6 +817,7 @@ function crossingWorld(a: THREE.Vector3, b: THREE.Vector3, waterY: (x: number, z
 
 const crossTmp = new THREE.Vector3();
 const sitBlendScratch = new Array<number>(10).fill(0);
+const standBlendScratch = new Array<number>(10).fill(0);
 const waveBlendScratch = new Array<number>(10).fill(0);
 
 export function poseArmAndHand(
@@ -805,11 +835,19 @@ export function poseArmAndHand(
   wavePhase = 0,
 ): void {
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
+  const standS = THREE.MathUtils.smoothstep(popUp, 0.12, 0.62);
   let armParams: readonly number[] = paramsArr;
   if (sitS > 0.001) {
     const blended = sitBlendScratch;
     for (let k = 0; k < 10; k++) {
       blended[k] = paramsArr[k]! + (SIT_ARM_VALUES[k]! - paramsArr[k]!) * sitS;
+    }
+    armParams = blended;
+  }
+  if (standS > 0.001) {
+    const blended = standBlendScratch;
+    for (let k = 0; k < 10; k++) {
+      blended[k] = armParams[k]! + (STAND_ARM_VALUES[k]! - armParams[k]!) * standS;
     }
     armParams = blended;
   }
@@ -848,7 +886,7 @@ export function poseArmAndHand(
     handRefY = boardGroup.worldToLocal(vWaterRef).y;
   }
   const sitBlend = sitS * sitS * (3 - 2 * sitS);
-  handRefY = THREE.MathUtils.lerp(handRefY, 0, sitBlend);
+  handRefY = THREE.MathUtils.lerp(handRefY, 0, Math.max(sitBlend, standS));
   computeCanonicalBoneMatrices(armParams, turnRate * rig.side, widthScale, popUp, handRefY, sitS, relax);
 
   if (rig.side > 0) {

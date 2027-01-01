@@ -193,16 +193,19 @@ export interface SeatedBodyPose {
  * the actual rails (x = +/-0.275), and a torso capsule whose shoulder
  * anchors lie on its surface so the arm roots stay attached.
  */
-export function seatedBodyPose(portrait: boolean, _boardPitch = 0): SeatedBodyPose {
+export function seatedBodyPose(_portrait: boolean, _boardPitch = 0): SeatedBodyPose {
   const footScale = BODY_LIMBS.footScale;
   const footSoleOffset = BODY_LIMBS.footSoleOffset;
   const hipX = 0.085;
   const hipZ = 0.05;
-  const hipY = deckSurfaceY(hipZ) + 0.105;
-  const ankleX = portrait ? 0.11 : 0.13;
-  const ankleZ = -0.44;
+  const hipY = deckSurfaceY(hipZ) + 0.14;
+  // Compact sit: ankles sit closer to the hips so the knees stay high and
+  // the deck feet project BELOW the knees in the player view (never floating
+  // up toward the horizon), while the ankles still clear the deck.
+  const ankleX = 0.13;
+  const ankleZ = -0.34;
   const ankleY = deckSurfaceY(ankleZ) + 0.078;
-  const footX = portrait ? 0.095 : 0.12;
+  const footX = 0.115;
   const footZ = ankleZ - BODY_LIMBS.footForward;
   const footY = deckSurfaceY(footZ) + 0.004 - footSoleOffset;
   const knee = solveKnee(
@@ -210,7 +213,7 @@ export function seatedBodyPose(portrait: boolean, _boardPitch = 0): SeatedBodyPo
     { x: ankleX, y: ankleY, z: ankleZ },
     BODY_LIMBS.thigh,
     BODY_LIMBS.shin,
-    { x: 0.12, y: 1, z: -0.05 },
+    { x: 0.20, y: 1, z: -0.05 },
   );
   const torso: TorsoPose = {
     y: 0.405,
@@ -230,6 +233,10 @@ export function seatedBodyPose(portrait: boolean, _boardPitch = 0): SeatedBodyPo
     torsoY: torso.y, torsoZ: torso.z, torsoRotX: torso.rotX,
     torsoScaleX: torso.scaleX, torsoScaleY: torso.scaleY, torsoScaleZ: torso.scaleZ,
     shoulderX: Math.abs(shoulder.x), shoulderY: shoulder.y, shoulderZ: shoulder.z,
+    // Head over the low seated chest (see the torso hem), eye line a hand
+    // above the shoulders so the knees and deck feet read below it. The
+    // seated widen is a normal 10 deg (94 portrait / 78 landscape), no
+    // longer the old 12 deg portrait-only special case.
     eyeY: 0.80,
     eyeZ: 0.20,
     framingPitch: 0.12,
@@ -268,13 +275,17 @@ export interface StandingBodyPose {
 export function standingBodyPose(_portrait: boolean, _boardPitch = 0): StandingBodyPose {
   const footScale = BODY_LIMBS.footScale;
   const footSoleOffset = BODY_LIMBS.footSoleOffset;
-  const hipY = deckSurfaceY(0.02) + 0.46;
+  // Surf crouch: hips sit low over the board centre (between the staggered
+  // feet), both knees solved below the hips and forward over the toes, and
+  // the torso capsule rises from the pelvis to just below the eye line.
+  const hipZ = -0.04;
+  const hipY = deckSurfaceY(hipZ) + 0.48;
   const torso: TorsoPose = {
-    y: 0.70,
-    z: 0.04,
+    y: 0.72,
+    z: 0.02,
     rotX: -0.15,
     scaleX: 1.0,
-    scaleY: 0.78,
+    scaleY: 0.85,
     scaleZ: 0.95,
   };
   const leftShoulder = torsoShoulder(torso, -1);
@@ -283,31 +294,32 @@ export function standingBodyPose(_portrait: boolean, _boardPitch = 0): StandingB
     side: number,
     ankleX: number,
     ankleZ: number,
-    footYaw: number,
   ): LegAnchors => {
     const ankleY = deckSurfaceY(ankleZ) + 0.085;
-    const footZ = ankleZ - 0.13;
-    const hip = { x: 0.10 * side, y: hipY, z: 0.02 };
+    const footZ = ankleZ - BODY_LIMBS.footForward;
+    const hip = { x: 0.09 * side, y: hipY, z: hipZ };
     const ankle = { x: ankleX * side, y: ankleY, z: ankleZ };
     const knee = solveKnee(
       hip,
       ankle,
       BODY_LIMBS.thigh,
       BODY_LIMBS.shin,
-      { x: 0.15 * side, y: 0, z: -1 },
+      { x: 0.15 * side, y: -0.22, z: -1 },
     );
     const foot = {
       x: ankleX * side,
       y: deckSurfaceY(footZ) + 0.004 - footSoleOffset,
       z: footZ,
     };
-    return { hip, knee, ankle, foot, footYaw: footYaw * side };
+    // Same outward foot splay convention as the seated feet: toes turn away
+    // from the board centreline on each side.
+    return { hip, knee, ankle, foot, footYaw: -0.22 * side };
   };
   return {
     legs: {
       // Front foot forward toward the nose; back foot near the tail.
-      left: makeLeg(-1, 0.15, -0.30, 0.22),
-      right: makeLeg(1, 0.15, 0.04, 0.22),
+      left: makeLeg(-1, 0.14, -0.28),
+      right: makeLeg(1, 0.14, 0.12),
     },
     torso,
     shoulders: { left: leftShoulder, right: rightShoulder },
@@ -336,6 +348,64 @@ export function proneLegAnchors(side: number): LegAnchors {
     foot: { x: 0.12 * side, y: 0.12, z: 1.30 },
     footYaw: -0.18 * side,
   };
+}
+
+/**
+ * Pitch applied to the first-person camera so it rides the same board frame
+ * as the seated body. Board pitch is positive nose-up; the seated body is a
+ * child of boardGroup, so the seated camera must share its X rotation or a
+ * nose-up board lifts feet above the knees in the frame. Standing keeps the
+ * gimbal-stabilized horizon (weight 0), so this scales by the seated weight.
+ */
+export function seatCameraPitch(
+  boardPitch: number,
+  popUp: number,
+  pivot: number,
+  bodySit: number,
+): number {
+  return (boardPitch + popUp * 0.07 + pivot * 0.26) * bodySit;
+}
+
+/**
+ * Transform a board-local point into world-offset space using board yaw
+ * (rotation.y = -yaw) and the seated pitch follow (rotation.x = pitch),
+ * ignoring board roll (the horizon stays level under turtle roll).
+ */
+export function boardFramePoint(
+  local: Vec3Like,
+  yaw: number,
+  pitch: number,
+): Vec3Like {
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const y1 = local.y * cp - local.z * sp;
+  const z1 = local.y * sp + local.z * cp;
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  return {
+    x: local.x * cy - z1 * sy,
+    y: y1,
+    z: local.x * sy + z1 * cy,
+  };
+}
+
+/** World look direction for a world yaw/down-positive pitch in the board pitch frame. */
+export function boardFrameLook(
+  yaw: number,
+  boardYaw: number,
+  pitch: number,
+  followPitch: number,
+): Vec3Like {
+  const localYaw = yaw - boardYaw;
+  const cp = Math.cos(pitch);
+  const local = {
+    x: Math.sin(localYaw) * cp,
+    y: -Math.sin(pitch),
+    z: -Math.cos(localYaw) * cp,
+  };
+  const r = boardFramePoint(local, boardYaw, followPitch);
+  const len = Math.hypot(r.x, r.y, r.z) || 1;
+  return { x: r.x / len, y: r.y / len, z: r.z / len };
 }
 
 /**

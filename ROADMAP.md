@@ -24,6 +24,11 @@ Each milestone is done only when Wyatt has played it and nodded.
 
 ## Milestone 3 — Riding
 - [ ] Auto pop-up on catch, viewpoint rises, feet and board visible looking down
+  - 2027-01-02: first-person body rig fixed on branch `fix/mobile-body-rig`
+    (seated real-rail hands + shared board-pitch camera frame + 10 deg seated
+    widen; complete standing torso/arms/legs/feet; prone portrait arms enter
+    from the bottom) - tests 13/13, full 523/523, build 248.5KB gzip,
+    pending Wyatt's phone playtest.
 - [ ] Gaze steering: look at shoulder / shore / back; trim up and down the face; cutback
 - [ ] Ride ends back into prone, no wipeout punishment
 

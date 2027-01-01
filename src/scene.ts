@@ -247,7 +247,6 @@ void main() {
   if (vViewDist < 0.10) discard;
   vec3 nGeo = normalize(vNormalW);
   if (nGeo.y < 0.0) nGeo = -nGeo;
-  vec3 viewDir = normalize(cameraPosition - vWorld);
   // World size of one pixel: the LOD driver for every fine surface detail
   // below. Anything finer than the footprint is faded out so the sea never
   // crawls with aliased texture in the distance.
@@ -355,7 +354,6 @@ void main() {
     + vec3(-swellGrad.x, 0.0, -swellGrad.y) * swellTiltGain);
 
   float sunHigh = smoothstep(0.06, 0.55, uSunDir.y);
-  float goldWarmth = 1.0 - smoothstep(0.08, 0.45, uSunDir.y);
   // Prone-view readability: the gameplay eye sits ~1 m over the water, so the
   // sea is seen at a grazing angle and the trough-to-lip tonal separation
   // collapses into one flat teal sheet. Detect the low eye from the camera
@@ -464,19 +462,17 @@ void main() {
     col *= 1.0 + 0.09 * grain * ripLod;
   }
 
-  // Grazing sky reflection: a view-dependent gradient (deeper zenith tone
-  // close in, the horizon band far out) so open water reads as reflective
-  // water instead of painted teal. Still restrained near the board so the
-  // wave silhouette and whitewater stay readable.
-  float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 5.0);
+  // Grazing sky reflection: one smooth horizon gradient, distance-only.
+  // The old fresnel(normal) * (1 - faceBlend) term split the grazing
+  // reflection into two parallel rails running to the horizon after pop-up,
+  // so neither the perturbed normal nor faceBlend gates it any more.
   float farBias = smoothstep(14.0, 130.0, vViewDist);
   vec3 reflectionSky = mix(
     uSkyHorizon * vec3(0.30, 0.44, 0.48),
     uSkyHorizon * vec3(0.55, 0.64, 0.64),
     farBias
   );
-  float reflectionAmt = min(fresnel, 0.42) * mix(0.085, 0.15, farBias) * (1.0 - faceBlend * 0.85);
-  col = mix(col, reflectionSky, clamp(reflectionAmt, 0.0, 0.12));
+  col = mix(col, reflectionSky, iwSkyReflectionWeight(farBias));
 
   // Whitewater lifecycle (adapted from ShoreBreak by Christopher Canavan,
   // MIT; see docs/shorebreak-foam-note.md), reworked as broken, torn,
@@ -688,21 +684,14 @@ void main() {
   // it, so it sits under the foam collar, not on top of it.
   float hullShadow = smoothstep(0.0, 0.018, boardSdf) * (1.0 - smoothstep(0.018, 0.135, boardSdf));
   col *= 1.0 - 0.38 * hullShadow * (1.0 - foamAlpha);
-  // Waterline foam collar: a lace-edged band riding the hull outline that
-  // feathers outward into drifting patches, instead of a hard stripe.
-  float ringBand = smoothstep(-0.020, 0.012, boardSdf) * (1.0 - smoothstep(0.045, 0.255, boardSdf));
-  float ringNoise = noise2(vWorld.xz * 22.0 + vec2(uTime * 0.6, -uTime * 0.8)) * 0.55 +
-    noise2(vWorld.xz * 46.0 - vec2(uTime * 0.9, uTime * 0.5)) * 0.30 +
-    noise2(vWorld.xz * 96.0 + vec2(uTime * 1.4, uTime * 1.1)) * 0.15;
-  float ringPatches = smoothstep(0.40, 0.54, ringNoise);
-  // Rail emphasis: the foam gathers along the two rails, where the hull
-  // actually cuts the water, and fades out toward the nose and tail.
-  float railEdge = 1.0 - smoothstep(0.0, 0.17, abs(abs(boardLocal.x) - 0.28));
-  float railAlong = 1.0 - smoothstep(0.55, 1.10, abs(boardLocal.y));
-  float railFoam = railEdge * railAlong;
-  float waterlineFoam = clamp(
-    ringBand * (0.58 + 0.42 * ringPatches) + ringBand * railFoam * 0.60,
-    0.0, 1.0) * mix(0.88, 0.94, nightAmt) * (1.0 - foamAlpha);
+  // Waterline foam collar: only with board speed, wave energy or the pop-up
+  // burst. Calm flat water keeps the hull contact shadow and a faint contact
+  // line (<= 0.05 alpha), never the white foam ring around the board.
+  float waveEnergy = clamp(max(max(foamField, crestField),
+    max(faceField * 0.55, surf.x * 0.22)), 0.0, 1.0);
+  float waterlineEnergy = iwWaterlineEnergy(uBoardSpeed, waveEnergy, uRideBurst.x);
+  float waterlineFoam = iwWaterlineFoam(boardLocal, boardSdf, vWorld.xz, uTime,
+    waterlineEnergy, foamAlpha, nightAmt);
   col = mix(col, uFoam, waterlineFoam);
 
   // Ride feedback (pop-up success): board-frame wake trail streaming behind
@@ -778,60 +767,16 @@ void main() {
   float sssAmt = towardSun * thinWater * (0.30 + 0.70 * faceField) * sssDay;
   col += vec3(0.05, 0.34, 0.26) * sssAmt * (1.0 - nightAmt * 0.72);
 
-  // Warm low-sun sheen / broad moonlit sheen on open water (kept broad and
-  // restrained so the wave silhouette and whitewater structure stay readable).
-  vec3 sunDir = normalize(uSunDir);
-  float sheenN = max(dot(reflect(-viewDir, n), sunDir), 0.0);
-  // Beauty pass: a slow broken shimmer breaks the sheen into a living light
-  // path (bright patches and dark water between them) instead of a static
-  // hot stripe; both the sunset and the moon path share it.
-  float shimmer = 0.45 + 0.55 * smoothstep(0.30, 0.75,
-    noise2(vWorld.xz * vec2(0.16, 0.30) + vec2(uTime * 0.35, -uTime * 0.50)) * 0.60 +
-    noise2(vWorld.xz * vec2(0.55, 0.90) + vec2(-uTime * 0.22, uTime * 0.31)) * 0.40);
-  float sunsetPath = pow(sheenN, 6.0) * lowSunAmt * 0.34 * (0.62 + 0.38 * shimmer);
-  col = mix(col, vec3(0.48, 0.27, 0.09), clamp(sunsetPath * (1.0 - faceBlend * 0.9) * (1.0 - foamAlpha) * (1.0 - waterlineFoam), 0.0, 0.26));
-  // Broad copper wash under the light path so the sunset sea reads warm
-  // beyond one hot stripe; clamped well below the sheen peak.
-  float sunsetBroad = pow(sheenN, 2.4) * lowSunAmt * 0.11 * (0.5 + 0.5 * shimmer);
-  col = mix(col, vec3(0.40, 0.22, 0.09), clamp(sunsetBroad * (1.0 - faceBlend * 0.85) * (1.0 - foamAlpha * 0.85), 0.0, 0.14));
-  float moonSpec = pow(max(dot(reflect(-viewDir, n), sunDir), 0.0), 14.0) * nightAmt;
-  col += vec3(0.14, 0.23, 0.34) * moonSpec * (0.30 + 0.24 * shimmer) * (1.0 - faceBlend * 0.75) * (1.0 - foamAlpha);
-  // Broad moonlight band so the night sea reads moonlit beyond the tight
-  // moon glitter core; stays dimmer than the sunset copper by design.
-  col += vec3(0.13, 0.21, 0.33) * (pow(sheenN, 4.5) * nightAmt * 0.10 * (0.55 + 0.45 * shimmer)) * (1.0 - faceBlend * 0.75) * (1.0 - foamAlpha);
-
-  // Sun glitter: sparse irregular sparkles in warped noise fields instead
-  // of a regular cell lattice of white dots (which read as tiling noise).
-  float ndh = max(dot(n, normalize(sunDir + viewDir)), 0.0);
-  float tightSpec = pow(ndh, 320.0) * 0.65;
-  float sunReflSmooth = max(dot(reflect(-viewDir, n), sunDir), 0.0);
-  vec2 gp = vWorld.xz;
-  float warpA = noise2(gp * vec2(0.23, 0.41) + vec2(uTime * 0.15, -uTime * 0.12)) - 0.5;
-  float warpB = noise2(gp * vec2(0.61, 0.37) + vec2(-uTime * 0.11, uTime * 0.17)) - 0.5;
-  vec2 gw = gp + vec2(warpA, warpB) * 2.8;
-  // Scale variation: a slow low-frequency field locally stretches and
-  // compresses the glint lattice, so the sparkles never repeat at one fixed
-  // spot size (the old single-scale lattice read as a leopard-dot print).
-  float glintScale = 0.58 + 0.84 * noise2(gp * vec2(0.07, 0.10) + vec2(3.1, -1.7));
-  float nA = noise2(vec2(gw.x * 27.0 * glintScale, gw.y * 33.0 * glintScale) + vec2(uTime * 0.9, -uTime * 0.7));
-  float nB = noise2(vec2(gw.x * 61.0 * glintScale - uTime * 1.3, gw.y * 53.0 * glintScale + 7.3));
-  float nC = noise2(vec2(gw.x * 113.0 * glintScale + 11.2, gw.y * 127.0 * glintScale - uTime * 1.7));
-  float peak = smoothstep(0.73, 0.92, nA * 0.42 + nB * 0.34 + nC * 0.24);
-  // Glints gather in loose sunlit patches with broad dark gaps between them,
-  // instead of an even dusting of dots across the whole sea.
-  float cluster = smoothstep(0.46, 0.74, noise2(gp * vec2(0.11, 0.17) + vec2(uTime * 0.05, -uTime * 0.03))) *
-    smoothstep(0.34, 0.62, noise2(gp * vec2(0.035, 0.052) + vec2(-uTime * 0.03, uTime * 0.04)));
-  float twinkle = 0.55 + 0.45 * sin(uTime * 3.6 + nB * 31.0 + nC * 17.0);
-  float sparkle = peak * (0.45 + 0.55 * twinkle) * cluster;
-  float sunPath = 0.30 + 0.70 * pow(max(sunReflSmooth, 0.0), 5.0);
-  float nearFade = smoothstep(1.6, 3.6, vViewDist);
-  float farFade = 1.0 - smoothstep(70.0, 210.0, vViewDist);
-  float glint = (sparkle * 0.72 * sunPath + tightSpec * 0.5) * farFade * nearFade * uGlitterStrength;
-  float geoSlope = smoothstep(0.04, 0.15, abs(nGeo.z));
-  float glintAmount = clamp(glint, 0.0, 0.5) * (1.0 - clamp(foamAlpha + waterlineFoam, 0.0, 1.0)) * (1.0 - faceBlend * 0.88) * (1.0 - geoSlope * 0.9) * (1.0 - pawMask * 0.35);
-  vec3 goldLinear = mix(vec3(1.0, 0.38, 0.03), uGlitter * vec3(0.8, 0.46, 0.12), 0.18);
-  vec3 glintColor = mix(uGlitter, goldLinear, goldWarmth * 0.95);
-  col = mix(col, glintColor, glintAmount);
+  // Twin reflection streaks removed entirely. Normal-driven sun/moon paths,
+  // sunPath/tightSpec glitter and fresnel*faceBlend reflection were split by
+  // wave-face normals into two parallel rails to the horizon after pop-up.
+  // Only one uniform time-of-day wash and one non-splitting natural glitter
+  // field remain; neither takes the surface normal, faceBlend or geoSlope.
+  col = mix(col, vec3(0.48, 0.27, 0.09), lowSunAmt * 0.045 * (1.0 - foamAlpha));
+  col += vec3(0.030, 0.048, 0.070) * nightAmt * (1.0 - foamAlpha);
+  float glintAmount = iwNaturalGlitter(vWorld.xz, uTime, vViewDist, uGlitterStrength) *
+    (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
+  col = mix(col, uGlitter, glintAmount);
 
   // Distant horizon haze only, kept darker than the sky so no cream horizon
   // sheet. It breathes with the landmark haze by time of day: denser and a

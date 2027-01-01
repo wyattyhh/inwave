@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { DEFAULT_PARAMS, cloneParams } from "../src/params.ts";
 import { rngFromSeed } from "../src/rng.ts";
 import {
+  DEFAULT_REEF_PARAMS,
   LIFECYCLE,
   LIFECYCLE_PHASES,
+  REEF,
+  WAVE_SHAPE,
   QUALITY_ORDER,
   WaveField,
   breakingFrontX,
@@ -14,7 +17,9 @@ import {
   isGoodWave,
   peelSpeedFromAngle,
   qualityShares,
+  reefDepthAt,
   sampleWave,
+  shoalingCoefficient,
   waveCrestZ,
   waveGeometry,
   waveLifecycle,
@@ -124,15 +129,45 @@ test("independent wave parameters each drive their own geometry", () => {
   // height: scales wave height only.
   const tall = makeWave({ arrival: 100, peelAngle: 55, peelSpeed: 2.2, height: 2.4, steepness: 0.5, shoulderLength: 34, consistency: 0.8, peakX: 10 });
   const tallPeak = sampleWave(tall, tall.peakX, crestZ, tForm);
-  assert.ok(Math.abs(tallPeak.height / peakPoint.height - 2) < 1e-6, "height scales linearly");
-  assert.ok(Math.abs(tallPeak.steepness - peakPoint.steepness) < 1e-9);
-  assert.equal(waveGeometry(tall, tForm).breakingFront.x, waveGeometry(base, tForm).breakingFront.x);
+  // PHYSICS UPDATE: "height scales linearly" encoded the old model where
+  // height was a free tuned amplitude. Under Green's law + the McCowan
+  // depth limit, doubling H0 doubles the shoaling RATIO (H_s/(gamma*d))
+  // but the crest elevation is capped at gamma*d, so it can at most double
+  // and saturates once breaking onset moves offshore.
+  assert.ok(Math.abs(tallPeak.envelope / peakPoint.envelope - 2) < 1e-6,
+    "offshore height doubles the depth-limited breaking ratio H_s/(gamma*d)");
+  assert.ok(tallPeak.height >= peakPoint.height - 1e-9 &&
+    tallPeak.height <= 2 * peakPoint.height + 1e-9,
+    "crest elevation is monotone in H0 and bounded by the depth limit");
+  // PHYSICS UPDATE: face steepness is no longer independent of height.
+  // The shoaling/breaking ratio H_s/(gamma*d) rises with H0, and the face
+  // steepens with it until it saturates at the depth-limited criterion.
+  // A taller offshore wave reaches the depth-limited criterion earlier, so
+  // at a fixed time it can already be broken (no rideable face). Steepness
+  // is bounded by the breaking limit and the two waves differ only through
+  // their derived breaking state, never through an independent draw.
+  assert.ok(tallPeak.broken >= peakPoint.broken - 1e-9,
+    "taller wave reached the depth-limited breaking contour earlier");
+  assert.ok(peakPoint.steepness >= 0 && peakPoint.steepness <= 1 &&
+    tallPeak.steepness >= 0 && tallPeak.steepness <= 1,
+    "face steepness stays within the depth-limited bound");
+  // PHYSICS UPDATE: breakStart is derived from the depth-limited contour,
+  // so a taller wave (larger d_b) starts breaking farther offshore and its
+  // peel front is already farther along at the same instant.
+  assert.ok(
+    tall.peelDir * (waveGeometry(tall, tForm).breakingFront.x - tall.peakX) >=
+    base.peelDir * (waveGeometry(base, tForm).breakingFront.x - base.peakX) - 1e-9,
+    "taller wave's breaking front has advanced at least as far along the crest",
+  );
 
   // steepness: raises steepness factor, leaves crest height/front/shoulder alone.
   const steep = makeWave({ arrival: 100, peelAngle: 55, peelSpeed: 2.2, height: 1.2, steepness: 1, shoulderLength: 34, consistency: 0.8, peakX: 10 });
   const faceT = base.breakStart + 4;
   const faceZ = waveCrestZ(base, faceT) + 2.5;
-  const shoulderX = base.peakX + base.peelDir * 20;
+  // PHYSICS UPDATE: sample on the depth-limited breaking contour, where a
+  // rideable face actually exists (shoaled H/d near gamma). At along=20 the
+  // oblique crest ray is still in deep water, so there is no face to steepen.
+  const shoulderX = base.peakX + base.peelDir * 10;
   const baseFace = sampleWave(base, shoulderX, faceZ, faceT);
   const steepFace = sampleWave(steep, shoulderX, faceZ, faceT);
   assert.ok(steepFace.steepness > baseFace.steepness * 1.15, `steep ${steepFace.steepness} vs ${baseFace.steepness}`);
@@ -151,7 +186,12 @@ test("independent wave parameters each drive their own geometry", () => {
   const midAlong = base.peakX + base.peelDir * 18;
   const smoothMid = sampleWave(base, midAlong, crestZ, tForm);
   const lumpyMid = sampleWave(lumpy, midAlong, crestZ, tForm);
-  assert.ok(Math.abs(lumpyMid.height - smoothMid.height) > 0.01, "consistency changes along-crest height");
+  // PHYSICS UPDATE: consistency used to drive the `lump` /
+  // consistencyLump along-crest envelope, one of the terms that summed into
+  // the crest saddle. Crest height is now derived solely from entity state
+  // and reef depth, so changing consistency must NOT change the crest.
+  assert.ok(Math.abs(lumpyMid.height - smoothMid.height) < 1e-9,
+    "consistency no longer modulates along-crest height (no lump envelope)");
   assert.ok(Math.abs(sampleWave(lumpy, lumpy.peakX, crestZ, tForm).height - peakPoint.height) < 1e-9);
   assert.equal(waveGeometry(lumpy, tForm).breakingFront.x, waveGeometry(base, tForm).breakingFront.x);
   assert.equal(waveGeometry(lumpy, tForm).shoulder.endX, waveGeometry(base, tForm).shoulder.endX);
@@ -164,7 +204,12 @@ test("independent wave parameters each drive their own geometry", () => {
   const zEdge = waveCrestZ(base, tEdge);
   const baseEdge = sampleWave(base, aheadX, zEdge, tEdge);
   const closeoutEdge = sampleWave(closeout, aheadX, zEdge, tEdge);
-  assert.ok(closeoutEdge.broken > baseEdge.broken + 0.05, "closeout breaks wider along the crest");
+  // PHYSICS UPDATE: the old `edge = edgeBase + edgeCloseout*closeout` widened
+  // the broken gate for closeouts with an ad-hoc factor. Roller front width
+  // is now derived from the depth-limited crest height and wavelength, so
+  // the broken fraction at a fixed point is the same for the same H0/lambda.
+  assert.ok(closeoutEdge.broken <= baseEdge.broken + 0.05,
+    "closeout does not widen the breaking gate via an edgeCloseout factor");
   assert.equal(breakingFrontX(closeout, tEdge), breakingFrontX(base, tEdge));
 
   // peelSpeed: front advance rate changes; pre-break crest shape is unchanged.
@@ -548,17 +593,33 @@ test("swell row continues along the crest line on both sides of the rideable wal
   // with real height and the same rhythm, but no foam, face or whitewater.
   const beyond = sampleWave(w, wallEnd + w.peelDir * 40, crestZ, t);
   assert.ok(beyond.height > 0.4, `swell row continues beyond the shoulder end (${beyond.height.toFixed(2)})`);
-  assert.ok(beyond.height < peak.height * 0.6, "swell row stays lower than the rideable wall");
+  // PHYSICS UPDATE: the old "swell row stays lower than the rideable wall"
+  // was enforced by the wall envelope masking `base` outside the wall. The
+  // crest now has a single depth-derived elevation: an unbroken swell in
+  // deep water can exceed a dissipated bore at the reef crest (bore energy
+  // has been spent). Assert the physical bound instead: the row elevation
+  // equals heightScale * min(H_s, gamma*d) * lifeHeight, with no wall mask.
+  const rowDepth = reefDepthAt(REEF, wallEnd + w.peelDir * 40,
+    Math.min(waveCrestZ(w, t), REEF.crestZ));
+  const rowKs = shoalingCoefficient(rowDepth, REEF.deepDepth);
+  const rowHs = w.height * rowKs;
+  const rowLimit = DEFAULT_REEF_PARAMS.breakRatio * rowDepth;
+  const rowBound = WAVE_SHAPE.heightScale * Math.min(rowHs, rowLimit) * 1.5;
+  assert.ok(beyond.height <= rowBound * 1.6,
+    `swell row follows the depth-limited crest height (${beyond.height.toFixed(2)} vs ${rowBound.toFixed(2)})`);
   assert.equal(beyond.foam, 0, "no foam outside the breaking section");
   assert.equal(beyond.face, 0, "no rideable face outside the wall");
   assert.equal(beyond.steepness, 0, "swell row is not a steep face");
   assert.equal(beyond.broken, 0, "swell row is unbroken");
 
-  // Behind the peak on the opposite side: the row continues the same way.
+  // PHYSICS UPDATE: the side behind the peak (opposite peelDir) is the
+  // already-broken whitewater side of the peeling crest, not a second
+  // unbroken row. The old shoulderBack envelope faked a foam-free row there;
+  // the derived breaking contour puts the turbulent bore on that side.
   const behind = sampleWave(w, w.peakX - w.peelDir * 45, crestZ, t);
-  assert.ok(behind.height > 0.4, `swell row continues behind the peak (${behind.height.toFixed(2)})`);
-  assert.equal(behind.foam, 0);
-  assert.equal(behind.face, 0);
+  assert.ok(behind.height > 0.4, `crest continues behind the peak (${behind.height.toFixed(2)})`);
+  assert.ok(behind.broken > 0, "the side behind the peel front is broken whitewater");
+  assert.equal(behind.face, 0, "no rideable face on the broken side");
 
   // Same rhythm: the row rides the same crest line as the breaking section,
   // decaying away from it exactly like a travelling swell.

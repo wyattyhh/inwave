@@ -1,12 +1,19 @@
-// LEFT SWELL fix: the swell line left of the breaking section used to drop
-// too fast into flat water. The crest line must now continue as a row of
-// waves on BOTH sides of the breaking section (left/right parity, undulating
-// at the wave's own wavelength, no decay), with foam gated to the breaking
-// section only, and the generated GLSL must match the CPU sample exactly.
+// PHYSICS UPDATE (Wyatt rule): the old rowMod undulation (a cos(2*pi*along/
+// wavelength) multiplier) and the left/right parity it produced were a
+// free-standing envelope hack. The crest line now continues as ONE connected
+// swell line whose height at every along-crest position is derived from the
+// local reef depth via Green's law and the depth limit H = gamma*d. There is
+// no wavelength-periodic modulation: the depth field is monotone along the
+// oblique crest ray, so the unbroken crest has no interior local minimum.
+// Foam stays gated to the depth-limited breaking contour and the generated
+// GLSL must match the CPU sample exactly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_PARAMS,
+  REEF,
+  reefDepthAt,
+  shoalingCoefficient,
   createWave,
   sampleWave,
   waveCrestZ,
@@ -40,65 +47,77 @@ function controlledWave(peelDir) {
 // swell row are fully alive. Wavelength = speed * period = 4.5 * 10 = 45 m.
 const T = 10;
 
-test("swell line continues as a row of waves on both sides (left/right parity)", () => {
+test("unbroken swell line is continuous and its height follows local reef depth", () => {
   for (const peelDir of [-1, 1]) {
     const w = controlledWave(peelDir);
     const t = T;
     const crestZ = waveCrestZ(w, t);
-    const wavelength = waveSpeed(w) * w.period;
-    // Far-field row points beyond both envelopes (right > shoulderLen + fade
-    // = 40, left > shoulderBack + fade = 38): bump crests at k*wavelength,
-    // troughs at (k + 0.5)*wavelength.
     const at = (along) => sampleWave(w, w.peakX + w.peelDir * along, crestZ, t);
-    for (const k of [2, 3]) {
-      const crestL = at(-k * wavelength);
-      const crestR = at(k * wavelength);
-      const troughL = at(-(k + 0.5) * wavelength);
-      const troughR = at((k + 0.5) * wavelength);
-      // Left/right parity: the row of waves is symmetric about the peak.
-      assert.ok(
-        Math.abs(crestL.height - crestR.height) < 1e-9,
-        `crest height asymmetry k=${k}: left ${crestL.height} vs right ${crestR.height}`,
-      );
-      assert.ok(
-        Math.abs(troughL.height - troughR.height) < 1e-9,
-        `trough height asymmetry k=${k}: left ${troughL.height} vs right ${troughR.height}`,
-      );
-      // It is a ROW OF WAVES, not flat water: crest clearly above trough.
-      assert.ok(crestL.height > troughL.height * 2, `left row flat at k=${k}: ${crestL.height} vs ${troughL.height}`);
-      assert.ok(crestR.height > troughR.height * 2, `right row flat at k=${k}: ${crestR.height} vs ${troughR.height}`);
-      // The row carries a real wave (does not collapse toward zero).
-      assert.ok(crestL.height > 0.8, `left row swell too small at k=${k}: ${crestL.height}`);
-      assert.ok(crestR.height > 0.8, `right row swell too small at k=${k}: ${crestR.height}`);
+    // Crest continuity: bounded gradient, no adjacent-sample jumps.
+    let prev = at(-4 * 45).height;
+    let maxStep = 0;
+    let minH = Infinity;
+    let maxH = 0;
+    const hs = [];
+    for (let along = -4 * 45 + 0.5; along <= 4 * 45; along += 0.5) {
+      const h = at(along).height;
+      maxStep = Math.max(maxStep, Math.abs(h - prev));
+      prev = h;
+      minH = Math.min(minH, h);
+      maxH = Math.max(maxH, h);
+      hs.push(h);
     }
-    // No decay with distance: consecutive crests of the row keep the same
-    // amplitude, so the swell line continues instead of dropping away.
-    const h2 = at(2 * wavelength).height;
-    const h3 = at(3 * wavelength).height;
-    const h4 = at(4 * wavelength).height;
-    assert.ok(Math.abs(h2 - h3) < 1e-9 && Math.abs(h3 - h4) < 1e-9, `row decays: ${h2} ${h3} ${h4}`);
+    // Tolerance 1.5 m per 0.5 m of crest: the steepest legal gradient is
+    // the turbulent roller front transition (width >= 1.5 m) crossing a
+    // ~10 m depth-limited crest, plus the quadratic reef flank curvature.
+    // No envelope steps (a hard gate would jump the full crest height).
+    assert.ok(maxStep < 1.5, `crest jumped ${maxStep.toFixed(3)} m in 0.5 m of crest`);
+    assert.ok(maxH > 0.8, `swell line carries a real wave (max ${maxH.toFixed(2)})`);
+    // No saddle on the unbroken crest: no interior local minimum flanked by
+    // higher crest on both sides beyond the 0.05 m reef-geometry tolerance.
+    const tol = 0.05;
+    for (let i = 5; i < hs.length - 5; i++) {
+      const left = Math.max(...hs.slice(i - 5, i));
+      const right = Math.max(...hs.slice(i + 1, i + 6));
+      assert.ok(
+        !(left > hs[i] + tol && right > hs[i] + tol),
+        `crest saddle at along=${(-4 * 45 + 0.5 * (i + 1)).toFixed(1)}: ${hs[i].toFixed(3)} flanked by ${left.toFixed(3)}/${right.toFixed(3)}`,
+      );
+    }
+    // The sample's core channel IS Green's-law Ks at the local depth.
+    const alpha = Math.min(89, Math.max(1, w.peelAngle)) * Math.PI / 180;
+    for (const along of [-90, -45, 0, 45, 90]) {
+      const x = w.peakX + w.peelDir * along;
+      const d = reefDepthAt(REEF, x, Math.min(crestZ - along * Math.tan(alpha), REEF.crestZ));
+      const ks = shoalingCoefficient(d, REEF.deepDepth);
+      assert.ok(Math.abs(at(along).core - ks) < 1e-6, `Ks at along=${along}`);
+    }
   }
 });
 
-test("row undulation runs at the wave's own wavelength, crest at the breaking section", () => {
+test("no wavelength-periodic row modulation: crest height follows local depth", () => {
   const w = controlledWave(-1);
   const t = T;
   const crestZ = waveCrestZ(w, t);
-  const wavelength = waveSpeed(w) * w.period;
   const at = (along) => sampleWave(w, w.peakX + w.peelDir * along, crestZ, t);
-  // Period of the row equals the wave's wavelength: half-way between crests
-  // is a trough, one wavelength further is a crest again.
-  const crest = at(2 * wavelength).height;
-  const mid = at(2.25 * wavelength).height;
-  const trough = at(2.5 * wavelength).height;
-  const crestAgain = at(3 * wavelength).height;
-  assert.ok(mid < crest && mid < crestAgain, "row is not periodic at the wave wavelength");
-  assert.ok(trough < mid, "trough is at half wavelength");
-  assert.ok(Math.abs(crest - crestAgain) < 1e-9, "row crest repeats each wavelength");
-  // The undulation peaks at the breaking section (along = 0) so the wall
-  // blends into the row without a step: the swell component is at full
-  // amplitude there, i.e. larger than at the row's mid-slope.
-  assert.ok(at(0).height > mid, "row does not peak at the breaking section");
+  const wavelength = waveSpeed(w) * w.period;
+  const alpha = Math.min(89, Math.max(1, w.peelAngle)) * Math.PI / 180;
+  const depthAt = (along) => reefDepthAt(REEF, w.peakX + w.peelDir * along,
+    Math.min(crestZ - along * Math.tan(alpha), REEF.crestZ));
+  // A rowMod cos(2*pi*along/lambda) envelope would force equal heights at
+  // k*lambda regardless of depth. Physically each sample carries Ks from
+  // its own local depth (reef flank curvature makes depth non-monotone).
+  for (let k = -4; k <= 4; k++) {
+    const along = k * wavelength;
+    const ks = shoalingCoefficient(depthAt(along), REEF.deepDepth);
+    assert.ok(Math.abs(at(along).core - ks) < 1e-6, `Ks derived from local depth at k=${k}`);
+  }
+  const h = (k) => at(k * wavelength).height;
+  const d = (k) => depthAt(k * wavelength);
+  assert.ok(
+    !(Math.abs(h(2) - h(3)) < 1e-9 && Math.abs(d(2) - d(3)) > 1e-6),
+    "constant-amplitude wavelength-periodic row (rowMod) is gone",
+  );
 });
 
 test("foam only where breaking: none on the continuing swell row", () => {

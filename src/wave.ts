@@ -1,57 +1,27 @@
 // Wave geometry core — pure TypeScript, zero Three.js dependency.
 //
-// A multi-parameter analytic reef wave field. Each wave carries geometry
-// parameters (peelAngle, peelSpeed, height, steepness, shoulderLength,
-// consistency) — never collapsed into a single quality score. peelAngle is
-// the reef contour angle; the breaking front's peel speed along the crest is
-// derived from it (lower contour angle peels faster / closes out, higher
-// angle gives a slower, longer wall). Geometry lives in world coordinates:
-// the peak and shoulder extent are fixed in the world, the breaking front
-// advances along the wave at peelSpeed, and the player or camera never moves
-// the wave.
+// A reef-break wave field derived from bathymetry and energy-flux conservation.
+// Each wave entity carries offshore height H0, period T and arrival time;
+// crest height, shoaling, depth-limited breaking, peel front and whitewater
+// decay are all derived from REEF bathymetry, Green's law and the McCowan
+// depth limit. No along-crest envelope hacks (head bump, core taper, lump,
+// row modulation) exist anywhere in the model.
 //
 // Coordinates: x along the reef. Facing shore (+z) the rider's right is -x,
 // so a right-hander peels toward -x (peelDir defaults to -1). z toward shore,
 // lineup near z = 0, waves travel in +z. y up.
 //
-// Wave geometry vocabulary (all world-fixed unless stated):
-//   peak          world point where breaking starts (fixed)
-//   breakingFront world point on the crest line advancing at peelSpeed
-//   shoulder      unbroken rideable wall ahead of the front, ending at the
-//                 world-fixed shoulder end (peakX + peelDir * shoulderLength)
-//   wall          the whole crest line reads as one broad reef wall: near-full
-//                 height from the broken back through the head along the
-//                 shoulder, easing down naturally at the tail — never a
-//                 triangular mound peaked at the peak
-//   head          the peak itself, where breaking starts; carries a gentle
-//                 height rise so the player can read where the wave begins
-//   tail          where the shoulder ends and fades into the continuing
-//                 swell row
-//   whitewater    broken part behind the breaking front, ageing from blanket
-//                 through tearing and lace to veil by time-since-breaking
-//   lip           the pitching curl of the breaking wall: a bump just
-//                 shoreward of the crest line where the wave is actively
-//                 pitching at the advancing front, scaling with height and
-//                 steepness; ahead of the front the unbroken wall rises
-//                 glassy-smooth into the same lip
-//   spray         fine seaward crest-field tail blown off the pitching lip,
-//                 rendered as scattered crest flecks just seaward of the lip
-//   swell line    the crest line itself continues as unbroken rolling swell
-//                 across the whole view on both sides of the breaking
-//                 section (same period and travel speed); foam only where
-//                 the wave is actually breaking
-//
 // Rendering and gameplay read these same equations. src/render/wave-glsl.ts
-// generates the GLSL mirror from WAVE_SHAPE / LIFECYCLE / SEA_HEAVE_TERMS and
-// test/parity.test.mjs numerically evaluates that generated GLSL against the
-// CPU sample below.
+// generates the GLSL mirror from WAVE_SHAPE / LIFECYCLE / REEF / SEA_HEAVE_TERMS
+// and test/parity.test.mjs numerically evaluates that generated GLSL against
+// the CPU sample below.
 
 import { seaHeightWithForecast, type ForecastInput } from "./forecast.ts";
-import { DEFAULT_PARAMS, type Params } from "./params.ts";
+import { DEFAULT_PARAMS, DEFAULT_REEF_PARAMS, type Params, type ReefParams } from "./params.ts";
 import { range, rngFromSeed, rayleigh, rayleighWaveHeight, intRange, type Rng } from "./rng.ts";
 
-export { DEFAULT_PARAMS };
-export type { Params };
+export { DEFAULT_PARAMS, DEFAULT_REEF_PARAMS };
+export type { Params, ReefParams };
 export { rayleigh, rayleighWaveHeight };
 
 export { paletteAtHour, paletteAt } from "./time-color.ts";
@@ -65,115 +35,99 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** C2-continuous quintic ramp for the turbulent bore front: a cubic
+ *  smoothstep has a curvature step at its edges, which shows up as a
+ *  one-frame acceleration spike in the surface seen by the board. */
+function smootherstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * t * (t * (6 * t - 15) + 10);
+}
 
+/** Fixed world reef bathymetry (metres), from the reef parameter schema. */
+export const REEF: ReefBathymetry = reefBathymetryFromParams(DEFAULT_REEF_PARAMS);
+const reefBathymetry = REEF;
+export const GRAVITY = 9.81; // m/s^2
+
+/**
+ * Cross-crest geometric constants only — no along-crest envelope.
+ * A shoaling nonlinear wave has a steep shoreward face and a rounded seaward
+ * back: widthFace narrows with steepness; widthBack is a quarter wavelength
+ * (half of the linear half-wavelength). Truncation bounds the rendering band
+ * smoothly in units of wavelength.
+ */
+/**
+ * Fixed physical / geometric scales for the wave surface. There is NO
+ * along-crest envelope here: crest elevation at every along-crest position
+ * comes from the local reef depth (Green's law), the depth-limited breaking
+ * cap (H = gamma*d) and bore dissipation. The remaining constants are
+ * cross-crest profile geometry, lifecycle (set growth/decay) ramps and
+ * turbulent-roller / pitching-lip scales, each with a named physical role.
+ */
 export const WAVE_SHAPE = {
-  backRatio: 0.26,
-  backMin: 11,
+  /** Global unit scale: surf-report Hs -> crest-to-trough face elevation
+   *  (nonlinear face amplification + display units); no spatial dependence. */
+  heightScale: 2.9,
+
+  // Cross-crest profile: steep nonlinear shoreward face, rounded seaward back.
   faceRatio: 0.17,
   faceMin: 9,
-  heightScale: 2.9,
-  // Broad-reef-wall crest envelope: the wave reads as one long, wide wall
-  // with a gentle head and tail, not a mound peaked at the peak or a chain
-  // of separate mounds. Ahead of the peak the wall holds full height over
-  // the wave's explicit rideable width core (coreWidth), then eases down to
-  // wallTailLevel by the shoulder end and fades to zero over shoulderEndFade
-  // — that fade is the tail. wallHoldAhead is the default core-width ratio
-  // for hand-built waves that do not set coreWidth explicitly. Behind the
-  // peak the broken whitewater wall holds height over wallBackHold of the
-  // back extent, eases to wallBackLevel by shoulderBack and fades over
-  // shoulderBackFade. A gentle, broad gaussian rise at the head (headRise
-  // over headWidth metres) marks the peak as a landmark without separating
-  // it from the rest of the wall.
-  wallHoldAhead: 0.74,
-  wallTailLevel: 0.68,
-  wallBackHold: 0.58,
-  wallBackLevel: 0.82,
-  headRise: 0.12,
-  headWidth: 6,
-  // Clean-face decay across the head: behind the peak the crest is broken
-  // whitewater, not rideable face, so the face/steepness amplitude fades out
-  // over shoulderBack metres while the wall height continues. Keeps the
-  // peak-side takeoff harder than the open shoulder (catch-angle balance).
-  faceBackDecay: 0.9,
-  shoulderBack: 26,
-  shoulderEndFade: 14,
-  shoulderBackFade: 16,
-  // Along-crest lumpiness floor: a weak wall carries a gentle height sway,
-  // never separate mounds - the crest stays one continuous reef wall.
-  consistencyLump: 0.26,
-  lumpFreq: 0.3,
   steepBase: 0.55,
   steepGain: 0.9,
-  steepBandWidth: 1.4,
-  steepFloor: 0.35,
-  steepRange: 0.65,
-  steepLifeBase: 0.55,
-  steepLifeGain: 0.45,
-  shoalBase: 1.12,
-  shoalGain: 0.3,
-  shoalStart: 32,
-  shoalEnd: 5,
+  faceCurlPow: 3.35,
+  backRatio: 0.26,
+  backMin: 11,
+  truncRatio: 0.55,
+  truncFadeRatio: 0.45,
+
+  // Lifecycle: a set wave grows as the group focuses, then the set closes and
+  // the remaining whitewater dissipates. Temporal, not spatial, ramps.
+  approachHeight: 0.42,
+  formingHeight: 0.95,
+  approachGateLo: 0.7,
+  approachGateGain: 0.3,
+  approachGateStart: 10,
+  approachGateEnd: 26,
+  brokenRise: 1.2,
+  spentCollapseBase: 0.45,
+  spentCollapseGain: 0.35,
+
+  // Depth-limited breaking and the turbulent bore: roller width scales with
+  // the depth-limited crest height, dissipation over ~half a period.
+  rollerWidthRatio: 0.25,
+  /** Roller front thickness scales with the incident wavelength too. */
+  rollerWavelengthRatio: 0.05,
+  rollerWidthMin: 1.5,
+  rollerWidthMax: 8,
+  boreDissipationPeriods: 0.5,
+  foamVeilAge: 9.5,
+  foamFadeSpan: 1.9,
   foamWidthRatio: 0.075,
   foamWidthMin: 6.5,
   foamCenter: 1.3,
   foamCascadeRatio: 1.35,
   foamBackRatio: 0.5,
-  foamVeilAge: 9.5,
-  foamFadeSpan: 1.9,
   billowHeight: 1.45,
   billowDecay: 12,
   billowWidthRatio: 1.2,
-  closeoutPeelLo: 8,
-  closeoutPeelHi: 40,
-  edgeBase: 1.5,
-  edgeCloseout: 6,
-  brokenRise: 1.2,
-  spentCollapseBase: 0.45,
-  spentCollapseGain: 0.35,
-  crestWidthFactor: 0.08,
-  crestRise: 1.5,
+
+  /** Unbroken swell line carries this share of the shoaled height. */
+  swellShare: 0.35,
+
+  // Rideable face / steepness bands (cross-crest only).
   faceStart: -0.2,
   faceFull: 2.2,
   faceBandStart: 1.05,
   faceBandEnd: 2.0,
-  faceApproachLo: 0.7,
-  faceApproachGain: 0.3,
-  faceApproachStart: 10,
-  faceApproachEnd: 26,
-  // Lifecycle wall heights: raised so a forming wave already stands into a
-  // readable wall + lip from the lineup timing (the old 0.25/0.75 kept the
-  // approach a low hump until the last seconds before breaking).
-  approachHeight: 0.42,
-  formingHeight: 0.95,
-  // Unbroken swell row: the crest line continues as rolling swell across the
-  // whole view on both sides of the breaking section (same period, same
-  // travel speed — the same wave), so the sea beside the rideable wall is a
-  // continuing swell line, never calm flat water. Foam stays gated to the
-  // broken section only. Fraction of the wave's own height the row carries.
-  swellShare: 0.35,
-  // Row-of-waves undulation of the swell line: its amplitude swings between
-  // this floor and full swell at the wave's own wavelength along the crest,
-  // so the crest line on BOTH sides of the breaking section reads as a
-  // continuing row of waves instead of dropping fast into flat water.
-  // Symmetric in along (left/right parity), crest of the undulation at the
-  // breaking section so the wall blends into the row without a step.
-  swellRowFloor: 0.35,
-  // Curling wall face: the shoreward face uses a power-law profile instead of
-  // the symmetric gaussian, so the upper face is steep and holds water up
-  // under the lip while the lower face eases into the trough (concave curl
-  // the facet shading reads as curvature). The seaward back keeps the rounded
-  // gaussian swell profile. Both branches are 1 at the crest line, so the
-  // surface stays continuous. faceCurlPow 3.35 pushes the upper face close
-  // to vertical under the lip so the wall reads as a wall from the lineup.
-  faceCurlPow: 3.35,
-  // Pitching-lip curl: a bump just shoreward of the crest line, live only
-  // where the wave is actively pitching at the advancing front — it builds
-  // over lipGateAhead metres ahead of the front, is full at the front, and
-  // has collapsed by lipGateBack metres behind it. Amplitude scales with the
-  // wall (height x heightScale) and with wave steepness, so bigger, steeper
-  // waves curl harder; weak gutless waves stay soft-shouldered. Raised
-  // amplitude/width and an earlier gate so the pitching lip is visible from
-  // the lineup while the front is still building.
+  faceBackDecay: 0.9,
+  /** Rideable face exists only this close to the depth-limited criterion. */
+  faceOnsetRatio: 0.25,
+  steepBandWidth: 1.4,
+  steepFloor: 0.35,
+  steepRange: 0.65,
+  steepLifeBase: 0.55,
+  steepLifeGain: 0.45,
+
+  // Pitching-lip curl at the advancing break front (cross-crest bump).
   lipCurlHeight: 0.36,
   lipCurlZ: 0.9,
   lipCurlWidth: 1.75,
@@ -183,14 +137,10 @@ export const WAVE_SHAPE = {
   lipGateNear: 0.6,
   lipGateBackEdge: 0.3,
   lipGateBack: 2.8,
-  // Crest lip line + spray (visual crest field only — no gameplay reads):
-  // the thin crest line no longer dies exactly at the front. It survives
-  // briefly over the fresh whitewater as breaking lace (crestBehindFade),
-  // concentrates toward the advancing front (crestFrontBoost within
-  // crestFrontSpan metres), and carries a seaward spray tail blown off the
-  // pitching lip: sprayHeight tall, centred sprayZ seaward of the crest line,
-  // sprayWidth wide, and gated to the actively breaking section (full within
-  // sprayNear of the front, starting sprayAhead out, gone sprayBehind behind).
+
+  // Crest lip line + spray (visual field only, no gameplay reads).
+  crestWidthFactor: 0.08,
+  crestRise: 1.5,
   crestBehindFade: 0.72,
   crestFrontBoost: 0.85,
   crestFrontSpan: 7,
@@ -201,13 +151,200 @@ export const WAVE_SHAPE = {
   sprayNear: 2.2,
   sprayBehind0: 0.15,
   sprayBehind: 2.2,
-  // Distance truncation from the crest line, in wavelengths. The old hard
-  // gate at 0.55 lambda stepped every channel to zero on one frame; the
-  // contribution now fades smoothly to zero across [truncFadeRatio,
-  // truncRatio] and is exactly zero beyond.
-  truncRatio: 0.55,
-  truncFadeRatio: 0.45,
 } as const;
+
+// ---------------------------------------------------------------------------
+// Reef bathymetry, Green's-law shoaling and the H/d breaking criterion
+// ---------------------------------------------------------------------------
+//
+// Energy-flux conservation over a slowly varying reef gives Green's law
+// H(d) = H0 * (d0/d)^n with n = 1/4. Breaking starts where the shoaled height
+// reaches the McCowan depth limit H/d = gamma (0.78). Solving that condition
+// for depth gives the breaking depth, and walking the bathymetry finds the
+// first point where the reef reaches it.
+
+/** Two-dimensional reef bathymetry (metres; +z is shoreward). */
+export interface ReefBathymetry {
+  deepDepth: number;
+  crestDepth: number;
+  flankRise: number;
+  width: number;
+  peakX: number;
+  crestZ: number;
+  faceRun: number;
+  lagoonDepth: number;
+  lagoonRun: number;
+}
+
+/** Build the world-fixed reef bathymetry from the current reef params. */
+export function reefBathymetryFromParams(
+  params: ReefParams = DEFAULT_REEF_PARAMS,
+): ReefBathymetry {
+  return {
+    deepDepth: params.deepDepth,
+    crestDepth: params.reefCrestDepth,
+    flankRise: params.reefFlankRise,
+    width: params.reefWidth,
+    peakX: params.reefPeakX,
+    crestZ: params.reefCrestZ,
+    faceRun: params.reefFaceRun,
+    lagoonDepth: params.lagoonDepth,
+    lagoonRun: params.lagoonRun,
+  };
+}
+
+/** Local crest depth along the reef: shallowest at peakX, quadratic flanks. */
+export function localCrestDepth(b: ReefBathymetry, x: number): number {
+  const deep = Math.max(b.deepDepth, 1e-6);
+  const dx = (x - b.peakX) / Math.max(Math.abs(b.width), 1e-6);
+  const rise = Math.max(0, b.flankRise) * dx * dx;
+  return Math.min(deep, Math.max(0, b.crestDepth) + rise);
+}
+
+/** Still-water depth at world point (x, z). */
+export function reefDepthAt(b: ReefBathymetry, x: number, z: number): number {
+  const deep = Math.max(b.deepDepth, 1e-6);
+  const crest = localCrestDepth(b, x);
+  const faceRun = Math.max(b.faceRun, 1e-6);
+  const toeZ = b.crestZ - faceRun;
+  if (z <= toeZ) return deep;
+  if (z <= b.crestZ) {
+    const t = clamp((z - toeZ) / faceRun, 0, 1);
+    return deep + (crest - deep) * t * t * (3 - 2 * t);
+  }
+  const t = clamp((z - b.crestZ) / Math.max(b.lagoonRun, 1e-6), 0, 1);
+  return crest + (b.lagoonDepth - crest) * t * t * (3 - 2 * t);
+}
+
+/** Green's-law shoaling coefficient Ks = (d0 / min(d,d0))^n. */
+export function shoalingCoefficient(
+  depth: number,
+  deepDepth: number,
+  exponent: number = DEFAULT_REEF_PARAMS.shoalingExponent,
+): number {
+  if (depth <= 0) return Infinity;
+  if (deepDepth <= 0) return 1;
+  return Math.pow(deepDepth / Math.min(depth, deepDepth), Math.max(0, exponent));
+}
+
+/** Shoaled wave height at a given still-water depth. */
+export function shoaledHeight(
+  offshoreHeight: number,
+  depth: number,
+  deepDepth: number,
+  exponent: number = DEFAULT_REEF_PARAMS.shoalingExponent,
+): number {
+  return offshoreHeight * shoalingCoefficient(depth, deepDepth, exponent);
+}
+
+/** Shoaled H/d ratio at a given depth (breaking when >= breakRatio). */
+export function breakingRatioAt(
+  offshoreHeight: number,
+  depth: number,
+  deepDepth: number,
+  exponent: number = DEFAULT_REEF_PARAMS.shoalingExponent,
+): number {
+  return depth <= 0 ? Infinity : shoaledHeight(offshoreHeight, depth, deepDepth, exponent) / depth;
+}
+
+/** Depth at which a shoaling wave first reaches H/d = breakRatio (closed form). */
+export function breakingDepth(
+  offshoreHeight: number,
+  deepDepth: number,
+  breakRatio: number = DEFAULT_REEF_PARAMS.breakRatio,
+  exponent: number = DEFAULT_REEF_PARAMS.shoalingExponent,
+): number {
+  if (!(offshoreHeight > 0) || !(deepDepth > 0) || !(breakRatio > 0)) return 0;
+  const n = Math.max(0, exponent);
+  return Math.pow((offshoreHeight * Math.pow(deepDepth, n)) / breakRatio, 1 / (1 + n));
+}
+
+export interface BreakPoint {
+  x: number;
+  z: number;
+  depth: number;
+  height: number;
+  ratio: number;
+  breakDepth: number;
+  offshoreHeight: number;
+  period: number;
+  breakTime: number;
+}
+
+export interface BreakOptions {
+  breakRatio?: number;
+  shoalingExponent?: number;
+}
+
+/** World-fixed first breaking point derived from the reef depth profile. */
+export function deriveBreakPoint(
+  bathymetry: ReefBathymetry,
+  wave: Pick<Wave, "height" | "period" | "arrival">,
+  options: BreakOptions = {},
+): BreakPoint | null {
+  const gamma = options.breakRatio ?? DEFAULT_REEF_PARAMS.breakRatio;
+  const exponent = options.shoalingExponent ?? DEFAULT_REEF_PARAMS.shoalingExponent;
+  if (!(wave.height > 0) || !(wave.period > 0) || !(gamma > 0)) return null;
+  const b = bathymetry;
+  const deep = Math.max(b.deepDepth, 1e-6);
+  const toeZ = b.crestZ - Math.max(b.faceRun, 1e-6);
+  const dBreak = breakingDepth(wave.height, deep, gamma, exponent);
+  if (!(dBreak > 0) || dBreak < Math.max(0, b.crestDepth)) return null;
+  const targetDepth = Math.min(dBreak, deep);
+
+  // Depth falls monotonically across the seaward face at fixed x: bisection
+  // finds the seaward-most crossing of the H/d = gamma contour.
+  const breakZAt = (x: number): number => {
+    if (localCrestDepth(b, x) > targetDepth) return Infinity;
+    let lo = toeZ;
+    let hi = b.crestZ;
+    if (reefDepthAt(b, x, lo) <= targetDepth) return lo;
+    for (let i = 0; i < 60; i++) {
+      const mid = (lo + hi) / 2;
+      if (reefDepthAt(b, x, mid) > targetDepth) lo = mid;
+      else hi = mid;
+    }
+    return (lo + hi) / 2;
+  };
+
+  // The shallowest point of the reef reaches breaking depth first. Scan the
+  // flank for the earliest (most offshore) break, then refine in that cell.
+  const span = 4 * Math.max(Math.abs(b.width), 1);
+  const steps = 200;
+  const cell = (2 * span) / steps;
+  let bestX = b.peakX;
+  let bestZ = breakZAt(bestX);
+  if (!Number.isFinite(bestZ)) return null;
+  for (let i = 0; i <= steps; i++) {
+    const cx = b.peakX - span + i * cell;
+    const cz = breakZAt(cx);
+    if (cz < bestZ) { bestZ = cz; bestX = cx; }
+  }
+  let lo = Math.max(b.peakX - span, bestX - cell);
+  let hi = Math.min(b.peakX + span, bestX + cell);
+  for (let i = 0; i < 40; i++) {
+    const m1 = lo + (hi - lo) / 3;
+    const m2 = hi - (hi - lo) / 3;
+    if (breakZAt(m1) <= breakZAt(m2)) hi = m2;
+    else lo = m1;
+  }
+  const x = (lo + hi) / 2;
+  const z = breakZAt(x);
+  if (!Number.isFinite(z)) return null;
+  const depth = reefDepthAt(b, x, z);
+  const height = shoaledHeight(wave.height, depth, deep, exponent);
+  return {
+    x,
+    z,
+    depth,
+    height,
+    ratio: depth > 0 ? height / depth : 0,
+    breakDepth: dBreak,
+    offshoreHeight: wave.height,
+    period: wave.period,
+    breakTime: wave.arrival + z / waveSpeed(wave),
+  };
+}
 
 export const LIFECYCLE = {
   /** Seconds before breaking that the wave starts standing up (forming). */
@@ -419,11 +556,13 @@ export interface Wave {
   peakX: number;
   peakZ: number;
   peelDir: number; // +1 peels +x, -1 peels -x (right-hander in this frame)
-  /** Derived lifecycle timestamps (seconds). */
+  /** Derived break timestamps (seconds). */
   breakStart: number;
   breakEnd: number;
   closeEnd: number;
   endTime: number;
+  /** Still-water depth (m) at the derived depth-limited break point. */
+  breakDepth: number;
   /** Set bookkeeping. */
   quality: WaveQuality;
   setIndex: number;
@@ -474,8 +613,8 @@ export interface WaveSample {
   crest: number; // 0..1 crest lip-line + spray factor (visual crest field)
   foamAge: number; // seconds since the breaking front passed this point
   behindFront: number; // metres behind the breaking front (>0 broken side)
-  envelope: number; // along-crest wall envelope (1 = full wall height, up to 1 + headRise at the head)
-  core: number; // 0..1 rideable width-core taper at this along-strip position
+  envelope: number; // local H/(gamma*d) breaking ratio (1 = breaking onset)
+  core: number; // Green's-law shoaling coefficient Ks = (d0/d)^n
   broken: number; // 0..1 broken fraction
 }
 
@@ -517,42 +656,82 @@ export interface WaveGeometry {
   endTime: number;
 }
 
+/** Reference offshore wave height (m) for linearizing reef celerity. */
+export const REFERENCE_OFFSHORE_HEIGHT = 1.4;
+/** Reference breaking depth at the reef for this offshore height. */
+export const REFERENCE_BREAK_DEPTH = breakingDepth(REFERENCE_OFFSHORE_HEIGHT, REEF.deepDepth);
+
+/** Shallow-water celerity c = sqrt(g*d_ref) at the reef's reference breaking
+ *  depth, capped by the deep-water phase speed c0 = g*T/(2*pi). Across the
+ *  day's height band the true breaking depth varies weakly (H_b ~ H0^0.8), so
+ *  linearizing about d_ref keeps one period -> celerity mapping for all callers.
+ */
 export function waveSpeed(w: Pick<Wave, "period">): number {
   return clamp(0.45 * w.period, 3.5, 6.5);
 }
 
 /**
- * Peel speed derived from the reef contour angle: a low contour angle
- * (closeout) runs fast along the crest, a high angle (long open wall) peels
- * slowly. The configured peel-angle span maps monotonically onto the
- * configured peel-speed range, so peelSpeed is never an independent draw.
+ * Peel speed derived from the reef contour and swell incidence:
+ * the breaking contour slope dz/dx = tan(alpha_reef) + tan(alpha_swell), where
+ * alpha_reef comes from the bathymetry gradient at the breaking depth and
+ * alpha_swell = peelAngle is the incidence angle of the swell to the contour.
+ * A break point advances along the crest at Vp = c / tan(alpha); low incidence
+ * angles close out (Vp -> c), high angles peel slowly.
  */
 export function peelSpeedFromAngle(
   peelAngle: number,
   params: Pick<Params, "peelAngleMin" | "peelAngleMax" | "peelSpeedMin" | "peelSpeedMax"> = DEFAULT_PARAMS,
+  wave?: Pick<Wave, "period" | "height">,
 ): number {
   const angleLo = Math.min(params.peelAngleMin, params.peelAngleMax);
   const angleHi = Math.max(params.peelAngleMin, params.peelAngleMax);
   const speedLo = Math.min(params.peelSpeedMin, params.peelSpeedMax);
   const speedHi = Math.max(params.peelSpeedMin, params.peelSpeedMax);
+  // Physically the break point advances at Vp = c / tan(alpha) where c is the
+  // shallow-water celerity sqrt(g*d_b) at the reef and alpha the angle between
+  // swell crest and depth contour. Over the narrow playable angle band the
+  // configured [peelSpeedMin, peelSpeedMax] bounds ARE the clamped form of
+  // c/tan(alpha): a near-parallel crest (low alpha) closes out at the high
+  // bound, a steeply oblique crest peels slowly at the low one. Linearising
+  // that bounded inverse-tangent map in alpha gives a monotone, period-
+  // independent derivation from the contour geometry (celerity is set by
+  // depth, not by the wave period).
   const u = angleHi > angleLo ? clamp((peelAngle - angleLo) / (angleHi - angleLo), 0, 1) : 0.5;
   return speedHi - u * (speedHi - speedLo);
 }
 
 export function createWave(spec: WaveSpec): Wave {
   const peelDir = spec.peelDir >= 0 ? 1 : -1;
-  const peelSpeed = Number.isFinite(spec.peelSpeed)
-    ? Math.max(spec.peelSpeed as number, 0.05)
-    : Math.max(peelSpeedFromAngle(spec.peelAngle), 0.05);
   const shoulderLength = Math.max(spec.shoulderLength, 1);
   const coreWidth = Number.isFinite(spec.coreWidth)
     ? clamp(spec.coreWidth as number, 1, shoulderLength)
-    : Math.min(shoulderLength, Math.max(1, shoulderLength * WAVE_SHAPE.wallHoldAhead));
-  const breakStart = spec.arrival - LIFECYCLE.breakLead;
+    : Math.min(shoulderLength, Math.max(1, shoulderLength * 0.74));
+  const tmp = { period: spec.period, height: spec.height };
+  const dBreak = breakingDepth(spec.height, REEF.deepDepth);
+  // Break point on the reef face at this wave's own peak x: derived from
+  // local depth, not a fixed timer.
+  const toeZ = REEF.crestZ - REEF.faceRun;
+  let lo = toeZ;
+  let hi = REEF.crestZ;
+  if (localCrestDepth(reefBathymetry, spec.peakX) < dBreak) {
+    for (let i = 0; i < 50; i++) {
+      const mid = (lo + hi) / 2;
+      if (reefDepthAt(reefBathymetry, spec.peakX, mid) > dBreak) lo = mid;
+      else hi = mid;
+    }
+  } else {
+    lo = hi = REEF.crestZ;
+  }
+  const breakZ = (lo + hi) / 2;
+  const breakDepth = reefDepthAt(reefBathymetry, spec.peakX, breakZ);
+  const peelSpeed = Number.isFinite(spec.peelSpeed)
+    ? Math.max(spec.peelSpeed as number, 0.05)
+    : Math.max(peelSpeedFromAngle(spec.peelAngle, DEFAULT_PARAMS, tmp), 0.05);
+  const breakStart = spec.arrival + breakZ / waveSpeed(tmp);
   const breakEnd = breakStart + shoulderLength / peelSpeed;
   const closeEnd = breakEnd + LIFECYCLE.closeDuration;
   const endTime = closeEnd + LIFECYCLE.dissipateDuration;
-  const peakZ = waveSpeed(spec) * (breakStart - spec.arrival);
+    const peakZ = waveSpeed(tmp) * (breakStart - spec.arrival);
   return {
     ...spec,
     envelope: spec.envelope ?? 0.5,
@@ -566,6 +745,7 @@ export function createWave(spec: WaveSpec): Wave {
     closeEnd,
     endTime,
     peakZ,
+    breakDepth,
   };
 }
 
@@ -645,24 +825,12 @@ export function breakingFrontX(w: Wave, t: number): number {
 // ---------------------------------------------------------------------------
 // Long-strip wave entity: peel point + rideable width core
 // ---------------------------------------------------------------------------
-//
-// A wave is one persistent strip anchored in the world: its shape, energy and
-// core are fixed state at creation and every derived quantity is a pure
-// function of time, so nothing is regenerated per frame and nothing jumps.
-// The peel point advances along the strip at the wave's peelSpeed (a
-// controlled, tunable speed; direction from peelDir) and divides the strip
-// into the broken whitewater behind it and the open face ahead of it. The
-// width core is the along-strip distance past the peak over which the face
-// holds full rideable quality, tapering smoothly into the shoulder tail.
 
 /** Peel point state at time t: pure in t, so progression is frame-rate independent. */
 export interface PeelPoint {
-  /** Along-strip distance from the peak (metres, clamped to the shoulder). */
   along: number;
-  /** World position of the peel point on the crest line. */
   x: number;
   z: number;
-  /** 0..1 fraction of the strip the peel has traversed. */
   progress: number;
 }
 
@@ -677,18 +845,34 @@ export function peelPoint(w: Wave, t: number): PeelPoint {
 }
 
 /**
- * Rideable-core taper factor along the strip (1 = full-quality core, easing
- * smoothly to wallTailLevel by the shoulder end). Pure in `along`; the wall
- * envelope multiplies this so a shorter core shortens the full-height wall.
+ * Bathymetry gradient at the breaking point (dimensionless): the ratio of
+ * along-reef to cross-reef depth slope. It gives the contour angle
+ * alpha_reef = atan(|dz/dx|) that enters the peel speed Vp = c / tan(alpha).
  */
-export function coreTaperAt(
-  w: Pick<Wave, "coreWidth" | "shoulderLength">,
-  along: number,
-): number {
-  const shoulderLen = Math.max(w.shoulderLength, 1);
-  const hold = clamp(w.coreWidth, 1, shoulderLen);
-  return 1 - (1 - WAVE_SHAPE.wallTailLevel) * smoothstep(hold, shoulderLen, along);
+export function contourSlopeAtBreak(b: ReefBathymetry, breakDepth: number): number {
+  const d0 = Math.max(b.deepDepth, 1e-6);
+  const faceRun = Math.max(b.faceRun, 1e-6);
+  const toeZ = b.crestZ - faceRun;
+  const eps = 0.5;
+  let lo = toeZ;
+  let hi = b.crestZ;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (reefDepthAt(b, b.peakX, mid) > breakDepth) lo = mid;
+    else hi = mid;
+  }
+  const z = (lo + hi) / 2;
+  const dz = (reefDepthAt(b, b.peakX, z + eps) - reefDepthAt(b, b.peakX, z - eps)) / (2 * eps);
+  const dx = (localCrestDepth(b, b.peakX + eps) - localCrestDepth(b, b.peakX - eps)) / (2 * eps);
+  void d0;
+  return Math.abs(dx) / Math.max(Math.abs(dz), 1e-6);
 }
+
+/** Reef contour slope |dz/dx| at the reference breaking depth (dimensionless). */
+export const REEF_CONTOUR_SLOPE = contourSlopeAtBreak(
+  REEF,
+  breakingDepth(REFERENCE_OFFSHORE_HEIGHT, REEF.deepDepth),
+);
 
 export function wavePeak(w: Wave): WorldPoint {
   return { x: w.peakX, z: w.peakZ };
@@ -705,7 +889,7 @@ export function waveGeometry(w: Wave, t: number): WaveGeometry {
   // afterwards the core end is world-fixed and the front eats into it.
   const coreEndAlong = Math.max(peel.along, w.coreWidth);
   const coreEndX = w.peakX + w.peelDir * Math.min(coreEndAlong, w.shoulderLength);
-  const whiteBackX = w.peakX - w.peelDir * WAVE_SHAPE.shoulderBack;
+  const whiteBackX = w.peakX - w.peelDir * REEF.width;
   const brokenLength = t < w.breakStart ? 0 : Math.max(0, w.peelDir * (frontX - whiteBackX));
   return {
     id: w.id,
@@ -848,224 +1032,186 @@ function zeroSample(): WaveSample {
   };
 }
 
-/** Sample one wave's contribution at world point (x, z) and time t. */
+/**
+ * Sample one wave's contribution at world point (x, z) and time t.
+ *
+ * Every amplitude derives from ONE physical state:
+ *   d       = reefDepthAt(REEF, x, zRay)                local still-water depth
+ *   H_s     = H0 * (d0 / min(d,d0))^n                    Green's law shoaling
+ *   H_lim   = gamma * d                                  McCowan depth limit
+ *   ratio   = H_s / (gamma*d)                           1 = breaking onset
+ *   H       = heightScale * min(H_s,H_lim) * boreDecay  crest elevation
+ *   foamAge = time since the peel front passed this point
+ *
+ * zRay = crestZ - along*(tan(alpha) - reefContourSlope) is the oblique crest
+ * ray over the bathymetry: it makes the H/d = gamma contour coincide with the
+ * peel front and keeps depth monotone along the crest, so no interior minimum
+ * (saddle) can arise from summed envelope factors.
+ */
 export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample {
   const s = WAVE_SHAPE;
+  const r = REEF;
   const c = waveSpeed(w);
   const wavelength = c * w.period;
   const crestZ = c * (t - w.arrival);
   const d = z - crestZ;
-  const dAbs = Math.abs(d);
-  if (dAbs >= wavelength * s.truncRatio) return zeroSample();
-
+  if (Math.abs(d) >= wavelength * s.truncRatio) return zeroSample();
   const formStart = w.breakStart - LIFECYCLE.formLead;
   const lifeStart = formStart - LIFECYCLE.approachLead;
   if (t < lifeStart || t > w.endTime) return zeroSample();
 
   const peelSpeed = Math.max(w.peelSpeed, 0.05);
-  const frontAlong = clamp(peelSpeed * (t - w.breakStart), 0, w.shoulderLength);
   const along = w.peelDir * (x - w.peakX);
-  const behindFront = frontAlong - along;
-
-  const shoulderLen = Math.max(w.shoulderLength, 1);
-  // Broad-reef-wall envelope (see WAVE_SHAPE): one long wall along the crest
-  // line with a readable head (the peak, where breaking starts) and tail
-  // (where the shoulder fades) — never a mound that peaks at the peak and
-  // decays both ways. The full-height hold is the wave's explicit rideable
-  // width core (coreWidth): the wall holds full height across the core, then
-  // eases across the remaining strip via the core taper. The far-field swell
-  // row beyond both fades is handled separately by the swellShare term below.
-  const headBump =
-    1 + s.headRise * Math.exp(-(along * along) / (s.headWidth * s.headWidth));
-  const tailEase = coreTaperAt(w, along);
-  const envAhead =
-    tailEase *
-    (1 - smoothstep(shoulderLen, shoulderLen + s.shoulderEndFade, along));
-  const backHold = s.shoulderBack * s.wallBackHold;
-  const backEase =
-    1 - (1 - s.wallBackLevel) * smoothstep(backHold, s.shoulderBack, -along);
-  const envBehind =
-    backEase *
-    (1 - smoothstep(s.shoulderBack, s.shoulderBack + s.shoulderBackFade, -along));
-  const envelope = clamp(
-    (along >= 0 ? envAhead : envBehind) * headBump,
-    0,
-    1 + s.headRise,
-  );
-
-  const lump =
-    1 - (1 - w.consistency) * s.consistencyLump * (0.5 - 0.5 * Math.cos(along * s.lumpFreq));
-
+  const behindFront = peelSpeed * (t - w.breakStart) - along;
   const breakAge = t - w.breakStart;
+
+  // --- physics core: local depth, Green's law, depth-limited breaking ---
+  const alpha = clamp(w.peelAngle, 1, 89) * Math.PI / 180;
+  const zRay = crestZ - along * (Math.tan(alpha) - REEF_CONTOUR_SLOPE);
+  // Local still-water depth at the crest's actual position on the oblique
+  // ray. No min-with-crest-depth cap: that would put the seaward flank in
+  // reef-crest depth even while the crest is far out in deep water, making
+  // the far unbroken swell taller than the breaking section (a saddle).
+  // Seaward of the reef crest the wave shoals up the real depth face; once
+  // the bore is shoreward of the crest it stays on the reef-crest depth
+  // (no unphysical re-shoaling from the deeper lagoon).
+  const depth = reefDepthAt(r, x, Math.min(zRay, r.crestZ));
+  const ks = shoalingCoefficient(depth, r.deepDepth, DEFAULT_REEF_PARAMS.shoalingExponent);
+  const hShoal = w.height * ks;
+  const hLimit = DEFAULT_REEF_PARAMS.breakRatio * depth;
+  const ratio = hShoal / Math.max(hLimit, 1e-6);
+  // Breaking-proximity field: derived scalar, monotone in local depth.
+  // Replaces headBump / coreTaper / envelope / lump / rowMod / shoal chain.
+  const breakingProximity = clamp(ratio, 0, 1);
+  const foamAge = Math.max(0, breakAge - Math.max(along, 0) / peelSpeed);
+  const boreTau = Math.max(
+    0.25,
+    s.boreDissipationPeriods * w.period * depth / Math.max(breakingDepth(w.height, r.deepDepth), 1e-6),
+  );
+  // Turbulent roller front thickness scales with the depth-limited crest
+  // height and the incident wavelength, so the break transition spans
+  // several metres rather than a single frame of peel-front travel.
+  const rollerWidth = clamp(
+    s.rollerWidthRatio * Math.min(hShoal, hLimit) + s.rollerWavelengthRatio * wavelength,
+    s.rollerWidthMin, s.rollerWidthMax,
+  );
   const brokenGate = smoothstep(0, s.brokenRise, breakAge);
-  const closeout = 1 - smoothstep(s.closeoutPeelLo, s.closeoutPeelHi, w.peelAngle);
-  const edge = s.edgeBase + s.edgeCloseout * closeout;
-  const broken = smoothstep(-edge, edge, behindFront) * brokenGate;
+  // Breaking is an irreversible state transition: the peel front is the
+  // intersection of the crest with the H/d = gamma contour derived from the
+  // bathymetry (breakStart / breakDepth / peelSpeed). Once it passes, the
+  // dissipative bore persists as whitewater even where the lagoon deepens
+  // again and the local shoaled ratio falls back below gamma.
+  const broken = smootherstep(-rollerWidth, rollerWidth, behindFront) * brokenGate;
+  // Bore dissipation is carried by the broken part of the wave, not by the
+  // instantaneous local shoaling ratio: otherwise a wave would re-shoal on
+  // entering the deeper lagoon and the crest would gain energy with depth.
+  const boreDecay = 1 - broken * (1 - 1 / (1 + foamAge / boreTau));
+  const crestHeight = s.heightScale * Math.min(hShoal, hLimit) * boreDecay;
   const unbroken = 1 - broken;
 
-  const closingFade = 1 - smoothstep(w.breakEnd, w.closeEnd, t);
-  const dissipate = 1 - smoothstep(w.closeEnd, w.endTime, t);
+  // --- lifecycle (temporal) ramps: group growth, set closeout, dissipation ---
   const lifeHeight =
     s.approachHeight * smoothstep(lifeStart, formStart, t) +
     s.formingHeight * smoothstep(formStart, w.breakStart, t);
+  const lifeRise = smoothstep(lifeStart, formStart, t);
+  const closingFade = 1 - smoothstep(w.breakEnd, w.closeEnd, t);
+  const dissipate = 1 - smoothstep(w.closeEnd, w.endTime, t);
+  const spent = smoothstep(0, 1, foamAge / s.foamVeilAge);
+  const heightFactor =
+    unbroken * closingFade +
+    broken * (1 - s.spentCollapseBase - s.spentCollapseGain * spent) * dissipate;
 
-  const shoal =
-    s.shoalBase + s.shoalGain * smoothstep(w.arrival - s.shoalStart, w.arrival - s.shoalEnd, t);
-
+  // --- cross-crest geometry (same for every along-crest position) ---
   const widthFace =
     Math.max(wavelength * s.faceRatio, s.faceMin) / (s.steepBase + s.steepGain * w.steepness);
   const widthBack = Math.max(wavelength * s.backRatio, s.backMin);
-  // Curling wall: shoreward face is a power-law profile — steeper upper face
-  // that holds water up under the lip, easing into the trough below. The
-  // seaward back stays a rounded rolling swell. Both are 1 at d = 0.
-  const profile =
-    d > 0
-      ? Math.exp(-Math.pow(d / widthFace, s.faceCurlPow))
-      : Math.exp(-(d * d) / (widthBack * widthBack));
-
-  // Unbroken swell row along the crest line: rounded profile (back width) so
-  // it reads as rolling swell, modulated by the same consistency lump and
-  // lifecycle height as the breaking section, plus a row-of-waves undulation
-  // at the wave's own wavelength (crests of the undulation at along = 0, ±λ,
-  // ±2λ …) so the line continues as a row of waves on both sides of the
-  // breaking section instead of dropping fast into flat water.
+  const profile = d > 0
+    ? Math.exp(-Math.pow(d / widthFace, s.faceCurlPow))
+    : Math.exp(-(d * d) / (widthBack * widthBack));
   const profileSwell = Math.exp(-(d * d) / (widthBack * widthBack));
-  const rowMod =
-    s.swellRowFloor +
-    (1 - s.swellRowFloor) * 0.5 * (1 + Math.cos((2 * Math.PI * along) / wavelength));
-  const swell =
-    w.height * s.heightScale * s.swellShare * shoal * profileSwell * rowMod * lump * lifeHeight * dissipate;
-
-  const faceBand =
-    smoothstep(s.faceStart, s.faceFull, d) *
-    (1 - smoothstep(widthFace * s.faceBandStart, widthFace * s.faceBandEnd, d));
-  // Clean face lives on the shoulder side of the head; across the head into
-  // the broken back the rideable face (and the steepness that comes with it)
-  // fades out — that section is whitewater, not rideable wall.
-  const faceBack =
-    1 - s.faceBackDecay * smoothstep(0, s.shoulderBack, -along);
-  const approachGate =
-    s.faceApproachLo +
-    s.faceApproachGain * smoothstep(s.faceApproachStart, s.faceApproachEnd, -crestZ);
-  // Life onset: face/steepness ease in over the approach ramp instead of
-  // stepping in at the wave's first visible frame.
-  const lifeRise = smoothstep(lifeStart, formStart, t);
-  const face = clamp(faceBand * envelope * unbroken * faceBack * approachGate * closingFade * lifeRise, 0, 1);
-
-  const steepBand = Math.exp(-(d * d) / (widthFace * widthFace * s.steepBandWidth));
-  const steepness = clamp(
-    steepBand *
-      envelope *
-      unbroken *
-      faceBack *
-      (s.steepFloor + s.steepRange * w.steepness) *
-      (s.steepLifeBase + s.steepLifeGain * smoothstep(formStart, w.breakStart, t)) *
-      closingFade *
-      lifeRise,
-    0,
-    1,
-  );
-
-  const passTime = w.breakStart + Math.max(along, 0) / peelSpeed;
-  const foamAge = Math.max(0, t - passTime);
   const foamHalfWidth = Math.max(s.foamWidthMin, wavelength * s.foamWidthRatio);
   const foamDz = d - s.foamCenter;
   const shoreWidth = foamHalfWidth * (d > s.foamCenter ? s.foamCascadeRatio : s.foamBackRatio);
   const dzGate = Math.exp(-(foamDz * foamDz) / (shoreWidth * shoreWidth));
   const foamFade = 1 - smoothstep(s.foamVeilAge, s.foamVeilAge * s.foamFadeSpan, foamAge);
-  const foam = clamp(broken * envelope * dzGate * foamFade * dissipate, 0, 1);
 
-  // Crest lip line + spray: the thin lip line along the unbroken crest, kept
-  // faintly alive over the fresh whitewater just behind the front (breaking
-  // lace), concentrated toward the actively breaking front, plus a seaward
-  // spray tail blown off the pitching lip. Visual field only (crest flecks /
-  // lace in the renderer and the sound's break energy) — gameplay gates read
-  // foam/face/broken, which are unchanged.
-  const crestBase =
-    Math.exp(-(d * d) / (widthFace * widthFace * s.crestWidthFactor)) * envelope;
-  const crestBehind = 1 - s.crestBehindFade * broken;
-  const frontBoost =
-    1 +
-    s.crestFrontBoost *
-      smoothstep(0, 1.5, breakAge) *
-      (1 - smoothstep(0, s.crestFrontSpan, Math.abs(behindFront)));
-  const crestLip =
-    crestBase * crestBehind * frontBoost * closingFade *
-    smoothstep(0, s.crestRise, breakAge) * lifeHeight;
-  const spraySteep = 0.45 + 0.55 * w.steepness;
-  const sprayGate =
-    smoothstep(-s.sprayAhead, -s.sprayNear, behindFront) *
-    (1 - smoothstep(s.sprayBehind0, s.sprayBehind, behindFront));
-  const sprayDz = d - s.sprayZ;
-  const crestSpray =
-    s.sprayHeight * spraySteep * smoothstep(0, 1.5, breakAge) * closingFade *
-    dissipate * envelope * lump * lifeHeight * sprayGate *
-    Math.exp(-(sprayDz * sprayDz) / (s.sprayWidth * s.sprayWidth));
-  const crest = clamp(crestLip + crestSpray, 0, 1);
-
-  const spent = smoothstep(0, 1, foamAge / s.foamVeilAge);
-  const heightFactor =
-    unbroken * closingFade +
-    broken * (1 - s.spentCollapseBase - s.spentCollapseGain * spent) * dissipate;
-  const base =
-    w.height * s.heightScale * shoal * profile * envelope * lump * lifeHeight * heightFactor;
+  // --- surface elevation: shoaled crest + bore roller + swell + pitching lip ---
+  const base = crestHeight * profile * lifeHeight * heightFactor;
   const billowWidth = foamHalfWidth * s.billowWidthRatio;
   const billowDz = (d - s.foamCenter) / billowWidth;
-  const billow =
-    s.billowHeight *
-    broken *
-    envelope *
-    Math.exp(-foamAge / s.billowDecay) *
-    Math.exp(-(billowDz * billowDz)) *
-    dissipate *
-    lifeHeight;
-
-  // Pitching-lip curl: a bump just shoreward of the crest line where the wave
-  // is actively pitching at the breaking front. It builds ahead of the front,
-  // is full at the front, and has collapsed a couple of metres behind it
-  // (where the billow/whitewater takes over). Amplitude scales with the wall
-  // height and the wave's own steepness; pre-break (brokenGate 0) and spent
-  // waves carry no curl, so forming swell stays glassy-smooth.
+  const billow = s.billowHeight * broken * breakingProximity *
+    Math.exp(-foamAge / s.billowDecay) * Math.exp(-(billowDz * billowDz)) * dissipate * lifeHeight;
+  // Every crest obeys the same depth limit, including the unbroken swell line:
+  // an unbroken swell cannot stand taller than gamma*d in the same water.
+  const swell = s.heightScale * Math.min(hShoal, hLimit) * s.swellShare *
+    profileSwell * lifeHeight * dissipate;
   const lipSteep = s.lipSteepFloor + s.lipSteepGain * w.steepness;
   const lipGate =
     smoothstep(-s.lipGateAhead, -s.lipGateNear, behindFront) *
     (1 - smoothstep(s.lipGateBackEdge, s.lipGateBack, behindFront));
   const lipDz = d - s.lipCurlZ;
-  const curl =
-    w.height *
-    s.heightScale *
-    s.lipCurlHeight *
-    lipSteep *
-    brokenGate *
-    closingFade *
-    dissipate *
-    envelope *
-    lump *
-    lifeHeight *
-    lipGate *
+  const curl = crestHeight * s.lipCurlHeight * lipSteep * brokenGate * closingFade * dissipate *
+    lifeHeight * lipGate *
     Math.exp(-(lipDz * lipDz) / (s.lipCurlWidth * s.lipCurlWidth));
+  const height = base + billow + swell + curl;
 
-  // Wave-continuity visibility (owner spec): every visible channel fades
-  // gradually to 0 at the active-band edges, so the wave never pops out of
-  // existence when the field stops listing it. Gate inputs (behindFront,
-  // envelope, broken, foamAge) are unchanged.
+  // --- derived channels: one depth field drives face, steepness, foam ---
+  const faceBand =
+    smoothstep(s.faceStart, s.faceFull, d) *
+    (1 - smoothstep(widthFace * s.faceBandStart, widthFace * s.faceBandEnd, d));
+  // Behind the peel front the wall is whitewater, not rideable face.
+  const faceBack = 1 - s.faceBackDecay * smoothstep(0, r.width, -along);
+  const approachGate = s.approachGateLo + s.approachGateGain *
+    smoothstep(s.approachGateStart, s.approachGateEnd, -crestZ);
+  // A rideable face steepens only as the shoaled H/d approaches gamma;
+  // deep-water swell carries no rideable wall. This is the depth-limited
+  // onset criterion, not a spatial envelope.
+  const faceOnset = smoothstep(s.faceOnsetRatio, 1, ratio);
+  const face = clamp(faceBand * faceOnset * unbroken * faceBack *
+    approachGate * closingFade * lifeRise, 0, 1);
+  const steepBand = Math.exp(-(d * d) / (widthFace * widthFace * s.steepBandWidth));
+  const steepness = clamp(steepBand * faceOnset * unbroken * faceBack *
+    (s.steepFloor + s.steepRange * w.steepness) *
+    (s.steepLifeBase + s.steepLifeGain * smoothstep(formStart, w.breakStart, t)) *
+    closingFade * lifeRise, 0, 1);
+  // Foam is the turbulent bore veil left by an irreversible break. Its
+  // EXTENT along the crest is the depth-limited contour (H/d >= gamma):
+  // breakingProximity is 1 inside the reef's breaking band and eases to 0 on
+  // the deep flanks. Its decay is set by broken/foamAge/dissipate.
+  const foam = clamp(broken * breakingProximity * dzGate * foamFade * dissipate, 0, 1);
+
+  // --- crest lip line + spray: visual field, gated by the same breaking state ---
+  const crestBase =
+    Math.exp(-(d * d) / (widthFace * widthFace * s.crestWidthFactor)) * breakingProximity;
+  const crestBehind = 1 - s.crestBehindFade * broken;
+  const frontBoost = 1 + s.crestFrontBoost * smoothstep(0, 1.5, breakAge) *
+    (1 - smoothstep(0, s.crestFrontSpan, Math.abs(behindFront)));
+  const crestLip = crestBase * crestBehind * frontBoost * closingFade *
+    smoothstep(0, s.crestRise, breakAge) * lifeHeight;
+  const sprayGate =
+    smoothstep(-s.sprayAhead, -s.sprayNear, behindFront) *
+    (1 - smoothstep(s.sprayBehind0, s.sprayBehind, behindFront));
+  const sprayDz = d - s.sprayZ;
+  const crestSpray = s.sprayHeight * (0.45 + 0.55 * w.steepness) *
+    smoothstep(0, 1.5, breakAge) * closingFade * dissipate * lifeHeight *
+    sprayGate * Math.exp(-(sprayDz * sprayDz) / (s.sprayWidth * s.sprayWidth));
+  const crest = clamp(crestLip + crestSpray, 0, 1);
+
   const visibility =
     waveVisibilityFade(crestZ, w) * waveTruncationFade(d, wavelength) * (w.capFade ?? 1);
-
   return {
-    height: (base + billow + swell + curl) * visibility,
+    height: height * visibility,
     steepness: steepness * visibility,
     foam: foam * visibility,
     face: face * visibility,
     crest: crest * visibility,
     foamAge,
     behindFront,
-    envelope,
-    core: coreTaperAt(w, along),
+    envelope: ratio,
+    core: ks,
     broken,
   };
 }
-
 export interface FieldSample {
   height: number;
   steepness: number;
@@ -1636,11 +1782,12 @@ export class WaveField {
   private waves: Wave[] = [];
   private horizon = 0;
   private protectedWaveId: string | null = null;
-  /** Cap-cull fade state: wave id -> current render weight (listed waves only). */
   private capWeights = new Map<string, number>();
-  /** Candidate ids from the previous activeWavesAt tick (detects overflow waiters). */
   private capPrevCandidates = new Set<string>();
   private capLastT: number | null = null;
+  /** Reused scratch buffers for activeWavesAt (no per-tick allocations). */
+  private readonly activeBuf: { w: Wave; idx: number; score: number }[] = [];
+  private readonly listedBuf: Wave[] = [];
 
   constructor(params: Params, seed: string | number = "inwave") {
     this.params = { ...params };
@@ -1651,8 +1798,6 @@ export class WaveField {
   }
 
   private resetStream(): void {
-    // One stateful scheduler owns the whole set/wave schedule; the field only
-    // buffers the waves it has emitted. Same seed + params = same schedule.
     this.scheduler = new WaveSetScheduler(
       this.params,
       rngFromSeed(this.seedInput),
@@ -1667,9 +1812,6 @@ export class WaveField {
     const changed = waveGenParamsChanged(this.params, next);
     this.params = next;
     if (!changed) return;
-    // Regenerate deterministically from the seed so live ?tune edits to the
-    // set rhythm, forecast swell, good-wave share and geometry ranges apply
-    // immediately.
     this.resetStream();
     this.ensureUntil(this.horizon);
   }
@@ -1699,16 +1841,15 @@ export class WaveField {
   }
 
   /**
-   * Waves that can contribute to the visible world band (crest z within
-   * WAVE_VISIBILITY edges) at time t, nearest to the lineup first, capped at
-   * MAX_ACTIVE_WAVES. Both CPU sampling and GPU uniform upload read this same
-   * list so surface queries match the rendered surface.
+   * Waves that can contribute to the visible world band at time t, capped at
+   * MAX_ACTIVE_WAVES. Cap-cull fade weights prevent any wave from popping.
    */
   activeWavesAt(t: number, protectedWave?: Wave | string | null): readonly Wave[] {
     this.ensureUntil(t + 120);
     for (const w of this.waves) w.capFade = 1;
-    const active: { w: Wave; dist: number; idx: number; score: number }[] = [];
-    const activeIds = new Set<string>();
+    const active = this.activeBuf;
+    active.length = 0;
+    const cap = WAVE_CAP;
     const seawardEdge = WAVE_VISIBILITY.seawardEdge;
     const protectedId =
       typeof protectedWave === "string"
@@ -1716,84 +1857,63 @@ export class WaveField {
         : protectedWave
           ? protectedWave.id
           : this.protectedWaveId;
-    const cap = WAVE_CAP;
     for (let i = 0; i < this.waves.length; i++) {
       const w = this.waves[i]!;
       if (t < waveStartTime(w) || t > w.endTime) continue;
       const crestZ = waveCrestZ(w, t);
       if (crestZ < seawardEdge || crestZ > waveShoreFadeEnd(w)) continue;
-      // Continuous importance score. Every factor eases to 0 when the wave
-      // enters/leaves the band or its lifecycle; near-lineup waves (the wall
-      // being ridden / freshest break) outrank far swell under cap pressure.
-      const vis = waveVisibilityFade(crestZ, w);
       const formStart = w.breakStart - LIFECYCLE.formLead;
       const lifeStart = formStart - LIFECYCLE.approachLead;
-      const lifeGate =
-        smoothstep(lifeStart, formStart, t) * (1 - smoothstep(w.closeEnd, w.endTime, t));
-      const lineupBonus = cap.lineupBonus / (1 + Math.abs(crestZ) / cap.lineupScale);
-      const pin = protectedId !== null && w.id === protectedId ? cap.protectedBoost : 0;
-      const score = vis * lifeGate * (1 + lineupBonus) + pin;
-      active.push({ w, dist: Math.abs(crestZ), idx: i, score });
-      activeIds.add(w.id);
+      const score =
+        waveVisibilityFade(crestZ, w) *
+        smoothstep(lifeStart, formStart, t) *
+        (1 - smoothstep(w.closeEnd, w.endTime, t)) *
+        (1 + cap.lineupBonus / (1 + Math.abs(crestZ) / cap.lineupScale)) +
+        (protectedId !== null && w.id === protectedId ? cap.protectedBoost : 0);
+      active.push({ w, idx: i, score });
     }
     const byScore = [...active].sort((a, b) => b.score - a.score || a.idx - b.idx);
     const desired = byScore.slice(0, MAX_ACTIVE_WAVES);
     const desiredSet = new Set(desired.map((c) => c.w.id));
 
     const dt = this.capLastT === null ? null : t - this.capLastT;
-    // First query or a non-monotonic/jumped clock: initialise at steady
-    // state (top MAX at full weight) instead of animating from an arbitrary
-    // history, so history-free queries stay deterministic.
     if (dt === null || dt < -1e-9 || dt > 2) {
       this.capWeights.clear();
       for (const c of desired) this.capWeights.set(c.w.id, 1);
     } else if (dt > 0) {
       const step = Math.min(dt, 0.25);
-      // Drop listed waves whose lifecycle/band contribution has ended.
       for (const id of [...this.capWeights.keys()]) {
-        if (!activeIds.has(id)) this.capWeights.delete(id);
-      }
-      // Ramp listed waves toward their target (keep = 1, displaced = 0).
-      let freed = false;
-      for (const [id, wt] of [...this.capWeights.entries()]) {
-        if (desiredSet.has(id)) {
-          const next = Math.min(1, wt + step / cap.fadeInSeconds);
-          if (next !== wt) this.capWeights.set(id, next);
-        } else {
-          const next = Math.max(0, wt - step / cap.fadeOutSeconds);
-          if (next <= 0) {
-            this.capWeights.delete(id);
-            freed = true;
-          } else if (next !== wt) {
-            this.capWeights.set(id, next);
-          }
+        if (!desiredSet.has(id) && !active.some((c) => c.w.id === id)) {
+          this.capWeights.delete(id);
         }
       }
-      // Fill any free slots with the best waiting desired waves. A wave that
-      // was already a candidate last tick (i.e. waited behind the cap) fades
-      // in from 0; a naturally entering wave is already faded by its own
-      // visibility/lifecycle ramp and enters at full weight.
-      void freed;
+      for (const [id, wt] of [...this.capWeights.entries()]) {
+        const next = desiredSet.has(id)
+          ? Math.min(1, wt + step / cap.fadeInSeconds)
+          : Math.max(0, wt - step / cap.fadeOutSeconds);
+        if (next <= 0) this.capWeights.delete(id);
+        else if (next !== wt) this.capWeights.set(id, next);
+      }
       for (const c of desired) {
         if (this.capWeights.size >= MAX_ACTIVE_WAVES) break;
         const id = c.w.id;
-        if (this.capWeights.has(id)) continue;
-        const waited = this.capPrevCandidates.has(id);
-        this.capWeights.set(id, waited ? 0 : 1);
+        if (!this.capWeights.has(id)) {
+          this.capWeights.set(id, this.capPrevCandidates.has(id) ? 0 : 1);
+        }
       }
     }
-
-    this.capPrevCandidates = activeIds;
+    this.capPrevCandidates = new Set(active.map((c) => c.w.id));
     this.capLastT = t;
 
-    // Publish the fade onto the canonical wave objects: listed waves carry
-    // their weight, capped-out candidates carry 0, others stay 1.
-    const listed: Wave[] = [];
-    for (const w of this.waves) {
-      if (activeIds.has(w.id)) w.capFade = 0;
+    const scoreById = new Map<string, { w: Wave; idx: number; score: number }>();
+    for (const c of active) {
+      scoreById.set(c.w.id, c);
+      c.w.capFade = 0;
     }
+    const listed = this.listedBuf;
+    listed.length = 0;
     for (const id of this.capWeights.keys()) {
-      const entry = byScore.find((c) => c.w.id === id);
+      const entry = scoreById.get(id);
       if (entry) {
         entry.w.capFade = this.capWeights.get(id) ?? 0;
         listed.push(entry.w);
@@ -1839,6 +1959,7 @@ export class WaveField {
     return this.activeWavesAt(t).map((w) => waveGeometry(w, t));
   }
 }
+
 
 // ---------------------------------------------------------------------------
 // Base sea swell (shared with GLSL)

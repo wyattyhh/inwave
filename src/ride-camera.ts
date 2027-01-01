@@ -52,8 +52,93 @@ export interface RideCameraConfig {
   zoom: number;
   damping: number;
   safeMargin: number;
+  /** Designed vertical FOV for this orientation (before the aspect adaptation). */
   baseFov: number;
+  /** Vertical FOV actually used (designed FOV adapted to the viewport aspect). */
   fov: number;
+  /** Horizontal FOV that results from `fov` at the viewport aspect (deg). */
+  hfov: number;
+  /** Arm-side composition yaw offset applied to the aim (rad). */
+  armOffset: number;
+}
+
+// ---------------------------------------------------------------------------
+// Phone / narrow-aspect framing adaptation.
+//
+// A phone held in portrait is ~0.46 aspect. The riding camera is a rectilinear
+// perspective camera, so the horizontal field of view follows from the vertical
+// one and the aspect: at the ride's 94 deg vertical FOV a 390x844 phone only
+// gets ~53 deg horizontally, against ~116 deg on a 16:9 desktop. The wave the
+// rider is on (the wall / shoulder just ahead down the line) therefore sits at
+// the very edge of the portrait frame and reads as invisible, and the wave's
+// exit runs off the side.
+//
+// Two coupled, aspect-driven adaptations fix that without touching the wide
+// aspect framing:
+//
+//   1. the vertical FOV is DERIVED from the aspect so the horizontal FOV
+//      reaches a sensible floor. The vertical FOV is clamped, so the
+//      projection stays rectilinear instead of fisheyed;
+//   2. a composition yaw offset turns the aim toward the wave-arm side. It
+//      is scaled smoothly by the aspect (largest in portrait, ~0 in wide
+//      landscape / desktop), so the wide-aspect composition is preserved.
+//
+// Both are continuous functions of the aspect, so an orientation change eases
+// through the same damped follow the camera already uses for yaw/pitch/fov.
+// ---------------------------------------------------------------------------
+
+export const RIDE_CAMERA_FRAME = {
+  /** Floor for the horizontal FOV (deg) the riding frame keeps in narrow aspects. */
+  minHFOV: 68,
+  /** Ceiling for the vertical FOV (deg): the projection stays rectilinear. */
+  maxVFOV: 112,
+  /** Aspect (w/h) where the arm-side composition offset is at full strength. */
+  narrowAspect: 0.55,
+  /** Aspect (w/h) where the arm-side composition offset has tapered out. */
+  wideAspect: 1.45,
+  /** Full-strength arm-side composition offset (rad, ~12 deg). */
+  maxArmOffset: 0.21,
+  /** Lead (m) down the wave line to the wave-arm anchor (the wall ahead). */
+  armLead: 6,
+  /** Lead (m) down the wave line to the wave-exit anchor (the wave's run-out). */
+  exitLead: 22,
+} as const;
+
+/** Horizontal field of view (deg) of a rectilinear camera with this vertical FOV. */
+export function hfovForFov(fovDeg: number, aspect: number): number {
+  const tanV = Math.tan((fovDeg * Math.PI) / 360);
+  return (2 * Math.atan(tanV * Math.max(0.2, aspect)) * 180) / Math.PI;
+}
+
+/** Vertical field of view (deg) needed for a given horizontal field of view. */
+export function fovForHfov(hfovDeg: number, aspect: number): number {
+  const tanH = Math.tan((hfovDeg * Math.PI) / 360);
+  return (2 * Math.atan(tanH / Math.max(0.2, aspect)) * 180) / Math.PI;
+}
+
+/**
+ * Vertical FOV for the ride at this aspect: the designed FOV, widened (never
+ * narrowed) until the horizontal FOV reaches the floor, clamped so the
+ * projection never turns into a fisheye.
+ */
+export function adaptedRideFov(baseFov: number, aspect: number): number {
+  const needed = fovForHfov(RIDE_CAMERA_FRAME.minHFOV, Math.max(0.2, aspect));
+  const widened = Math.min(needed, RIDE_CAMERA_FRAME.maxVFOV);
+  return clamp(Math.max(baseFov, widened), baseFov, RIDE_CAMERA_FRAME.maxVFOV);
+}
+
+/**
+ * Composition yaw offset toward the wave-arm side (rad). Full strength in
+ * portrait, tapering smoothly to 0 across the wide aspects so the wide-aspect
+ * composition is left alone.
+ */
+export function armYawOffset(aspect: number): number {
+  const t = smoothstep(
+    RIDE_CAMERA_FRAME.narrowAspect,
+    RIDE_CAMERA_FRAME.wideAspect,
+    Math.max(0.05, aspect),
+  );
+  return RIDE_CAMERA_FRAME.maxArmOffset * (1 - t);
 }
 
 export interface RideCameraKeyPoints {
@@ -61,6 +146,16 @@ export interface RideCameraKeyPoints {
   pocket: Vec3;
   upcoming: Vec3;
   focus: Vec3;
+  /**
+   * Wave arm: the unbroken wall / shoulder just ahead of the rider down the
+   * line (the wave the rider is on). Must stay inside the frame.
+   */
+  arm: Vec3;
+  /**
+   * Exit wave: the wave's exit section further along the same line, where the
+   * ride runs out. Must stay inside the frame.
+   */
+  exit: Vec3;
 }
 
 export interface RideCameraFrame {
@@ -184,13 +279,18 @@ export function aspectToOrientation(aspect: number): number {
   return smoothstep(0.82, 1.18, Math.max(0.05, aspect));
 }
 
-export function rideCameraConfig(params: Params, orientation: number): RideCameraConfig {
+export function rideCameraConfig(
+  params: Params,
+  orientation: number,
+  aspect = 1,
+): RideCameraConfig {
   const o = clamp(orientation, 0, 1);
   const lookAhead = lerp(params.camLookAheadPortrait, params.camLookAheadLandscape, o);
   const zoom = Math.max(0.5, lerp(params.camZoomPortrait, params.camZoomLandscape, o));
   const damping = Math.max(0.03, lerp(params.camDampingPortrait, params.camDampingLandscape, o));
   const safeMargin = clamp(lerp(params.camSafeMarginPortrait, params.camSafeMarginLandscape, o), 0.4, 0.98);
   const baseFov = lerp(RIDE_CAMERA.fovPortrait, RIDE_CAMERA.fovLandscape, o);
+  const fov = clamp(adaptedRideFov(baseFov / zoom, aspect), 30, RIDE_CAMERA_FRAME.maxVFOV);
   return {
     orientation: o,
     lookAhead,
@@ -198,7 +298,9 @@ export function rideCameraConfig(params: Params, orientation: number): RideCamer
     damping,
     safeMargin,
     baseFov,
-    fov: baseFov / zoom,
+    fov,
+    hfov: hfovForFov(fov, aspect),
+    armOffset: armYawOffset(aspect),
   };
 }
 
@@ -271,7 +373,7 @@ export function computeRideCameraFrame(
   orientation?: number,
 ): RideCameraFrame {
   const o = orientation === undefined ? aspectToOrientation(input.aspect) : clamp(orientation, 0, 1);
-  const config = rideCameraConfig(input.params, o);
+  const config = rideCameraConfig(input.params, o, input.aspect);
   const eye = { x: input.rider.x, y: input.rider.y, z: input.rider.z };
   const wave = input.wave;
   const neutralPitch = 0.16;
@@ -293,7 +395,14 @@ export function computeRideCameraFrame(
       lookYaw: yaw,
       lookPitch: pitch,
       fov: config.fov,
-      points: { rider: riderPoint, pocket, upcoming, focus: upcoming },
+      points: {
+        rider: riderPoint,
+        pocket,
+        upcoming,
+        focus: upcoming,
+        arm: upcoming,
+        exit: upcoming,
+      },
       frame: {
         peelDir: 1,
         frontAlong: 0,
@@ -356,6 +465,27 @@ export function computeRideCameraFrame(
     y: surfY(upcomingX, upcomingZ) + 0.28 + wave.height * 0.10,
     z: upcomingZ,
   };
+  // --- Wave anchors -------------------------------------------------------
+  // Wave arm: the unbroken wall / shoulder the rider is on, just ahead down
+  // the line. On a phone in portrait this used to land on the very edge of the
+  // frame (NDC x ~0.88) and read as invisible.
+  const armX = input.rider.x + peelDir * 0.78 * RIDE_CAMERA_FRAME.armLead;
+  const armZ = input.rider.z + 0.63 * RIDE_CAMERA_FRAME.armLead;
+  const armPoint: Vec3 = {
+    x: armX,
+    y: surfY(armX, armZ) + 0.28 + wave.height * 0.10,
+    z: armZ,
+  };
+  // Exit wave: the same wave further along the line, where the ride runs out
+  // (the off-shoulder exit). It must stay in frame so the rider can read how
+  // far the wave carries.
+  const exitX = input.rider.x + peelDir * 0.52 * RIDE_CAMERA_FRAME.exitLead;
+  const exitZ = input.rider.z + 0.854 * RIDE_CAMERA_FRAME.exitLead;
+  const exitPoint: Vec3 = {
+    x: exitX,
+    y: surfY(exitX, exitZ) + 0.20 + wave.height * 0.06,
+    z: exitZ,
+  };
   const focus: Vec3 = {
     x: 0.20 * riderPoint.x + 0.30 * pocketPoint.x + 0.50 * upcomingPoint.x,
     y: 0.22 * riderPoint.y + 0.28 * pocketPoint.y + 0.50 * upcomingPoint.y,
@@ -383,6 +513,12 @@ export function computeRideCameraFrame(
   if (input.kickOut && input.gazeYaw !== undefined) {
     yaw = lerpAngle(yaw, input.gazeYaw, 0.45);
   }
+  // Composition yaw offset toward the wave-arm side. The wave wall lives on
+  // the peel side of the ride line, so the offset turns the aim that way; its
+  // strength is a smooth function of the aspect (full in portrait, ~0 in wide
+  // landscape / desktop), which leaves the wide-aspect composition alone.
+  const armSign = -peelDir;
+  yaw = wrapAngle(yaw + config.armOffset * armSign);
 
   const solved = enforceSafeFrame(
     eye,
@@ -390,7 +526,7 @@ export function computeRideCameraFrame(
     pitch,
     config.fov,
     input.aspect,
-    [riderPoint, pocketPoint, upcomingPoint],
+    [riderPoint, pocketPoint, upcomingPoint, armPoint, exitPoint],
     config.safeMargin,
   );
   return {
@@ -399,7 +535,14 @@ export function computeRideCameraFrame(
     lookYaw: solved.yaw,
     lookPitch: solved.pitch,
     fov: solved.fov,
-    points: { rider: riderPoint, pocket: pocketPoint, upcoming: upcomingPoint, focus },
+    points: {
+      rider: riderPoint,
+      pocket: pocketPoint,
+      upcoming: upcomingPoint,
+      focus,
+      arm: armPoint,
+      exit: exitPoint,
+    },
     frame: {
       peelDir,
       frontAlong,

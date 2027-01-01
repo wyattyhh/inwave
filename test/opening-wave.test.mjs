@@ -1,17 +1,19 @@
-// Opening-wave readability (owner: "the first set on open is a fixed good
-// set"; harsh acceptance found no readable wave arriving in the first
-// minute of the prone idle view).
+// Opening-wave readability (owner: "just one perfect opening wave, like test
+// code; realistic rhythm after that"; harsh acceptance found no readable wave
+// arriving in the first minute of the prone idle view).
 //
 // Four rules are asserted here, all against the same analytic wave equation
 // the renderer and the gameplay read (src/wave.ts `sampleWave`):
 //
 //   1. TIME TO FIRST READABLE WAVE <= 8 s from the prone idle open,
 //      deterministic (same number on every seed).
-//   2. The first set is FIXED and GOOD: identical on every seed, every wave
-//      good or exceptional, no lull in front of it.
+//   2. The opening is ONE FIXED PERFECT WAVE fixture: identical on every
+//      seed, exceptional quality, no lull in front of it.
 //   3. The wave's CREST BAND sits inside the spawn frustum: the head breaks
 //      within the player's forward cone and the band crosses the view.
-//   4. LULLS ARE CAPPED and the crest profile has NO SADDLE (a dip between
+//   4. AFTER the opening wave the rhythm is the configured realistic one
+//      (in-set gap inside [waveGapMin, waveGapMax], lull inside [lullMin,
+//      lullMax], no caps) and the crest profile has NO SADDLE (a dip between
 //      two crests) beyond a small percentage.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -47,9 +49,10 @@ const MAX_FIRST_READABLE_SECONDS = 8;
  * The crest profile may dip at most this much below its flanking crests.
  *
  * Measured over 4 seeds x 60 waves x 5 phases of the whole schedule, the
- * worst dip on the wave's crest line is 3.45 % (the wave's own "consistency"
- * sway) and 2.25 % on the unbroken rideable wall; the bar leaves headroom
- * for tuning but stays far below the 35.9 % the pre-fix model produced.
+ * worst dip on the wave's crest line is 2.20 % (the wave's own "consistency"
+ * sway; opening-wave-probe reports 1.83-2.20 % over the whole schedule); the
+ * bar leaves headroom for tuning but stays far below the 35.9 % the pre-fix
+ * model produced.
  */
 const MAX_SADDLE_FRACTION = 0.05;
 
@@ -110,13 +113,13 @@ test("the readable wave exists from the open: the opening set is already breakin
   );
   // The wave reads on the very first frames: it is already standing and
   // breaking in the forward view when the page opens (the strict "the
-  // shape resolves within 45 m" measure is reached at 4.67 s).
+  // shape resolves within 45 m" measure is reached at 4.52 s).
   const visible = findReadableWave(field, 0.1, SPAWN_VIEW, { rangeM: READABLE.visibleM });
   assert.ok(visible, "no visible wave at t=0.1 s");
   assert.equal(visible.wave.id, first.id, "the opening wave is not the one in view");
 });
 
-test("the first set is fixed, good and identical on every seed", () => {
+test("the opening is one fixed perfect wave, identical on every seed", () => {
   const params = cloneParams(DEFAULT_PARAMS);
   const key = (w) =>
     [
@@ -132,23 +135,20 @@ test("the first set is fixed, good and identical on every seed", () => {
       .join("\n"),
   );
   for (const set of sets.slice(1)) {
-    assert.equal(set, sets[0], "the opening set differs between seeds");
+    assert.equal(set, sets[0], "the opening wave differs between seeds");
   }
   const opening = generateWaves(params, rngFromSeed("inwave"), 20, OPENING.firstArrival, "inwave").filter(
     (w) => w.setIndex === 0,
   );
-  assert.equal(opening.length, Math.round(params.firstSetSize), "opening set size");
-  for (const w of opening) {
-    assert.ok(isGoodWave(w), `opening wave is ${w.quality}`);
-    assert.ok(w.height >= params.heightMin - 1e-9, `opening height ${w.height}`);
-    assert.ok(w.peelAngle >= 40 - 1e-9 && w.peelAngle <= 66 + 1e-9, `opening peel ${w.peelAngle}`);
-  }
-  // The opening set starts without a lull and keeps a fixed, friendly gap.
-  assert.equal(opening[0].arrival, OPENING.firstArrival, "no lull in front of the opening set");
-  for (let i = 1; i < opening.length; i++) {
-    const gap = opening[i].arrival - opening[i - 1].arrival;
-    assert.ok(gap > 0 && gap <= OPENING.gapCap, `opening gap ${gap}`);
-  }
+  // Owner (2027-01-01): exactly one perfect opening wave as a test fixture.
+  assert.equal(opening.length, 1, "the opening fixture is a single wave");
+  assert.equal(Math.round(params.firstSetSize), 1, "shipped firstSetSize is 1");
+  const w0 = opening[0];
+  assert.equal(w0.quality, "exceptional", `opening wave is ${w0.quality}`);
+  assert.ok(w0.height >= params.heightMin - 1e-9, `opening height ${w0.height}`);
+  assert.ok(w0.peelAngle >= 40 - 1e-9 && w0.peelAngle <= 66 + 1e-9, `opening peel ${w0.peelAngle}`);
+  // The opening wave arrives without a lull in front of it.
+  assert.equal(w0.arrival, OPENING.firstArrival, "no lull in front of the opening wave");
 });
 
 test("the wave head breaks inside the player's forward view", () => {
@@ -180,50 +180,45 @@ test("the wave head breaks inside the player's forward view", () => {
   }
 });
 
-test("lulls are capped: the sea never goes empty for long", () => {
+test("after the opening wave the rhythm is realistic: configured gap and lull bounds, no caps", () => {
   const params = cloneParams(DEFAULT_PARAMS);
+  // Shipped realistic rhythm (owner playtest 2027-01-01).
+  assert.equal(params.waveGapMin, 12, "shipped in-set gap min");
+  assert.equal(params.waveGapMax, 18, "shipped in-set gap max");
+  assert.equal(params.lullMin, 30, "shipped lull min");
+  assert.equal(params.lullMax, 55, "shipped lull max");
   for (const seed of SEEDS) {
     const field = new WaveField(params, seed);
     const waves = field.schedule();
     for (let i = 1; i < waves.length; i++) {
       const gap = waves[i].arrival - waves[i - 1].arrival;
       const sameSet = waves[i].setIndex === waves[i - 1].setIndex;
-      const cap = sameSet ? OPENING.gapCap : OPENING.lullCap;
-      assert.ok(gap <= cap + 1e-9, `${seed}: gap ${gap.toFixed(2)} s over the ${cap} s cap`);
-      if (!sameSet) {
-        // A lull still outlasts every in-set gap, so the sets read as groups.
+      if (sameSet) {
         assert.ok(
-          gap >= params.lullMin - 1e-9,
-          `${seed}: lull ${gap.toFixed(2)} s below the configured minimum`,
+          gap >= params.waveGapMin - 1e-9 && gap <= params.waveGapMax + 1e-9,
+          `${seed}: in-set gap ${gap.toFixed(2)} s outside [${params.waveGapMin}, ${params.waveGapMax}]`,
+        );
+      } else {
+        assert.ok(
+          gap >= params.lullMin - 1e-9 && gap <= params.lullMax + 1e-9,
+          `${seed}: lull ${gap.toFixed(2)} s outside [${params.lullMin}, ${params.lullMax}]`,
         );
       }
     }
   }
-  // The configured lull bounds cannot buy a dead spell in the shipped
-  // rhythm either: the cap trims the top of the configured range. A
-  // configured minimum above the cap is an explicit tune of the set rhythm
-  // and still wins (the lull keeps tracking its configured bounds).
+  // Tuned bounds are honoured as configured (no hidden cap trims the range).
   const wide = cloneParams(DEFAULT_PARAMS);
   wide.lullMin = 30;
   wide.lullMax = 90;
-  const field = new WaveField(wide, "wide-lull");
-  const waves = field.schedule();
-  for (let i = 1; i < waves.length; i++) {
-    if (waves[i].setIndex === waves[i - 1].setIndex) continue;
-    const lull = waves[i].arrival - waves[i - 1].arrival;
-    assert.ok(lull <= wide.lullMin + 1e-9, `wide-lull lull ${lull.toFixed(2)} s over the tune`);
+  const wideWaves = new WaveField(wide, "wide-lull").schedule();
+  let wideLulls = 0;
+  for (let i = 1; i < wideWaves.length; i++) {
+    if (wideWaves[i].setIndex === wideWaves[i - 1].setIndex) continue;
+    const lull = wideWaves[i].arrival - wideWaves[i - 1].arrival;
+    assert.ok(lull >= wide.lullMin - 1e-9 && lull <= wide.lullMax + 1e-9, `wide-lull lull ${lull.toFixed(2)} s`);
+    wideLulls++;
   }
-  // The shipped rhythm (lullMin 15 / lullMax 23) never exceeds the cap.
-  const shipped = new WaveField(cloneParams(DEFAULT_PARAMS), "shipped-lull");
-  const shippedWaves = shipped.schedule();
-  for (let i = 1; i < shippedWaves.length; i++) {
-    if (shippedWaves[i].setIndex === shippedWaves[i - 1].setIndex) continue;
-    const lull = shippedWaves[i].arrival - shippedWaves[i - 1].arrival;
-    assert.ok(
-      lull <= OPENING.lullCap + 1e-9,
-      `shipped lull ${lull.toFixed(2)} s over the ${OPENING.lullCap} s cap`,
-    );
-  }
+  assert.ok(wideLulls > 0, "wide-lull lulls sampled");
 });
 
 test("the crest profile has no saddle: no dip between two crests", () => {
@@ -275,6 +270,4 @@ test("the opening policy constants match the wave lifecycle", () => {
     OPENING.firstArrival <= LIFECYCLE.breakLead,
     "the first wave would still be unbroken when the game opens",
   );
-  assert.ok(OPENING.firstGap > 0 && OPENING.firstGap <= OPENING.gapCap, "opening gap out of bounds");
-  assert.ok(OPENING.lullCap >= OPENING.gapCap, "the lull cap must not be tighter than the gap cap");
 });

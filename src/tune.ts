@@ -67,7 +67,7 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   { key: "setEnergyMin", label: "Weakest set energy", group: "Sets & rhythm", min: 0, max: 1, step: 0.05, hint: "Level 1: weak sets arrive small and mostly average; 0 lets dead sets through." },
   { key: "setEnergyMax", label: "Strongest set energy", group: "Sets & rhythm", min: 0, max: 1, step: 0.05, hint: "Level 1: strong sets arrive taller with a better share of good waves." },
   { key: "perWaveVariance", label: "Per-wave variance", group: "Sets & rhythm", min: 0, max: 1, step: 0.05, hint: "Level 2: how much each wave may differ from its set's size and energy." },
-  { key: "firstSetSize", label: "First set waves", group: "Sets & rhythm", min: 1, max: 8, step: 1, hint: "The opening set is fixed, good and identical on every seed." },
+  { key: "firstSetSize", label: "First set waves", group: "Sets & rhythm", min: 1, max: 8, step: 1, hint: "Fixed opener fixture: shipped as one perfect wave, identical on every seed; realistic rhythm follows." },
   { key: "firstSetEnergy", label: "First set energy", group: "Sets & rhythm", min: 0.2, max: 1, step: 0.05, hint: "Height band and quality tilt of the guaranteed opening set." },
   { key: "goodWaveShare", label: "Share of good waves", group: "Sets & rhythm", min: 0, max: 1, step: 0.01, hint: "0 = almost every wave is weak; 1 = a dream session." },
   // Wave shape

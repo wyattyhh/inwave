@@ -130,10 +130,13 @@ export interface Params {
 export const DEFAULT_PARAMS: Params = {
   wavesPerSetMin: 3,
   wavesPerSetMax: 5,
-  waveGapMin: 8,
-  waveGapMax: 14,
-  lullMin: 15,
-  lullMax: 23,
+  // Playtest 2027-01-01 (owner): 8-14 s in-set gaps read fake (shorter than the
+  // swell period); 12-18 s in-set spacing with a 30-55 s lull is the realistic
+  // rhythm after the single fixed opening wave.
+  waveGapMin: 12,
+  waveGapMax: 18,
+  lullMin: 30,
+  lullMax: 55,
   // Level 1 draws each set's energy inside this band; level 2 jitters every
   // wave around the set values. Defaults keep the long-run Rayleigh height
   // statistics and good-wave share at their configured targets.
@@ -145,9 +148,9 @@ export const DEFAULT_PARAMS: Params = {
   // reads the same as before the core became explicit state.
   coreWidthMin: 10,
   coreWidthMax: 38,
-  // The opening experience is reliable: a fixed 4-wave good set arrives with
-  // no lull and no randomness.
-  firstSetSize: 4,
+  // Opening fixture (owner, 2027-01-01): exactly one fixed perfect wave, like
+  // test code; everything after it follows the realistic rhythm.
+  firstSetSize: 1,
   firstSetEnergy: 0.85,
   goodWaveShare: 0.35,
   swellHeightM: 1.2,

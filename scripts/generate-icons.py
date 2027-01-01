@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate the web icon set in public/ from scripts/wordmark.json.
+"""SUPERSEDED 2027-01-01: icons now come from the liquid-logo cutout via
+scripts/generate-logo-assets.py. Running this would revert the favicon,
+apple-touch-icon and og-image to the old Zilla Slab wordmark. Kept for
+reference only.
+
+Regenerate the web icon set in public/ from scripts/wordmark.json.
 
 Wordmark on deep teal (docs/brand.md palette): favicon.svg (+16/32 PNG rasters
 for legacy tabs), apple-touch-icon (180, solid ground — iOS masks corners),

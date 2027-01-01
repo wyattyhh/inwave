@@ -18,7 +18,48 @@ with the merge report.
 - Drive: script idle phase + player view noon/night.
 - Proof: sitting body/legs visible, no clipping/vanishing; distant wave readable
   by glitter/shape before it arrives; landmarks present day and night.
-- Gotchas: sitting body disappearing is a known open FAIL (gap queue).
+- Gotchas: sitting body disappearing was the known open FAIL; fixed on
+  branch `fix/mobile-body-rig` (see the body-rig entry below), pending
+  Wyatt's phone playtest.
+
+## First-person body rig (seated / standing / prone arms)
+- Player: pulls down to sit (hands on the real rails, knees up, feet on deck
+  below the knees); catches and pops up to stand (torso, shoulders, arms,
+  thighs, shins and deck feet all present and continuous); lies prone
+  (forearms enter from the bottom, elbows inside the frame).
+- Drive: `node --test test/seated-body-frustum.test.mjs`
+  (13/13 with `test/arms.test.mjs`); geometry is read from the pure module
+  `src/body-pose.ts` and projected through the same board pitch frame the
+  scene uses (`seatCameraPitch` / `boardFramePoint` / `boardFrameLook`).
+- Proof (measured, 2026-01-02, branch `fix/mobile-body-rig`):
+  - Seated camera shares the board pitch frame; feet project below the knees
+    with >= 0.015 NDC gap at all board pitches [-0.25, 0, 0.058, 0.25, 0.518]
+    in both viewports (landscape foot -0.36 vs knee -0.28; portrait -0.27 vs
+    -0.21 at pitch 0).
+  - Seated widen is a normal 10 deg (94 portrait / 78 landscape, down from
+    the old 96 portrait special case); torso top 0.610, shoulders
+    (+/-0.142, 0.502, 0.045) on the torso capsule surface; wrist x = 0.275
+    (real rail) above deck 0.031 in both orientations; wrist NDC outside the
+    knee by 0.113 (portrait) / 0.032 (landscape); all 790 skinned arm
+    vertices in frame, 0 vertices crossing the centreline.
+  - Standing skeleton complete: hip y 0.579, torso 0.489..0.951, shoulders
+    (+/-0.154, 0.829, 0.003), eye (1.02, 0.16), knees y 0.512 / 0.289 below
+    the hip, ankles 0.184, feet z -0.42 / -0.02 with sole-deck 4 mm, exact
+    thigh/shin 0.34 m shared with the seated rig; standing arm roots bound to
+    the torso surface, wrist 0.29/0.48/-0.07 (0.381 above deck), 0 centreline
+    crossings; `torsoOpacity = max(bodySit, popUpS)` and `armsOpacity = 1`
+    so nothing vanishes at pop-up completion; one shared foot mesh family
+    replaces the old crossfading deck/water feet.
+  - Prone portrait: narrow-screen elbow pole + shoulder inset keeps the elbow
+    at NDC x 0.33, wrist 0.68, mesh x 0.16..0.83 (y -1.08..-0.40): elbow,
+    forearm and hand inside the frame, upper arm root entering from the
+    bottom edge.
+- Gotchas: whole-body mesh projection probe only (headless Chromium here has
+  no WebGL context, see STATE.md), so final visual judgment is Wyatt's phone
+  playtest on the preview. The standing torso reads in the lower frame from
+  the existing 1.02 m ride eye; hands at hip level sit below the bottom edge
+  in landscape at the neutral ride pitch (visible when looking down / in
+  portrait).
 
 ## Turn + chase
 - Player: drag down to turn toward shore, paddle chase, look back at wave.
@@ -60,6 +101,8 @@ with the merge report.
 - Proof: pop-up continuous, no teleport; naive-player catch anchors approx
   good 78% / exceptional 96% / average 31% / closeout 0% (simulation, method
   stated); probabilistic, never guaranteed, never impossible on a good wave.
+  Standing body complete (torso/arms/legs/feet) through the pop-up - see the
+  body-rig entry above.
 - Gotchas: rendered wave and gameplay wave are the same equation; no faking.
 
 ## Ride: free camera + sustained-look turn + kick-out (Wyatt 2027-01-01)
@@ -128,35 +171,51 @@ with the merge report.
   when the front passed that point earlier) — continuity is measured behind
   the moving front, not at a stale point.
 
-## Opening wave: first readable wave (Wyatt 2027-01-02)
+## Opening wave: one perfect fixture wave, then realistic rhythm (Wyatt 2027-01-01/02)
 - Player: opens the page and lies prone in the lineup. A standing, breaking
-  wave must already be in the forward view, and a wave the rider can read
-  must arrive within seconds - not after a minute of empty water.
+  wave is already in the forward view, and a wave the rider can read arrives
+  within seconds - not after a minute of empty water. After that one fixed
+  perfect wave, waves arrive at the realistic rhythm (12-18 s in-set gaps,
+  30-55 s lulls between sets).
 - Drive: `?t=6&still&time=12` freezes the wave clock for a deterministic
   player-view still; `node scripts/opening-wave-probe.mjs --seeds 4` prints
-  the numbers per seed; `test/opening-wave.test.mjs` asserts them against
-  the CPU wave equation (the same equation the renderer reads).
-- Proof (measured on branch `fix/opening-wave-readable`, base `d2d0338b`,
-  4 seeds):
+  the numbers per seed; `test/opening-wave.test.mjs` asserts presence/rhythm
+  against the CPU wave equation (the same equation the renderer reads);
+  `test/wave-field.test.mjs` audits the 20-minute cadence; `scripts/ride-duration-probe.mjs`
+  measures ride duration on the realistic schedule.
+- Proof (measured on branch `fix/opening-perfect-then-realistic`, base
+  `8bacc8e`, 4 seeds):
   - time to first **readable** wave (standing crest >= 0.8 m + breaking
     structure >= 0.05 foam + inside the spawn frustum + shape resolves
-    within 45 m): **4.57 s**, identical on every seed (bar: <= 8 s; it was
-    9.57 s before the fix).
+    within 45 m): **4.52 s**, identical on every seed (bar: <= 8 s; was
+    9.57 s before the readability fix).
   - time to the first wave **visible** in the frame (standing + breaking
     within 120 m, well inside the 150 m horizon fog): **0.00 s** - the
     opening wave is already breaking in view when the page opens.
-  - opening set is fixed and good: exceptional / good / good / exceptional,
-    arriving 15 / 26 / 37 / 48 s, byte-identical on every seed.
-  - longest gap between two arrivals 22.58-22.99 s (lull cap 23 s; it was
-    36.96-37.97 s before the fix); the in-set gap never exceeds 20 s.
+  - opening fixture: **one** exceptional wave, arrival **15 s**, identical on
+    every seed (no lull in front of it; `firstSetSize = 1`, no RNG draws).
+    If `?tune` raises `firstSetSize`, the extra waves are still fixed and
+    deterministic.
+  - inter-set lull 30-55 s (measured 30.07-54.95 s over 8 seeds x 20 min),
+    in-set gap 12-18 s (measured 12.00-18.00 s), **no caps**: a tuned wide
+    lull (30-90 s) is honoured (`test/opening-wave.test.mjs`). Longest
+    arrival gap over the whole 30-minute schedule: 53.70-54.96 s.
+  - rhythm: **2.55-2.80 waves/min per seed, mean 2.66** over 8 seeds x
+    20 min (was 4.5-4.7; theoretical 2.74 = 60*4/(3*15+42.5)); pooled
+    good-wave share stays within the configured 35 % (0.07 tolerance at
+    ~426 random waves).
   - every wave's head breaks inside the player's forward cone (peak anchor
-    clamped to the frustum half-width at the wave's break distance).
+    clamped to the frustum half-width at the wave's break distance; opening
+    head break angle 21.86 deg vs 35.75 deg half-angle).
   - worst saddle on a wave's crest line 1.83-2.20 % over the whole schedule
-    (4 seeds x 60 waves x 5 phases) - asserted, not assumed.
+    - asserted, not assumed.
 - Gotchas: the spawn-view constants in `src/opening.ts` mirror the prone
   framing in `src/scene.ts`; the test re-derives them from the scene source
   so the two cannot drift. "Readable" and "visible" are two different
-  measures - do not swap them when quoting the number.
+  measures - do not swap them when quoting the number. The opening fixture
+  is `setIndex 0` and must be excluded from randomized set statistics;
+  `wavesAt(40)` no longer covers a whole set under the 30-55 s lull, so
+  tests that need a good wave scan `field.schedule()` instead.
 
 ## Paddle back (manual only)
 - Player: after ride/kick-out, prone paddling back out manually.

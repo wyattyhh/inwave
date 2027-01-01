@@ -328,11 +328,14 @@ test("first-set parameters are live-tunable and stay deterministic", () => {
   assert.equal(a.length, 6, "retuned first-set size applies");
   assert.deepEqual(a.map(key), b.map(key), "retuned first set stays deterministic across seeds");
   assert.ok(a.every(isGoodWave));
-  // Weaker opening energy reads as smaller opening waves than the default.
+  // Weaker opening energy reads as smaller opening waves than the default
+  // (same fixture size, so only the energy differs).
   const weak = cloneParams(DEFAULT_PARAMS);
+  weak.firstSetSize = 6;
   weak.firstSetEnergy = 0.35;
   const weakSet = generateWaves(weak, rngFromSeed("s3"), 30, OPENING.firstArrival, "s3").filter((w) => w.setIndex === 0);
   const strong = cloneParams(DEFAULT_PARAMS);
+  strong.firstSetSize = 6;
   strong.firstSetEnergy = 1;
   const strongSet = generateWaves(strong, rngFromSeed("s4"), 30, OPENING.firstArrival, "s4").filter((w) => w.setIndex === 0);
   const mean = (arr) => arr.reduce((s, v) => s + v, 0) / arr.length;

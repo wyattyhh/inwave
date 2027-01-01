@@ -146,11 +146,17 @@ export function runJourneys(options = {}) {
   const seeds = options.seeds ?? PROBE_SEEDS;
   const qualities = options.qualities ?? PROBE_QUALITIES;
   const maxRides = options.maxRides ?? Infinity;
+  // Realistic rhythm (2027-01-01): 12-18 s in-set gaps and 30-55 s lulls cut
+  // the arrival rate roughly in half vs the old capped-lull schedule, so scan
+  // an 8-minute schedule window per seed to keep a representative good-wave
+  // sample (~50 rides across the 8 probe seeds).
+  const horizonSeconds = options.horizonSeconds ?? 480;
   const rides = [];
   const missed = [];
   for (const seed of seeds) {
     const field = new WaveField(P, seed);
-    for (const wave of field.wavesAt(40)) {
+    for (const wave of field.schedule()) {
+      if (wave.arrival > horizonSeconds) break;
       if (rides.length >= maxRides) break;
       if (!qualities.includes(wave.quality)) continue;
       const rec = journey(seed, wave, options);

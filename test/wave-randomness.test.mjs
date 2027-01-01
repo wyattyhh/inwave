@@ -170,7 +170,9 @@ test("two-level sets: level-1 bounds hold, lulls separate sets, per-wave draws s
   const sizes = [];
   const gaps = [];
   const lulls = [];
-  for (const setIndex of indices.slice(0, -1)) {
+  // The opening fixture (setIndex 0) is one fixed perfect wave, not a level-1
+  // draw; randomized sets start at setIndex 1.
+  for (const setIndex of indices.slice(1, -1)) {
     const group = groups.get(setIndex);
     sizes.push(group.length);
     group.forEach((w, i) => {
@@ -219,6 +221,7 @@ test("two-level sets: level-1 bounds hold, lulls separate sets, per-wave draws s
   }
   const byPos = { first: [], middle: [], last: [] };
   for (const w of waves) {
+    if (w.setIndex === 0) continue; // fixed opening fixture, not a set draw
     const bucket =
       w.indexInSet === 0 ? "first" : w.indexInSet === w.setSize - 1 ? "last" : "middle";
     byPos[bucket].push(w);

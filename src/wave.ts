@@ -43,6 +43,22 @@ function smootherstep(edge0: number, edge1: number, x: number): number {
   return t * t * t * (t * (6 * t - 15) + 10);
 }
 
+/** C-infinity depth limit H -> gamma*d as the shoaled ratio q = H_s/(gamma*d)
+ *  reaches 1. A hard min() has a curvature step at breaking onset that shows
+ *  up as a one-frame acceleration spike in the surface tracked by the board.
+ *  The smooth saturation is the onset of depth-limited dissipation; it is a
+ *  function of the derived breaking ratio only, never of crest position. */
+/** C-infinity positive part over a finite width (a roller, not a sharp front). */
+function smoothPositive(x: number, width: number): number {
+  return 0.5 * (x + Math.sqrt(x * x + width * width));
+}
+
+function depthLimitedHeight(hShoal: number, hLimit: number): number {
+  const m = WAVE_SHAPE.depthLimitSharpness;
+  const q = hShoal / Math.max(hLimit, 1e-6);
+  return hLimit * q / Math.pow(1 + Math.pow(q, m), 1 / m);
+}
+
 /** Fixed world reef bathymetry (metres), from the reef parameter schema. */
 export const REEF: ReefBathymetry = reefBathymetryFromParams(DEFAULT_REEF_PARAMS);
 const reefBathymetry = REEF;
@@ -66,7 +82,7 @@ export const GRAVITY = 9.81; // m/s^2
 export const WAVE_SHAPE = {
   /** Global unit scale: surf-report Hs -> crest-to-trough face elevation
    *  (nonlinear face amplification + display units); no spatial dependence. */
-  heightScale: 2.9,
+  heightScale: 2.82,
 
   // Cross-crest profile: steep nonlinear shoreward face, rounded seaward back.
   faceRatio: 0.17,
@@ -88,8 +104,8 @@ export const WAVE_SHAPE = {
   approachGateStart: 10,
   approachGateEnd: 26,
   brokenRise: 1.2,
-  spentCollapseBase: 0.45,
-  spentCollapseGain: 0.35,
+  /** C-infinity saturation sharpness of H -> gamma*d as H/d -> gamma. */
+  depthLimitSharpness: 8,
 
   // Depth-limited breaking and the turbulent bore: roller width scales with
   // the depth-limited crest height, dissipation over ~half a period.
@@ -106,7 +122,8 @@ export const WAVE_SHAPE = {
   foamCenter: 1.3,
   foamCascadeRatio: 1.35,
   foamBackRatio: 0.5,
-  billowHeight: 1.45,
+  /** Roller bulge as a fraction of the depth-limited crest elevation. */
+  billowRatio: 0.35,
   billowDecay: 12,
   billowWidthRatio: 1.2,
 
@@ -119,8 +136,10 @@ export const WAVE_SHAPE = {
   faceBandStart: 1.05,
   faceBandEnd: 2.0,
   faceBackDecay: 0.9,
-  /** Rideable face exists only this close to the depth-limited criterion. */
-  faceOnsetRatio: 0.25,
+  /** Rideable face opens over this fraction of Green's-law shoaling
+   *  amplification toward the breaking contour (ks = ks_b). */
+  faceOnsetStart: 0.1,
+  faceOnsetFull: 0.45,
   steepBandWidth: 1.4,
   steepFloor: 0.35,
   steepRange: 0.65,
@@ -1083,17 +1102,24 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   // Breaking-proximity field: derived scalar, monotone in local depth.
   // Replaces headBump / coreTaper / envelope / lump / rowMod / shoal chain.
   const breakingProximity = clamp(ratio, 0, 1);
-  const foamAge = Math.max(0, breakAge - Math.max(along, 0) / peelSpeed);
-  const boreTau = Math.max(
-    0.25,
-    s.boreDissipationPeriods * w.period * depth / Math.max(breakingDepth(w.height, r.deepDepth), 1e-6),
-  );
   // Turbulent roller front thickness scales with the depth-limited crest
   // height and the incident wavelength, so the break transition spans
   // several metres rather than a single frame of peel-front travel.
+  const depthLimited = depthLimitedHeight(hShoal, hLimit);
   const rollerWidth = clamp(
-    s.rollerWidthRatio * Math.min(hShoal, hLimit) + s.rollerWavelengthRatio * wavelength,
+    s.rollerWidthRatio * depthLimited + s.rollerWavelengthRatio * wavelength,
     s.rollerWidthMin, s.rollerWidthMax,
+  );
+  // Foam age is the time since the finite-width roller front passed: smoothing
+  // both the along-crest and the temporal positive parts over rollerWidth/Vp
+  // removes the C1 kink of max(0, .) that showed up as a one-frame surface
+  // acceleration spike under the rider.
+  const alongAhead = smoothPositive(along, rollerWidth);
+  const rawFoamAge = breakAge - alongAhead / peelSpeed;
+  const foamAge = smoothPositive(rawFoamAge, rollerWidth / (2 * peelSpeed));
+  const boreTau = Math.max(
+    0.25,
+    s.boreDissipationPeriods * w.period * depth / Math.max(breakingDepth(w.height, r.deepDepth), 1e-6),
   );
   const brokenGate = smoothstep(0, s.brokenRise, breakAge);
   // Breaking is an irreversible state transition: the peel front is the
@@ -1106,7 +1132,7 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   // instantaneous local shoaling ratio: otherwise a wave would re-shoal on
   // entering the deeper lagoon and the crest would gain energy with depth.
   const boreDecay = 1 - broken * (1 - 1 / (1 + foamAge / boreTau));
-  const crestHeight = s.heightScale * Math.min(hShoal, hLimit) * boreDecay;
+  const crestHeight = s.heightScale * depthLimited * boreDecay;
   const unbroken = 1 - broken;
 
   // --- lifecycle (temporal) ramps: group growth, set closeout, dissipation ---
@@ -1116,10 +1142,10 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   const lifeRise = smoothstep(lifeStart, formStart, t);
   const closingFade = 1 - smoothstep(w.breakEnd, w.closeEnd, t);
   const dissipate = 1 - smoothstep(w.closeEnd, w.endTime, t);
-  const spent = smoothstep(0, 1, foamAge / s.foamVeilAge);
-  const heightFactor =
-    unbroken * closingFade +
-    broken * (1 - s.spentCollapseBase - s.spentCollapseGain * spent) * dissipate;
+  // Energy loss after breaking is carried entirely by boreDecay (broken state
+  // + foam age). Only the set lifecycle ramps remain: no broken/unbroken mix
+  // or spatial collapse factor may re-shape the crest.
+  const heightFactor = closingFade * dissipate;
 
   // --- cross-crest geometry (same for every along-crest position) ---
   const widthFace =
@@ -1139,11 +1165,11 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   const base = crestHeight * profile * lifeHeight * heightFactor;
   const billowWidth = foamHalfWidth * s.billowWidthRatio;
   const billowDz = (d - s.foamCenter) / billowWidth;
-  const billow = s.billowHeight * broken * breakingProximity *
+  const billow = s.billowRatio * s.heightScale * depthLimited * broken *
     Math.exp(-foamAge / s.billowDecay) * Math.exp(-(billowDz * billowDz)) * dissipate * lifeHeight;
   // Every crest obeys the same depth limit, including the unbroken swell line:
   // an unbroken swell cannot stand taller than gamma*d in the same water.
-  const swell = s.heightScale * Math.min(hShoal, hLimit) * s.swellShare *
+  const swell = s.heightScale * depthLimited * s.swellShare *
     profileSwell * lifeHeight * dissipate;
   const lipSteep = s.lipSteepFloor + s.lipSteepGain * w.steepness;
   const lipGate =
@@ -1163,10 +1189,13 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   const faceBack = 1 - s.faceBackDecay * smoothstep(0, r.width, -along);
   const approachGate = s.approachGateLo + s.approachGateGain *
     smoothstep(s.approachGateStart, s.approachGateEnd, -crestZ);
-  // A rideable face steepens only as the shoaled H/d approaches gamma;
-  // deep-water swell carries no rideable wall. This is the depth-limited
-  // onset criterion, not a spatial envelope.
-  const faceOnset = smoothstep(s.faceOnsetRatio, 1, ratio);
+  // A rideable face steepens as Green's-law amplification Ks approaches the
+  // breaking contour Ks_b (where H/d = gamma); deep-water swell carries no
+  // rideable wall. Shoaling progress is derived from local depth and the
+  // closed-form breaking depth, not from a spatial envelope.
+  const ksBreak = shoalingCoefficient(w.breakDepth, r.deepDepth, DEFAULT_REEF_PARAMS.shoalingExponent);
+  const shoalProgress = (ks - 1) / Math.max(ksBreak - 1, 1e-6);
+  const faceOnset = smootherstep(s.faceOnsetStart, s.faceOnsetFull, shoalProgress);
   const face = clamp(faceBand * faceOnset * unbroken * faceBack *
     approachGate * closingFade * lifeRise, 0, 1);
   const steepBand = Math.exp(-(d * d) / (widthFace * widthFace * s.steepBandWidth));
@@ -1175,10 +1204,10 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
     (s.steepLifeBase + s.steepLifeGain * smoothstep(formStart, w.breakStart, t)) *
     closingFade * lifeRise, 0, 1);
   // Foam is the turbulent bore veil left by an irreversible break. Its
-  // EXTENT along the crest is the depth-limited contour (H/d >= gamma):
-  // breakingProximity is 1 inside the reef's breaking band and eases to 0 on
-  // the deep flanks. Its decay is set by broken/foamAge/dissipate.
-  const foam = clamp(broken * breakingProximity * dzGate * foamFade * dissipate, 0, 1);
+  // extent along the crest is the peel front itself (broken); its amplitude
+  // decays with foam age and the set lifecycle. No spatial proximity mask:
+  // that would re-shoal the foam as the front moves into shallower water.
+  const foam = clamp(broken * dzGate * foamFade * dissipate, 0, 1);
 
   // --- crest lip line + spray: visual field, gated by the same breaking state ---
   const crestBase =

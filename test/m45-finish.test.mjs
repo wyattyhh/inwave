@@ -336,7 +336,26 @@ test("M4 states are part of the state machine and hold until their own exit", as
   assert.equal(resolveState("TURTLE_ROLL", ctx), "TURTLE_ROLL");
 
   const html = await readFile("index.html", "utf8");
-  assert.match(html, /aria-label="inwave on GitHub"[\s\S]*?logo\.webp/);
+  // The corner badge is the logo and nothing else: no GitHub link, no Wyatt
+  // name, no text box around them.
+  const corner = html.slice(html.indexOf('<footer id="corner">'), html.indexOf("</footer>"));
+  assert.ok(corner.length > 0, "the corner badge must exist");
+  assert.match(corner, /<img class="logo"[^>]*src="\.\/logo\.webp"/, "the corner badge shows the logo");
+  assert.ok(!corner.includes("GitHub"), "the corner badge must not carry GitHub text");
+  assert.ok(!corner.includes("Wyatt"), "the corner badge must not carry Wyatt text");
+  assert.ok(!/<span/.test(corner), "the corner badge has no surrounding text box");
+  assert.ok(!/<a\s/.test(corner), "the corner badge has no link");
+  // The bubble pop: a spring scale-up that respects reduced motion and never
+  // reflows the page (transform only, no layout properties).
+  assert.match(html, /@keyframes logo-bubble \{/, "the bubble pop is a spring animation");
+  assert.match(html, /#corner \.logo \{[^}]*transform-origin: 50% 50%/s, "the pop scales about its own centre");
+  assert.match(html, /#corner \.logo \{[^}]*transform: scale\(1\)/s, "the mark rests at scale 1");
+  assert.match(html, /#corner:hover \.logo \{[^}]*animation: logo-bubble/s, "hover runs the bubble pop");
+  assert.match(html, /prefers-reduced-motion: reduce[\s\S]*?#corner:hover \.logo \{[^}]*animation: none/s,
+    "reduced motion disables the bubble pop");
+  assert.ok(!/translate|top:|left:|width:|height:/.test(
+    (html.match(/@keyframes logo-bubble \{[^}]*\}/s) ?? [""])[0],
+  ), "the bubble pop animates scale only, so it cannot shift the layout");
   assert.ok(html.includes(`>${HINT_TEXT}</div>`), "hint copy stays in sync with src/hint.ts");
   assert.match(html, /id="sound-toggle"[^>]*aria-label="Ocean sound off"[^>]*aria-pressed="false"[^>]*data-sound="off"/);
   assert.match(html, /#hint \{[^}]*pointer-events: none/);

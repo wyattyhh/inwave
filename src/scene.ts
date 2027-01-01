@@ -38,15 +38,10 @@ import {
   waveFieldGlsl,
 } from "./render/wave-glsl.ts";
 import { createLandmarkField } from "./landmark-mesh.ts";
+import { makeDeckCanvas, paintDeck } from "./deck-texture.ts";
 import { RIDE_CAMERA } from "./params.ts";
 import { stepRideCamera, type RideCameraState } from "./ride-camera.ts";
 export { RIDE_CAMERA };
-import {
-  WORDMARK_LETTERS_D,
-  WORDMARK_CURL_D,
-  WORDMARK_CURL_WIDTH,
-  WORDMARK_WIDTH,
-} from "./wordmark.ts";
 // Third-person monkey surfer prototype (?monkey=1): lazily imported so the
 // default first-person bundle stays unchanged.
 import type { MonkeyRig } from "./monkey.ts";
@@ -1125,67 +1120,23 @@ function colorFromRgb(rgb: readonly [number, number, number]): THREE.Color {
   return new THREE.Color(rgb[0], rgb[1], rgb[2]);
 }
 
-function makeDeckTexture(): THREE.CanvasTexture {
-  let deckTexture: THREE.CanvasTexture | null = null;
-  const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 2048;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    // Warm ivory base instead of near-white (#f7f5ef): under the noon sun +
-    // cyan hemisphere the old albedo left <0.4 linear headroom for the resin
-    // specular lobe, so the deck clipped to a blown-out white slab. The warm
-    // cream keeps its hue under cyan ambient light and reads as waxed fibreglass
-    // rather than grey at every hour.
-    ctx.fillStyle = "#eee0c2";
-    ctx.fillRect(0, 0, 512, 2048);
-    // Thin centre stringer (deepened so the wood line stays legible on cream).
-    ctx.fillStyle = "#aa8452";
-    ctx.fillRect(252, 24, 6, 2000);
-    // Pinline following the outline, inset from the rail.
-    ctx.strokeStyle = "rgba(40,44,48,0.58)";
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(256, 36);
-    ctx.bezierCurveTo(410, 80, 464, 380, 460, 860);
-    ctx.bezierCurveTo(456, 1400, 410, 1840, 336, 2004);
-    ctx.quadraticCurveTo(256, 2028, 176, 2004);
-    ctx.bezierCurveTo(102, 1840, 56, 1400, 52, 860);
-    ctx.bezierCurveTo(48, 380, 102, 80, 256, 36);
-    ctx.stroke();
-    // Faint warm wax speckle (slightly stronger than on near-white so it reads).
-    ctx.fillStyle = "rgba(96,88,74,0.10)";
-    for (let i = 0; i < 3000; i++) ctx.fillRect(Math.random() * 512, Math.random() * 2048, 2, 2);
-    // Gentle warm buff toward both rails: a soft lateral gradient that cues
-    // the deck's curvature under the first-person light without breaking the
-    // flat-colour style.
-    const railBuff = ctx.createLinearGradient(0, 0, 512, 0);
-    railBuff.addColorStop(0, "rgba(178,148,104,0.40)");
-    railBuff.addColorStop(0.14, "rgba(178,148,104,0)");
-    railBuff.addColorStop(0.86, "rgba(178,148,104,0)");
-    railBuff.addColorStop(1, "rgba(178,148,104,0.40)");
-    ctx.fillStyle = railBuff;
-    ctx.fillRect(0, 0, 512, 2048);
-    // Deck logo: liquid inwave mark, drawn when loaded with soft shadow
-    // so it sits in the deck lighting instead of floating as a sticker.
-    const logoImg = new Image();
-    logoImg.onload = () => {
-      ctx.save();
-      ctx.shadowColor = "rgba(20,50,80,0.35)";
-      ctx.shadowBlur = 6;
-      ctx.shadowOffsetY = 3;
-      ctx.globalAlpha = 0.92;
-      ctx.drawImage(logoImg, 66, 250, 380, 117);
-      ctx.restore();
-      if (deckTexture) deckTexture.needsUpdate = true;
-    };
-    logoImg.src = "/logo.webp";
-  }
+interface DeckTexture {
+  texture: THREE.CanvasTexture;
+  canvas: HTMLCanvasElement;
+}
+
+/**
+ * The deck paint lives in its own module (src/deck-texture.ts) so the
+ * logo-on-board blending is testable and renderable without pulling in
+ * Three.js. The canvas is kept alongside the texture so a late-arriving
+ * logo raster can be re-printed onto the board.
+ */
+function makeDeckTexture(logo: HTMLImageElement | null): DeckTexture {
+  const canvas = makeDeckCanvas(logo);
   const texture = new THREE.CanvasTexture(canvas);
-  deckTexture = texture;
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
-  return texture;
+  return { texture, canvas };
 }
 
 // Locomotion modes reserved for P02's state machine; arms consume actual
@@ -1400,7 +1351,7 @@ export class FrameGate {
 export function createScene(
   canvas: HTMLCanvasElement,
   params: Params,
-  opts?: { monkey?: boolean },
+  opts?: { monkey?: boolean; logoImage?: HTMLImageElement | null },
 ) {
   const monkeyMode = opts?.monkey === true;
   // Review-only look-pitch override for deterministic body-reveal captures:
@@ -1671,8 +1622,9 @@ export function createScene(
   // Waxed resin finish: high roughness, minimal clearcoat and reduced
   // specularIntensity keep the noon sun from blowing a white specular lobe
   // across the first-person deck while retaining a soft fibreglass sheen.
+  const deck = makeDeckTexture(opts?.logoImage ?? null);
   const boardMaterial = new THREE.MeshPhysicalMaterial({
-    map: makeDeckTexture(),
+    map: deck.texture,
     roughness: 0.78,
     metalness: 0,
     clearcoat: 0.08,
@@ -2198,6 +2150,18 @@ export function createScene(
     },
     setSurferState(state: SurferViewState | null): void {
       mainView = state ? { ...state } : null;
+    },
+    /**
+     * Paint the deck logo onto the board texture. Used when the logo raster
+     * lands after the scene was built (the normal path passes it in through
+     * createScene's options, so the mark is on the board in the first frame).
+     * The deck is repainted from scratch so the layer order stays exact.
+     */
+    applyDeckLogo(image: HTMLImageElement): void {
+      const ctx = deck.canvas.getContext("2d");
+      if (!ctx) return;
+      paintDeck(ctx, image);
+      deck.texture.needsUpdate = true;
     },
     getStrokePhase(): number {
       return mov.strokePhase;

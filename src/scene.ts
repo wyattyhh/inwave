@@ -1066,6 +1066,7 @@ function colorFromRgb(rgb: readonly [number, number, number]): THREE.Color {
 }
 
 function makeDeckTexture(): THREE.CanvasTexture {
+  let deckTexture: THREE.CanvasTexture | null = null;
   const canvas = document.createElement("canvas");
   canvas.width = 512;
   canvas.height = 2048;
@@ -1116,11 +1117,12 @@ function makeDeckTexture(): THREE.CanvasTexture {
       ctx.globalAlpha = 0.92;
       ctx.drawImage(logoImg, 66, 250, 380, 117);
       ctx.restore();
-      texture.needsUpdate = true;
+      if (deckTexture) deckTexture.needsUpdate = true;
     };
     logoImg.src = "/logo.webp";
   }
   const texture = new THREE.CanvasTexture(canvas);
+  deckTexture = texture;
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
   return texture;

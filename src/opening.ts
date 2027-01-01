@@ -210,7 +210,7 @@ export function timeToFirstReadableWave(
   field: WaveFieldLike,
   options: { dt?: number; maxSeconds?: number; view?: SpawnView; rangeM?: number } = {},
 ): FirstReadableResult {
-  const dt = options.ddt ?? 1 / 60;
+  const dt = options.dt ?? 1 / 60;
   const maxSeconds = options.maxSeconds ?? 180;
   const view = options.view ?? SPAWN_VIEW;
   const steps = Math.ceil(maxSeconds / dt);

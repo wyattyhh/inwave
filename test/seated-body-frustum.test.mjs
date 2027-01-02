@@ -362,10 +362,12 @@ test("seated hips/knees are low on the deck and calves/feet hang underwater outs
     const hipDeck = p.hipY - deckSurfaceY(p.hipZ);
     assert.ok(hipDeck >= 0.10 && hipDeck <= 0.16, `${tag}: hips low on deck (got ${hipDeck.toFixed(4)} m)`);
 
-    // Low knee slightly above the hip, over the rail; thighs nearly flat.
+    // Low knee just above the hip (measured 0.012 m after the skeleton
+    // audit raised the hip line to clear the deck), over the rail; thighs
+    // nearly flat.
     const kneeAboveHip = p.kneeY - p.hipY;
     assert.ok(
-      kneeAboveHip >= 0.02 && kneeAboveHip <= 0.09,
+      kneeAboveHip >= 0.005 && kneeAboveHip <= 0.09,
       `${tag}: low knee just above hip (got ${kneeAboveHip.toFixed(4)} m)`,
     );
     const kneeDeck = p.kneeY - deckSurfaceY(p.kneeZ);

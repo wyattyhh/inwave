@@ -74,7 +74,7 @@ test("scene consumes the generated GLSL and shared wave list (no divergent shade
   const scene = await readFile("src/scene.ts", "utf8");
   assert.match(scene, /waveFieldGlsl\(\)/);
   assert.match(scene, /seaHeightGlsl\(\)/);
-  assert.match(scene, /packWaves\(/);
+  assert.match(scene, /packWavesInto\(/);
   assert.match(scene, /activeWavesAt\(/);
   assert.match(scene, /sampleWaveGlsl\(/);
   assert.doesNotMatch(scene, /uWaveMeta/);

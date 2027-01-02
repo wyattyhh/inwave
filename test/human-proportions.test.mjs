@@ -4,8 +4,10 @@
 // dimensions, the three poses (prone / seated / standing) solved from the
 // same segment lengths, connected spine/neck/head/eye chains, feet/hands
 // placed on the real 7'8" board (2.34 x 0.55 m) without hull penetration,
-// and camera eye anchors that are real pose outputs of the skeleton (no
-// scene camera constants involved).
+// camera eye anchors that are real pose outputs of the skeleton (no scene
+// camera constants), the canonical human-body foot contract (foot origin =
+// ankle joint, sole 0.075 below), the neck mesh staying >= 0.10 m from the
+// eye, and exact limb lengths through the whole sit x pop-up blend.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,8 +15,10 @@ import { readFileSync } from "node:fs";
 import { BOARD_DIMS } from "../src/board-physics.ts";
 import {
   HUMAN,
+  MAKEHUMAN_ARM,
   EYE_OFFSET,
   BODY_LIMBS,
+  STANDING_SOLE_LIFT,
   DECK_TOP_Y,
   CALM_WATERLINE_Y,
   PRONE_BODY,
@@ -64,30 +68,36 @@ function elbowDeg(S, W, l1, l2) {
 }
 
 /**
- * Existing extruded foot mesh bounds in foot-local coordinates at footScale:
- * shape (x width +-0.076 incl bevel, z from -0.156 toe to +0.158 heel, bevel
- * +-0.010) and extrude y [0.094, 0.146] (bevel 0.010 + depth 0.032 + translate
- * 0.104), all scaled by footScale. Scene Euler order is Rx(pitch) * Ry(yaw).
+ * Canonical human-body foot mesh contract (src/human-body.ts footGeometry):
+ * origin = pose `foot` anchor (= ankle joint), local +Y up, -Z toes, sole
+ * plane at y = -0.075, length 0.265 (toe z -0.185 .. heel z +0.080), width
+ * 0.095 (x +-0.0475). Mesh scales x/z by footScale and y by
+ * footSoleOffset/0.075; scene Euler order is Rx(pitch) * Ry(yaw).
  */
 const FOOT_MESH = {
-  xMin: -0.076 * BODY_LIMBS.footScale,
-  xMax: 0.076 * BODY_LIMBS.footScale,
-  zMin: -(0.156 + 0.010) * BODY_LIMBS.footScale,
-  zMax: (0.158 + 0.010) * BODY_LIMBS.footScale,
-  yMin: 0.094 * BODY_LIMBS.footScale,
-  yMax: 0.146 * BODY_LIMBS.footScale,
+  xMin: -0.0475,
+  xMax: 0.0475,
+  zMin: -0.185,
+  zMax: 0.08,
+  yMin: -0.075,
+  yMax: 0.0,
 };
 
-/** World corners of the foot mesh box for a LegAnchors foot. */
+/** World corners of the canonical foot mesh box for a LegAnchors foot. */
 function footCorners(leg) {
+  const sx = BODY_LIMBS.footScale;
+  const sy = BODY_LIMBS.footSoleOffset / 0.075;
   const out = [];
   for (const x of [FOOT_MESH.xMin, FOOT_MESH.xMax]) {
     for (const y of [FOOT_MESH.yMin, FOOT_MESH.yMax]) {
       for (const z of [FOOT_MESH.zMin, FOOT_MESH.zMax]) {
-        const cy = Math.cos(leg.footYaw), sy = Math.sin(leg.footYaw);
-        const x1 = x * cy + z * sy;
-        const y1 = y;
-        const z1 = -x * sy + z * cy;
+        const lx = x * sx;
+        const ly = y * sy;
+        const lz = z * sx;
+        const cy = Math.cos(leg.footYaw), syaw = Math.sin(leg.footYaw);
+        const x1 = lx * cy + lz * syaw;
+        const y1 = ly;
+        const z1 = -lx * syaw + lz * cy;
         const cp = Math.cos(leg.footPitch), sp = Math.sin(leg.footPitch);
         out.push({
           x: leg.foot.x + x1,
@@ -100,6 +110,57 @@ function footCorners(leg) {
   return out;
 }
 
+/**
+ * Min distance from the eye to the human-body neck mesh vertices for a pose.
+ * Mirrors src/human-body.ts: neck loft spans neckBase - 0.035*dir to
+ * neckTop + 0.025*dir with rings at t = 0, 0.35, 0.7, 1.0, rx = [0.058,
+ * 0.053, 0.050, 0.049], rz = [0.058, 0.055, 0.052, 0.052], 10 radial
+ * segments, limbQuat frame (local +Y along neckDir).
+ */
+function neckMinDistanceToEye(pose) {
+  const dir = sub(pose.neckTop, pose.neckBase);
+  const nlen = len(dir);
+  const uy = scale(dir, 1 / nlen);
+  const ref = Math.abs(uy.x) > 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+  const uxRaw = sub(ref, scale(uy, dot(ref, uy)));
+  const ux = scale(uxRaw, 1 / len(uxRaw));
+  const uz = {
+    x: ux.y * uy.z - ux.z * uy.y,
+    y: ux.z * uy.x - ux.x * uy.z,
+    z: ux.x * uy.y - ux.y * uy.x,
+  };
+  const start = sub(pose.neckBase, scale(uy, 0.035));
+  const total = nlen + 0.035 + 0.025;
+  const rings = [
+    { y: 0.0, rx: 0.058, rz: 0.058 },
+    { y: 0.35, rx: 0.053, rz: 0.055 },
+    { y: 0.7, rx: 0.05, rz: 0.052 },
+    { y: 1.0, rx: 0.049, rz: 0.052 },
+  ];
+  let best = Infinity;
+  for (const r of rings) {
+    for (let j = 0; j < 10; j++) {
+      const a = (j / 10) * Math.PI * 2;
+      const lx = r.rx * Math.sin(a);
+      const lz = r.rz * Math.cos(a);
+      const ly = r.y * total;
+      const p = {
+        x: start.x + ux.x * lx + uy.x * ly + uz.x * lz,
+        y: start.y + ux.y * lx + uy.y * ly + uz.y * lz,
+        z: start.z + ux.z * lx + uy.z * ly + uz.z * lz,
+      };
+      const d = dist(p, pose.eye);
+      if (d < best) best = d;
+    }
+  }
+  // Caps (ring centers) too.
+  for (const y of [0, total]) {
+    const p = add(start, scale(uy, y));
+    best = Math.min(best, dist(p, pose.eye));
+  }
+  return best;
+}
+
 const noseZ = -BOARD_DIMS.length / 2;
 const tailZ = BOARD_DIMS.length / 2;
 
@@ -107,23 +168,34 @@ const tailZ = BOARD_DIMS.length / 2;
 // 1. Fixed real dimensions
 // ---------------------------------------------------------------------------
 
-test("HUMAN: 1.78 m upright chain sums exactly and segments are real proportions", () => {
+test("HUMAN: geometric upright chain is exactly 1.78 m with real proportions", () => {
   const H = HUMAN;
-  const upright =
-    H.ankleHeight + H.shin + H.thigh + H.torsoLength + H.neckLength + H.headHeight;
-  near(upright, 1.78, EPS, "sole -> head top");
+  // Geometric upright mesh chain (human-body head origin = head center, spans
+  // +-headHeight/2): sole -> ankle -> knee -> hip -> shoulder -> neckTop ->
+  // head center -> head top.
+  const hipLine = H.ankleHeight + H.shin + H.thigh;
+  const shoulderLine = hipLine + H.torsoLength;
+  const neckTop = shoulderLine + H.neckLength;
+  const headCenter = neckTop + H.headCenterFromBottom;
+  const headTop = headCenter + H.headHeight / 2;
+  near(hipLine, 0.955, EPS, "sole -> hip joint");
+  near(shoulderLine, 1.465, EPS, "sole -> shoulder line");
+  near(H.neckLength + H.headCenterFromBottom + H.headHeight / 2, 0.315, EPS,
+    "shoulder line -> head top");
+  near(headCenter, 1.665, EPS, "upright head center");
+  near(headTop, 1.78, EPS, "geometric upright head top");
   near(H.height, 1.78, EPS);
-  near(H.ankleHeight + H.shin + H.thigh, 0.955, EPS, "sole -> hip joint");
-  near(H.ankleHeight + H.shin + H.thigh + H.torsoLength, 1.465, EPS, "sole -> shoulder line");
-  near(H.neckLength + H.headHeight, 0.315, EPS, "shoulder line -> head top");
-  near(H.upperArm + H.foreArm, 0.59, EPS, "shoulder -> wrist");
+  near(H.headCenterFromBottom, 0.13, EPS);
+  near(H.neckLength, 0.07, EPS);
+  near(H.headHeight, 0.23, EPS);
 
-  // Eye height is the upright skeleton eye: hip line + torso + neck + head center.
-  const uprightEye =
-    H.ankleHeight + H.shin + H.thigh + H.torsoLength + H.neckLength + H.headCenterFromBottom;
+  // Eye height is the upright skeleton eye: head center + EYE_OFFSET.up.
+  const uprightEye = headCenter + EYE_OFFSET.up;
   near(H.eyeHeight, 1.66, EPS);
-  near(uprightEye, H.eyeHeight, EPS, "upright eye = skeleton chain");
-  assert.ok(H.eyeHeight < H.height && H.eyeHeight > H.height - H.headHeight,
+  near(uprightEye, H.eyeHeight, EPS, "upright eye = geometric skeleton chain");
+  near(EYE_OFFSET.forward, 0.085, EPS);
+  near(EYE_OFFSET.up, -0.005, EPS);
+  assert.ok(H.eyeHeight < headTop && H.eyeHeight > headCenter - H.headHeight / 2,
     "eye sits inside the head, not at the top");
 
   // Real adult proportions (fractions of height).
@@ -138,30 +210,40 @@ test("HUMAN: 1.78 m upright chain sums exactly and segments are real proportions
   near(H.footLength, 0.265, EPS);
   near(H.armScale, 1.065, EPS);
 
-  // Existing MakeHuman arm mesh scaled by armScale lands on the real arm length.
-  const MH_UPPER = 0.2777;
-  const MH_FORE = 0.2761;
-  const scaledUpper = MH_UPPER * H.armScale;
-  const scaledFore = MH_FORE * H.armScale;
-  near(scaledUpper, 0.2957505, 1e-9, "scaled upper arm");
-  near(scaledFore, 0.2940465, 1e-9, "scaled fore arm");
-  near(scaledUpper + scaledFore, H.upperArm + H.foreArm, 0.001,
-    `scaled MakeHuman arm ${(scaledUpper + scaledFore).toFixed(4)} vs real ${H.upperArm + H.foreArm}`);
-  // Per-segment mesh scaling to match the target lengths within 8%.
-  assert.ok(Math.abs(scaledUpper - H.upperArm) / H.upperArm < 0.08);
-  assert.ok(Math.abs(scaledFore - H.foreArm) / H.foreArm < 0.10);
+  // Arm fields ARE the scaled MakeHuman arm mesh lengths (arms lane scales
+  // the mesh by armScale 1.065; upper 0.2777, fore 0.2761).
+  near(MAKEHUMAN_ARM.upper, 0.2777, EPS);
+  near(MAKEHUMAN_ARM.fore, 0.2761, EPS);
+  near(H.upperArm, 0.2777 * 1.065, 1e-12, "upperArm = scaled MakeHuman upper");
+  near(H.foreArm, 0.2761 * 1.065, 1e-12, "foreArm = scaled MakeHuman fore");
+  near(H.upperArm, 0.2957505, 1e-9);
+  near(H.foreArm, 0.2940465, 1e-9);
+  near(H.upperArm + H.foreArm, 0.59, 0.001, "shoulder -> wrist ~0.59");
+  near(H.upperArm + H.foreArm, 0.589797, 1e-9);
+  near(MAKEHUMAN_ARM.upper * H.armScale, H.upperArm, 1e-12);
+  near(MAKEHUMAN_ARM.fore * H.armScale, H.foreArm, 1e-12);
 });
 
-test("shared limb/foot constants stay consistent with the existing foot mesh", () => {
+test("canonical foot contract + shared limb constants match human-body mesh", () => {
   near(BODY_LIMBS.thigh, 0.45, EPS);
   near(BODY_LIMBS.shin, 0.43, EPS);
-  near(BODY_LIMBS.footScale, 0.86, EPS);
-  near(BODY_LIMBS.footSoleOffset, 0.094 * 0.86, EPS);
-  // Standing ankle at HUMAN.ankleHeight puts the sole 4 mm above the deck.
-  near(BODY_LIMBS.footAnkleY - BODY_LIMBS.footSoleOffset, HUMAN.ankleHeight - 0.004, EPS);
-  // Foot mesh length (heel->toe incl bevel) at footScale is close to 0.265.
-  const meshLen = (FOOT_MESH.zMax - FOOT_MESH.zMin);
-  near(meshLen, 0.284, 0.02, "mesh length ~real 0.265 foot");
+  near(BODY_LIMBS.footScale, 1.0, EPS);
+  near(BODY_LIMBS.footSoleOffset, 0.075, EPS);
+  near(BODY_LIMBS.footForward, 0, EPS);
+  near(BODY_LIMBS.footAnkleY, 0, EPS);
+  near(STANDING_SOLE_LIFT, 0.004, EPS);
+  // Foot origin for an ankle IS the ankle (mesh origin = ankle joint).
+  for (const [pitch, yaw, scale] of [[0, 0, 1], [-0.65, -0.18, 1], [2.6, 0.18, 1]]) {
+    const ankle = { x: 0.1, y: 0.2, z: 0.3 };
+    const foot = footOriginForAnkle(ankle, pitch, yaw, scale);
+    near(dist(foot, ankle), 0, 1e-12, "footOriginForAnkle = ankle");
+  }
+  // Canonical foot mesh spans the real foot: 0.265 long, 0.095 wide, sole 0.075 below.
+  near(FOOT_MESH.zMax - FOOT_MESH.zMin, 0.265, EPS);
+  near(FOOT_MESH.xMax - FOOT_MESH.xMin, 0.095, EPS);
+  near(FOOT_MESH.yMin, -BODY_LIMBS.footSoleOffset, EPS);
+  near(BODY_LIMBS.footScale * (FOOT_MESH.xMax - FOOT_MESH.xMin), 0.095, EPS);
+  near(BODY_LIMBS.footScale * (FOOT_MESH.zMax - FOOT_MESH.zMin), 0.265, EPS);
   // Board constants untouched: real 7'8" x 0.55 m board, deck at 0.099.
   near(BOARD_DIMS.length, 2.34, EPS);
   near(BOARD_DIMS.width, 0.55, EPS);
@@ -201,10 +283,9 @@ function checkSkeleton(label, pose) {
   near(len(pose.headUp), 1, 1e-9, `${label} headUp unit`);
   near(len(pose.headForward), 1, 1e-9, `${label} headForward unit`);
   near(dot(pose.headUp, pose.headForward), 0, 1e-9, `${label} head axes orthogonal`);
-  const headTop = add(pose.headCenter, scale(pose.headUp, HUMAN.headHeight - HUMAN.headCenterFromBottom));
-  // Head height from neckTop along headUp: headCenter offset + remaining = headHeight.
-  near(HUMAN.headCenterFromBottom + (HUMAN.headHeight - HUMAN.headCenterFromBottom), HUMAN.headHeight, 1e-12);
-  near(dist(pose.neckTop, headTop), HUMAN.headHeight, 1e-9, `${label} head spans headHeight from neckTop`);
+  const headTop = add(pose.headCenter, scale(pose.headUp, HUMAN.headHeight / 2));
+  near(dist(pose.neckTop, headTop), HUMAN.headCenterFromBottom + HUMAN.headHeight / 2,
+    1e-9, `${label} neckTop -> head top`);
 
   // Eye = headCenter + headForward * EYE_OFFSET.forward + headUp * EYE_OFFSET.up.
   const expectedEye = add(
@@ -230,27 +311,30 @@ function checkSkeleton(label, pose) {
   near(dist(hipMid, pose.spineBase), 0, 1e-12, `${label} spineBase = hip center`);
   assert.ok(pose.hips.left.x < 0 && pose.hips.right.x > 0, `${label} left is -x, right is +x`);
 
-  // Legs: exact segment lengths + connected ankle/foot.
+  // Legs: exact segment lengths, canonical foot origin = ankle.
   for (const [name, leg, side] of [["left", pose.legs.left, -1], ["right", pose.legs.right, 1]]) {
     near(dist(leg.hip, leg.knee), HUMAN.thigh, 1e-9, `${label} ${name} thigh`);
     near(dist(leg.knee, leg.ankle), HUMAN.shin, 1e-9, `${label} ${name} shin`);
-    // The knee solver only clamps when the hip-ankle distance exceeds reach.
     const d = dist(leg.hip, leg.ankle);
     assert.ok(d < HUMAN.thigh + HUMAN.shin - 0.004 + 1e-9, `${label} ${name} reachable`);
-    const footExpect = footOriginForAnkle(leg.ankle, leg.footPitch, leg.footYaw, BODY_LIMBS.footScale);
-    near(dist(leg.foot, footExpect), 0, 1e-12, `${label} ${name} foot attached at ankle`);
+    // Canonical foot contract: foot anchor IS the ankle joint (no offset, no detach).
+    near(dist(leg.foot, leg.ankle), 0, 0, `${label} ${name} foot == ankle`);
     assert.ok(side * leg.hip.x > 0, `${label} ${name} hip on its side`);
   }
-  near(pose.footScale, BODY_LIMBS.footScale, EPS);
-  near(pose.footSoleOffset, BODY_LIMBS.footSoleOffset, EPS);
+  near(pose.footScale, 1.0, EPS);
+  near(pose.footSoleOffset, 0.075, EPS);
 
   // Legacy torso view derives from the same spine.
   near(pose.torso.y, pose.spineMid.y, 1e-12, `${label} torso.y`);
   near(pose.torso.z, pose.spineMid.z, 1e-12, `${label} torso.z`);
   near(pose.torso.rotX, Math.atan2(pose.spineUp.z, pose.spineUp.y), 1e-12, `${label} torso.rotX`);
-  // torsoSurfacePoint convention: local +Y rotated by rotX maps to spineUp (y,z).
   near(Math.cos(pose.torso.rotX), pose.spineUp.y, 1e-9, `${label} torso rotX maps +Y -> spineUp.y`);
   near(Math.sin(pose.torso.rotX), pose.spineUp.z, 1e-9, `${label} torso rotX maps +Y -> spineUp.z`);
+
+  // Neck mesh stays >= 0.10 m from the eye in every pose.
+  const neckEye = neckMinDistanceToEye(pose);
+  assert.ok(neckEye >= 0.10,
+    `${label} neck mesh min distance to eye ${neckEye.toFixed(4)} >= 0.10`);
 }
 
 test("standing pose: full athletic surf crouch solved from the real skeleton", () => {
@@ -258,24 +342,28 @@ test("standing pose: full athletic surf crouch solved from the real skeleton", (
   checkSkeleton("standing", pose);
   const H = HUMAN;
 
-  // Feet planted flat on the deck, within the hull planform, plausible stance.
+  // Feet planted flat on the deck (canonical foot origin = ankle), within the
+  // hull planform, plausible stance.
   for (const [name, leg] of [["left", pose.legs.left], ["right", pose.legs.right]]) {
     assert.ok(leg.footPitch === 0, `${name} foot flat (footPitch 0)`);
-    const soleY = leg.foot.y + BODY_LIMBS.footSoleOffset;
-    const deck = deckSurfaceY(leg.foot.z);
-    near(soleY, deck + 0.004, 1e-6, `${name} sole rests on deck+4mm`);
-    near(leg.ankle.y - soleY, H.ankleHeight - 0.004, 1e-6, `${name} ankle real height above sole`);
-    near(leg.ankle.y, deckSurfaceY(leg.ankle.z) + H.ankleHeight, 1e-9, `${name} ankle at ankleHeight`);
-    const hullHW = boardHullHalfWidth(leg.foot.z);
+    near(dist(leg.foot, leg.ankle), 0, 0, `${name} foot anchor = ankle`);
+    const deck = deckSurfaceY(leg.ankle.z);
+    // Sole plane = ankle + Rx(0)*Ry(yaw)*(0, -0.075, 0) = ankle.y - 0.075.
+    const soleClearance = leg.ankle.y - BODY_LIMBS.footSoleOffset - deck;
+    near(soleClearance, STANDING_SOLE_LIFT, 1e-9, `${name} sole clearance above deck`);
+    near(soleClearance, 0.004, 1e-9, `${name} sole rests at deck + 4 mm`);
+    near(leg.ankle.y, deck + H.ankleHeight + STANDING_SOLE_LIFT, 1e-9, `${name} ankle height`);
+    near(leg.ankle.y - soleClearance - deck, H.ankleHeight, 1e-9, `${name} ankle real height above sole`);
+    const hullHW = boardHullHalfWidth(leg.ankle.z);
     assert.ok(hullHW > 0.2, `${name} foot over the deck planform`);
-    const outerEdge = Math.abs(leg.foot.x) + H.footWidth / 2;
-    assert.ok(outerEdge < hullHW - 0.05,
-      `${name} foot inside rail by >5cm: outer ${outerEdge.toFixed(4)} hull ${hullHW.toFixed(4)}`);
-    assert.ok(leg.foot.x * (name === "left" ? -1 : 1) > 0, `${name} foot on its side`);
-    // Foot mesh box stays above the deck (no penetration through the board).
+    assert.ok(leg.ankle.x * (name === "left" ? -1 : 1) > 0, `${name} foot on its side`);
+    // Foot mesh box sits inside the rail and above the deck (sole at +4 mm).
     for (const c of footCorners(leg)) {
-      assert.ok(c.y >= deckSurfaceY(c.z) - 0.002,
-        `${name} foot mesh corner below deck: ${fmt(c)} deck ${deckSurfaceY(c.z).toFixed(4)}`);
+      const cDeck = deckSurfaceY(c.z);
+      assert.ok(c.y >= cDeck + 0.003, `${name} foot mesh corner below deck: ${fmt(c)} deck ${cDeck.toFixed(4)}`);
+      const cHull = boardHullHalfWidth(c.z);
+      assert.ok(cHull > 0 && Math.abs(c.x) < cHull - 0.05,
+        `${name} foot mesh corner inside rail by >5cm: ${fmt(c)} hull ${cHull.toFixed(4)}`);
     }
     // Clearance of every limb joint above the hull.
     for (const [jn, p] of [["hip", leg.hip], ["knee", leg.knee], ["ankle", leg.ankle]]) {
@@ -291,7 +379,7 @@ test("standing pose: full athletic surf crouch solved from the real skeleton", (
   assert.ok(pose.legs.left.ankle.z < pose.legs.right.ankle.z, "front foot toward nose");
   const stanceLength = pose.legs.right.ankle.z - pose.legs.left.ankle.z;
   assert.ok(stanceLength > 0.4 && stanceLength < 0.55, `stance length ${stanceLength.toFixed(3)} m`);
-  // Stance outer width (outer edge of foot to outer edge of foot): 0.32-0.38 m.
+  // Stance outer width (outer foot-edge to outer foot-edge): 0.32-0.38 m.
   const stanceOuter = 2 * (Math.max(Math.abs(pose.legs.left.foot.x), Math.abs(pose.legs.right.foot.x)) + H.footWidth / 2);
   assert.ok(stanceOuter >= 0.32 && stanceOuter <= 0.38,
     `stance outer width ${stanceOuter.toFixed(3)} m within 0.32-0.38`);
@@ -320,21 +408,29 @@ test("seated pose: hips low, real thighs to low knees, calves/feet outboard unde
 
   for (const [name, leg] of [["left", pose.legs.left], ["right", pose.legs.right]]) {
     const side = name === "left" ? -1 : 1;
-    // Hips low on the deck.
+    // Hips low on the deck (joint center ~0.13 above it so the human-body
+    // shorts/thigh shells clear the deck).
     const hipDeckH = leg.hip.y - deckSurfaceY(leg.hip.z);
-    near(hipDeckH, 0.075, 1e-9, `${name} hip joint 0.075 m above deck`);
+    assert.ok(hipDeckH >= 0.12 && hipDeckH <= 0.14,
+      `${name} hip joint ${hipDeckH.toFixed(3)} m above deck (0.12-0.14)`);
     near(Math.abs(leg.hip.x), HUMAN.hipJointWidth / 2, 1e-9);
-    // Ankle below the calm waterline and outboard of the hull.
+    // Canonical foot: foot anchor = ankle, below the calm waterline, outboard.
+    near(dist(leg.foot, leg.ankle), 0, 0, `${name} foot == ankle`);
     assert.ok(leg.ankle.y < CALM_WATERLINE_Y, `${name} ankle below calm waterline: ${leg.ankle.y}`);
     const hullAtAnkle = boardHullHalfWidth(leg.ankle.z);
     assert.ok(hullAtAnkle > 0.2, `${name} ankle is alongside the board, not past the ends`);
     assert.ok(side * leg.ankle.x > hullAtAnkle + 0.1,
       `${name} ankle well outboard: |x| ${Math.abs(leg.ankle.x)} vs hull ${hullAtAnkle}`);
     assert.ok(Math.abs(leg.ankle.z) < BOARD_DIMS.length / 2, `${name} ankle within board length`);
-    // Foot hangs fully outside the hull and below the waterline.
-    assert.ok(side * leg.foot.x > boardHullHalfWidth(leg.foot.z), `${name} foot origin outboard of hull`);
-    assert.ok(leg.foot.y < CALM_WATERLINE_Y, `${name} foot below calm waterline`);
     assert.ok(leg.footPitch < -0.3, `${name} foot toes-down`);
+    // Foot mesh hangs fully outside the hull and below the waterline.
+    for (const c of footCorners(leg)) {
+      assert.ok(c.y < CALM_WATERLINE_Y - 0.02,
+        `${name} seated foot mesh corner above/at waterline: ${fmt(c)}`);
+      assert.ok(boardClearance(c) > 0,
+        `${name} seated foot mesh corner inside hull: ${fmt(c)} clearance ${boardClearance(c)}`);
+      assert.ok(side * c.x > boardHullHalfWidth(c.z), `${name} seated foot corner outboard`);
+    }
     // Knee low (just above the hip), outboard near the rail, above the deck.
     assert.ok(leg.knee.y > leg.hip.y && leg.knee.y - leg.hip.y < 0.16,
       `${name} knee low: ${(leg.knee.y - leg.hip.y).toFixed(3)} above hip`);
@@ -347,11 +443,6 @@ test("seated pose: hips low, real thighs to low knees, calves/feet outboard unde
     // No leg joint inside the solid hull.
     for (const [jn, p] of [["hip", leg.hip], ["knee", leg.knee], ["ankle", leg.ankle]]) {
       assert.ok(boardClearance(p) > 0, `${name} ${jn} inside hull (clearance ${boardClearance(p)})`);
-    }
-    // Foot mesh box never enters the solid board volume.
-    for (const c of footCorners(leg)) {
-      assert.ok(boardClearance(c) > -1e-6,
-        `${name} seated foot mesh corner inside hull: ${fmt(c)} clearance ${boardClearance(c)}`);
     }
   }
 
@@ -377,13 +468,13 @@ test("seated pose: hips low, real thighs to low knees, calves/feet outboard unde
   near(pose.footX, Math.abs(r.foot.x), 1e-12);
   near(pose.footY, r.foot.y, 1e-12);
   near(pose.footZ, r.foot.z, 1e-12);
+  near(pose.footY, pose.ankleY, 1e-12, "legacy footY == ankleY (canonical foot)");
   near(pose.shoulderX, Math.abs(pose.shoulders.right.x), 1e-12);
   near(pose.shoulderY, pose.shoulders.right.y, 1e-12);
   near(pose.shoulderZ, pose.shoulders.right.z, 1e-12);
   assert.ok(pose.shoulderX > 0 && pose.shoulderX < 0.2, "seated shoulderX legacy field in metres");
   assert.equal(pose.framingPitch, 0.22);
   assert.equal(pose.fovWiden, 10);
-  // seatedLegAnchors mirrors the skeleton legs.
   assert.equal(seatedLegAnchors(pose, -1), pose.legs.left);
   assert.equal(seatedLegAnchors(pose, 1), pose.legs.right);
 });
@@ -394,13 +485,14 @@ test("prone pose: 1.78 m body fits the 2.34 m board, head up, arms reach hand re
   const H = HUMAN;
 
   // Board fit: head top stays inside the nose with >= 0.12 m margin.
-  const headTop = add(pose.headCenter, scale(pose.headUp, H.headHeight - H.headCenterFromBottom));
+  const headTop = add(pose.headCenter, scale(pose.headUp, H.headHeight / 2));
   assert.ok(headTop.z >= noseZ + 0.12,
     `head top z ${headTop.z.toFixed(3)} inside nose ${noseZ} + 0.12 (margin ${(headTop.z - noseZ).toFixed(3)})`);
   assert.ok(headTop.y > pose.spineTop.y, "head lifted above the shoulder line");
 
-  // Feet/ankles near the tail without gross overhang: feet mesh inside tail.
+  // Feet/ankles near the tail without gross overhang: foot mesh inside tail.
   for (const [name, leg] of [["left", pose.legs.left], ["right", pose.legs.right]]) {
+    near(dist(leg.foot, leg.ankle), 0, 0, `${name} foot == ankle`);
     assert.ok(leg.ankle.z > 0.85, `${name} ankle near the tail: z ${leg.ankle.z}`);
     const corners = footCorners(leg);
     const maxZ = Math.max(...corners.map((c) => c.z));
@@ -418,13 +510,14 @@ test("prone pose: 1.78 m body fits the 2.34 m board, head up, arms reach hand re
     for (const c of corners) {
       assert.ok(c.y >= deckSurfaceY(c.z) + 0.01,
         `${name} prone foot corner reaches deck: ${fmt(c)} deck ${deckSurfaceY(c.z).toFixed(4)}`);
-      assert.ok(Math.abs(c.x) < boardHullHalfWidth(c.z) + 0.12,
+      assert.ok(Math.abs(c.x) < boardHullHalfWidth(c.z) + 0.02,
         `${name} prone foot not grossly outboard: ${fmt(c)}`);
     }
-    // Slight natural knee bend, knee lifted above the hip-ankle line but low.
+    // Slightly bent natural knees (well inside the 0.88 m reach so the sit-up
+    // knee solve stays smooth): 120-165 deg, modest lift.
     const kneeDeg = jointAngleDeg(leg.knee, leg.hip, leg.ankle);
-    assert.ok(kneeDeg > 135 && kneeDeg < 175, `${name} prone knee nearly straight (${kneeDeg.toFixed(1)} deg)`);
-    assert.ok(leg.knee.y - Math.max(leg.hip.y, leg.ankle.y) < 0.15, `${name} knee lift modest`);
+    assert.ok(kneeDeg > 120 && kneeDeg < 165, `${name} prone knee slightly bent (${kneeDeg.toFixed(1)} deg)`);
+    assert.ok(leg.knee.y - Math.max(leg.hip.y, leg.ankle.y) < 0.18, `${name} knee lift modest`);
   }
   assert.ok(pose.legs.left.ankle.z > noseZ && pose.legs.right.ankle.z < tailZ, "ankles within board");
 
@@ -438,7 +531,6 @@ test("prone pose: 1.78 m body fits the 2.34 m board, head up, arms reach hand re
   assert.ok(pose.eye.z < pose.shoulders.left.z && pose.eye.z < pose.shoulders.right.z,
     "shoulders behind the eye");
   assert.ok(pose.eye.z > noseZ && pose.eye.y > deckSurfaceY(pose.eye.z), "eye over the board above deck");
-  // Head looks forward, not straight down into the deck.
   assert.ok(pose.headForward.z < -0.9 && pose.headForward.y > -0.35 && pose.headForward.y < 0,
     `prone head forward ${fmt(pose.headForward)} looks along the board`);
 
@@ -450,6 +542,7 @@ test("prone pose: 1.78 m body fits the 2.34 m board, head up, arms reach hand re
 
   // Hand rest targets: on the deck beside the rails, reachable by the real arm.
   const armLen = H.upperArm + H.foreArm;
+  near(armLen, 0.589797, 1e-9);
   for (const [name, S, W] of [
     ["left", pose.shoulders.left, pose.handRest.left],
     ["right", pose.shoulders.right, pose.handRest.right],
@@ -469,8 +562,7 @@ test("prone pose: 1.78 m body fits the 2.34 m board, head up, arms reach hand re
     const elbowReal = elbowDeg(S, W, H.upperArm, H.foreArm);
     assert.ok(elbowReal >= 95 && elbowReal <= 140,
       `${name} elbow ${elbowReal.toFixed(1)} deg within 95-140`);
-    // Arms.ts solver still uses the unscaled MakeHuman arm lengths: also natural there.
-    const elbowMesh = elbowDeg(S, W, 0.2777, 0.2761);
+    const elbowMesh = elbowDeg(S, W, MAKEHUMAN_ARM.upper, MAKEHUMAN_ARM.fore);
     assert.ok(elbowMesh >= 95 && elbowMesh <= 140,
       `${name} elbow (unscaled mesh arm) ${elbowMesh.toFixed(1)} deg within 95-140`);
   }
@@ -535,6 +627,105 @@ test("eye anchors are real skeleton outputs with no scene camera constants", () 
   }
 });
 
+test("blendedLegAnchors keeps exact limb lengths and attached feet across the sit x pop grid", () => {
+  const seated = seatedBodyPose(false, 0);
+  const stand = standingBodyPose(false, 0);
+  const prone = proneBodyPose(false, 0);
+
+  // 17 x 17 sit x pop grid: exact thigh/shin lengths, foot == ankle, joints clear deck hull.
+  for (let i = 0; i <= 16; i++) {
+    for (let j = 0; j <= 16; j++) {
+      const sitS = i / 16;
+      const popUpS = j / 16;
+      for (const side of [-1, 1]) {
+        const leg = blendedLegAnchors(seated, stand, side, sitS, popUpS);
+        near(dist(leg.hip, leg.knee), HUMAN.thigh, 1e-9,
+          `grid(${sitS.toFixed(2)},${popUpS.toFixed(2)}) side ${side} thigh`);
+        near(dist(leg.knee, leg.ankle), HUMAN.shin, 1e-9,
+          `grid(${sitS.toFixed(2)},${popUpS.toFixed(2)}) side ${side} shin`);
+        near(dist(leg.foot, leg.ankle), 0, 0,
+          `grid(${sitS.toFixed(2)},${popUpS.toFixed(2)}) side ${side} foot == ankle`);
+        // Hip/ankle/knee never inside the solid hull (above deck or outboard).
+        for (const [jn, p] of [["hip", leg.hip], ["knee", leg.knee], ["ankle", leg.ankle]]) {
+          assert.ok(boardClearance(p) > 0,
+            `grid(${sitS.toFixed(2)},${popUpS.toFixed(2)}) side ${side} ${jn} in hull: clearance ${boardClearance(p)}`);
+        }
+      }
+    }
+  }
+  // Dense sit x pop grid continuity: advancing sitS or popUpS by 1/120 (one
+  // 120 fps frame of a 1 s transition, all directions including the diagonal)
+  // moves no joint by more than 0.03 m.
+  const D = 1 / 120;
+  let maxDenseStep = 0;
+  for (let i = 0; i <= 12; i++) {
+    for (let j = 0; j <= 12; j++) {
+      const sitS = i / 12;
+      const popUpS = j / 12;
+      for (const side of [-1, 1]) {
+        const a = blendedLegAnchors(seated, stand, side, sitS, popUpS);
+        for (const [ds, dp] of [[D, 0], [0, D], [D, D], [-D, 0], [0, -D]]) {
+          const ns = sitS + ds;
+          const np = popUpS + dp;
+          if (ns < 0 || ns > 1 || np < 0 || np > 1) continue;
+          const b = blendedLegAnchors(seated, stand, side, ns, np);
+          for (const k of ["hip", "knee", "ankle", "foot"]) {
+            maxDenseStep = Math.max(maxDenseStep, dist(a[k], b[k]));
+          }
+        }
+      }
+    }
+  }
+  assert.ok(maxDenseStep <= 0.03,
+    `max joint step per 1/120 parameter step over the sit x pop grid ${maxDenseStep.toFixed(4)} <= 0.03`);
+  // Eye blend (linear between pose eye anchors) stays smooth too.
+  const eyeStepSit = dist(prone.eye, seated.eye) / 60;
+  const eyeStepPop = dist(seated.eye, stand.eye) / 60;
+  assert.ok(eyeStepSit <= 0.03 && eyeStepPop <= 0.03,
+    `eye steps sit ${eyeStepSit.toFixed(4)} pop ${eyeStepPop.toFixed(4)} <= 0.03`);
+
+  // Endpoints reproduce prone / seated / standing legs exactly.
+  for (const side of [-1, 1]) {
+    const poseProne = side < 0 ? prone.legs.left : prone.legs.right;
+    const sitLeg = seatedLegAnchors(seated, side);
+    const upLeg = standingLegAnchors(stand, side);
+    const p0 = blendedLegAnchors(seated, stand, side, 0, 0);
+    const s1 = blendedLegAnchors(seated, stand, side, 1, 0);
+    const u1 = blendedLegAnchors(seated, stand, side, 1, 1);
+    for (const k of ["hip", "knee", "ankle", "foot"]) {
+      near(dist(p0[k], poseProne[k]), 0, 1e-9, `blend endpoint prone ${k}`);
+      near(dist(s1[k], sitLeg[k]), 0, 1e-9, `blend endpoint seated ${k}`);
+      near(dist(u1[k], upLeg[k]), 0, 1e-9, `blend endpoint standing ${k}`);
+    }
+  }
+
+  // 1/120 s frame steps with a 0.5 s transition (parameter advances 1/60 per
+  // frame): sit-up (pop 0) and pop-up (sit 1) paths stay <= 0.03 m/frame.
+  for (const [name, at] of [
+    ["sit-up", (u) => [u, 0]],
+    ["pop-up", (u) => [1, u]],
+  ]) {
+    const frames = 60;
+    let prev = null;
+    let maxHip = 0, maxKnee = 0, maxAnkle = 0;
+    for (let k = 0; k <= frames; k++) {
+      const [sitS, popUpS] = at(k / frames);
+      const cur = [blendedLegAnchors(seated, stand, -1, sitS, popUpS), blendedLegAnchors(seated, stand, 1, sitS, popUpS)];
+      if (prev) {
+        for (let q = 0; q < 2; q++) {
+          maxHip = Math.max(maxHip, dist(cur[q].hip, prev[q].hip));
+          maxKnee = Math.max(maxKnee, dist(cur[q].knee, prev[q].knee));
+          maxAnkle = Math.max(maxAnkle, dist(cur[q].ankle, prev[q].ankle));
+        }
+      }
+      prev = cur;
+    }
+    assert.ok(maxHip <= 0.03, `${name} max hip step ${maxHip.toFixed(4)} <= 0.03`);
+    assert.ok(maxKnee <= 0.03, `${name} max knee step ${maxKnee.toFixed(4)} <= 0.03`);
+    assert.ok(maxAnkle <= 0.03, `${name} max ankle step ${maxAnkle.toFixed(4)} <= 0.03`);
+  }
+});
+
 test("legacy helpers stay compatible with the updated limb lengths", () => {
   const seated = seatedBodyPose(false, 0);
   const stand = standingBodyPose(false, 0);
@@ -542,32 +733,6 @@ test("legacy helpers stay compatible with the updated limb lengths", () => {
   // standingLegAnchors mirrors the skeleton legs.
   assert.equal(standingLegAnchors(stand, -1), stand.legs.left);
   assert.equal(standingLegAnchors(stand, 1), stand.legs.right);
-
-  // blendedLegAnchors endpoints reproduce prone / seated / standing legs.
-  for (const side of [-1, 1]) {
-    const poseProne = side < 0 ? proneBodyPose(false, 0).legs.left : proneBodyPose(false, 0).legs.right;
-    const p0 = blendedLegAnchors(seated, stand, side, 0, 0);
-    const s1 = blendedLegAnchors(seated, stand, side, 1, 0);
-    const u1 = blendedLegAnchors(seated, stand, side, 1, 1);
-    const sitLeg = seatedLegAnchors(seated, side);
-    const upLeg = standingLegAnchors(stand, side);
-    for (const k of ["hip", "knee", "ankle", "foot"]) {
-      near(dist(p0[k], poseProne[k]), 0, 1e-12, `blend endpoint prone ${k}`);
-      near(dist(s1[k], sitLeg[k]), 0, 1e-12, `blend endpoint seated ${k}`);
-      near(dist(u1[k], upLeg[k]), 0, 1e-12, `blend endpoint standing ${k}`);
-    }
-    // Continuous through the whole sit/pop-up cycle.
-    let prev = null;
-    for (let i = 0; i <= 40; i++) {
-      const t = i / 40;
-      const a = blendedLegAnchors(seated, stand, side, t, 0);
-      if (prev) {
-        assert.ok(dist(a.ankle, prev.ankle) < 0.12, `sit blend ankle step at t=${t}`);
-        assert.ok(dist(a.knee, prev.knee) < 0.08, `sit blend knee step at t=${t}`);
-      }
-      prev = a;
-    }
-  }
 
   // solveKnee returns exact segment lengths within reach.
   const hip = { x: 0, y: 0.68, z: 0 };

@@ -94,7 +94,15 @@ export const RIDE = {
   decelTau: 1.25,
   trimTau: 0.3,
   trimSpeedGain: 0.95,
-  slopeGain: 2.4,
+  /**
+   * Shoreward face-slope response gain: the sampled face dhdz is multiplied by
+   * this before the 1.5 ride-model clamp. Recalibrated (wb-faceslope-decouple)
+   * after wb-wave-strip steepened the shared analytic face cross-section: at
+   * 2.4 the medium-steepness face already saturated at the 1.5 clamp and tied
+   * with steep faces, adding ~0.5 m/s to the medium target speed. 1.3 restores
+   * the calibrated soft < medium < steep separation and speed magnitudes.
+   */
+  slopeGain: 1.3,
   slopeSpeedGain: 0.9,
   /** Seconds the board can spend off the face before the ride ends gently. */
   lostFaceGrace: 1.6,

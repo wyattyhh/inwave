@@ -1,26 +1,33 @@
-// Standing look (pose.ts glance channel) + pose body-follow response tests.
+// Camera look (pose.ts glance channel) + pose body-follow response tests.
 //
-// Owner brief 2027-01-02:
-//  - camera look must track the steering target with minimal lag: 90% in
-//    <= ~35 ms, no overshoot/trailing, at 30/60/120 Hz;
-//  - CHASE/TAKEOFF look-back stays a natural, head-only over-the-shoulder
-//    glance (no recenter, never feeds the body chain);
-//  - the rate-limited standing body follower aligns ~90% in 0.25-0.5 s for
-//    typical route changes, no overshoot/ring, and never exceeds the
-//    steering alignment rate;
-//  - prone LINEUP / POSITIONING / PADDLE pose channels are unchanged.
+// Owner brief 2027-01-02 (AGENTS.md "Steering / riding feel"):
+//  - scope CHASE + TAKEOFF + RIDING: camera look must track the look target
+//    with minimal lag: 90% in <= ~35 ms (1-2 frames), no overshoot/trailing,
+//    at 30/60/120 Hz; head-only, no recenter, look-back cap kept;
+//  - the body aligns ~90% in 0.25-0.5 s for typical route changes, micro
+//    adjustments quick (<= 0.25 s), no overshoot/ring/dither, and never
+//    exceeds the steering alignment rate;
+//  - prone LINEUP / POSITIONING / PADDLE and seated/READY glances are
+//    unchanged (slow bounded tracker).
 //
-// Baseline measured before this change (60 Hz):
-//   standing look step 0.3/0.6 rad : 90% in 400/433 ms, CHASE look-back 433/633 ms
-//   bodyYaw follower 0.3 rad       : 90% in 600 ms, overshoot 0.043 rad, ring ~1.6 s
-// After (60 Hz):
-//   standing look step 0.3/0.6 rad : 90% in 33 ms (25 ms @120 Hz), overshoot 0
-//   bodyYaw follower 0.3 rad       : 90% in 450 ms (0.08 rad: 183 ms), overshoot 0.002 rad
-//   CHASE look-back 0.6/2.0 rad    : 90% in 433/633 ms (unchanged slow tracker)
+// Measured after the merge + root fixes (60 Hz unless noted):
+//   RIDING look step 0.3/0.6 rad : pose 90% in 33 ms (30/60/120 Hz all
+//     <= 35 ms), overshoot 0; end-to-end surfer pipeline 33 ms (steering look
+//     17 ms).
+//   CHASE / TAKEOFF look step    : pose 90% in 33 ms, end-to-end 33 ms
+//     (was 433/633 ms and TAKEOFF 60 px 670 ms with the old bounded tracker).
+//   Standing body follower (rate-limited reference + critically damped
+//     follower, BODY_RATE_TAU 0.2 s, BODY_FILTER_TAU 0.03 s):
+//     0.3 rad 90% in 333 ms, 0.08 rad in 217 ms @60/120 (233 ms @30),
+//     overshoot 0.0000 rad, monotone, settles exact, max accel ~10.4 rad/s^2
+//     (control limit RATE / BODY_RATE_TAU = 10.5 rad/s^2 at the pose-test rate).
+//   Prone glance stays on the bounded slow tracker (first step < 0.02 rad,
+//     90% >= 0.3 s, rate <= GLANCE_MAX_RATE).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  BODY_FILTER_TAU,
   BODY_RATE_TAU,
   GLANCE_MAX_RATE,
   STANDING_LOOK_TAU,
@@ -69,6 +76,27 @@ function reachTime(trace, dt, target, frac = 0.9) {
     if (Math.abs(trace[i]) >= frac * Math.abs(target)) return (i + 1) * dt;
   }
   return Infinity;
+}
+
+/**
+ * Exact largest per-frame step fraction of the fast look 3-stage linear
+ * cascade for a unit target step: the step response is
+ * y_k = 1 - e^-t (1 + t + t^2 / 2), t = k * dt / STANDING_LOOK_TAU (78.5% on
+ * frame 1 at 60 Hz, 98.9% on frame 1 at 30 Hz; the peak per-frame step at
+ * 120 Hz is later, ~43.9%).
+ */
+function fastLookMaxStepFraction(dt) {
+  const x = dt / STANDING_LOOK_TAU;
+  let prev = 0;
+  let best = 0;
+  for (let k = 1; k <= 400; k++) {
+    const t = k * x;
+    const y = 1 - Math.exp(-t) * (1 + t + 0.5 * t * t);
+    best = Math.max(best, y - prev);
+    prev = y;
+    if (1 - y < 1e-15) break;
+  }
+  return best;
 }
 
 function runStandingLookStep(target, dt) {
@@ -197,52 +225,105 @@ test("standing look tracks a fast smooth steering look: combined camera 90% <= 3
   assert.ok(Math.abs(pose.glanceYaw - 0.6) < 1e-3, "ramp ends on target");
 });
 
-// --- CHASE / TAKEOFF look-back (must stay natural, head-only) --------------
+// --- CHASE / TAKEOFF look (fast, head-only, no recenter) --------------------
 
-test("CHASE look-back keeps the natural bounded over-the-shoulder arc, no recenter", () => {
-  // Step to look straight back over the shoulder: 2 rad at 60 Hz.
+test("CHASE look-back tracks fast at 30/60/120 Hz, monotone, no overshoot, no recenter", () => {
+  // Owner 2027-01-02: CHASE look is camera look only, 90% within 1-2 frames
+  // (<= 35 ms), monotone, no overshoot. The exact 3-stage cascade moves at most
+  // its own analytic max per-frame step (78.5% at 60 Hz; ~43.9% at 120 Hz).
+  for (const hz of [30, 60, 120]) {
+    const dt = 1 / hz;
+    const frameBound = fastLookMaxStepFraction(dt) * 2.0;
+    let pose = createPose();
+    const glance = [];
+    const n = Math.round(1.0 / dt);
+    for (let i = 0; i < n; i++) {
+      pose = stepPose(pose, input(dt, {
+        mode: "CHASE",
+        desiredYaw: 0,
+        bodyTargetYaw: 0,
+        glanceTarget: 2.0,
+      }));
+      glance.push(pose.glanceYaw);
+    }
+    const label = `${hz} Hz`;
+    const t90 = reachTime(glance, dt, 2.0, 0.9);
+    assert.ok(t90 <= 0.035 + 1e-9, `${label}: look-back 90% in ${(t90 * 1000).toFixed(1)} ms (<= 35)`);
+    let maxStep = 0;
+    let peak = 0;
+    for (let i = 0; i < glance.length; i++) {
+      maxStep = Math.max(maxStep, Math.abs(glance[i] - (i ? glance[i - 1] : 0)));
+      peak = Math.max(peak, glance[i]);
+      if (i > 0) assert.ok(glance[i] >= glance[i - 1] - 1e-12, `${label}: look-back monotone frame ${i}`);
+    }
+    assert.ok(maxStep <= frameBound + 1e-9, `${label}: look-back max per-frame step ${maxStep.toFixed(4)} rad (fast cascade bound ${frameBound.toFixed(4)})`);
+    assert.ok(peak <= 2.0 + 1e-9, `${label}: look-back never overshoots (${peak})`);
+    assert.ok(Math.abs(glance.at(-1) - 2.0) < 1e-6, `${label}: settles on the look-back`);
+    // Hold for 3 s: the glance stays where the player left it (no recenter).
+    for (let i = 0; i < Math.round(3 / dt); i++) {
+      pose = stepPose(pose, input(dt, { mode: "CHASE", desiredYaw: 0, bodyTargetYaw: 0, glanceTarget: 2.0 }));
+    }
+    assert.ok(Math.abs(pose.glanceYaw - 2.0) < 1e-6, `${label}: CHASE glance holds without recenter (${pose.glanceYaw})`);
+  }
+  // Release back to forward: fast, monotone, no overshoot / no snap beyond the
+  // fast cascade's own per-frame step.
   let pose = createPose();
-  const glance = [];
-  for (let i = 0; i < 180; i++) {
-    pose = stepPose(pose, input(DT, {
-      mode: "CHASE",
-      desiredYaw: 0,
-      bodyTargetYaw: 0,
-      glanceTarget: 2.0,
-    }));
-    glance.push(pose.glanceYaw);
-  }
-  const t90 = reachTime(glance, DT, 2.0, 0.9);
-  assert.ok(t90 >= 0.4 && t90 <= 0.85, `look-back 90% in ${(t90 * 1000).toFixed(0)} ms stays natural (was 633 ms)`);
-  // Never whips: bounded per-frame step, rate, no overshoot.
-  let maxStep = 0;
-  let peak = 0;
-  for (let i = 0; i < glance.length; i++) {
-    maxStep = Math.max(maxStep, Math.abs(glance[i] - (i ? glance[i - 1] : 0)));
-    peak = Math.max(peak, glance[i]);
-  }
-  assert.ok(maxStep < 0.07, `look-back max per-frame step ${maxStep.toFixed(4)} rad`);
-  assert.ok(maxStep / DT <= GLANCE_MAX_RATE + 0.01, `look-back rate ${(maxStep / DT).toFixed(2)} <= ${GLANCE_MAX_RATE}`);
-  assert.ok(peak <= 2.0 + 1e-9, `look-back never overshoots (${peak})`);
-  // Hold for 3 s: the glance stays where the player left it (no recenter).
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 120; i++) {
     pose = stepPose(pose, input(DT, { mode: "CHASE", desiredYaw: 0, bodyTargetYaw: 0, glanceTarget: 2.0 }));
   }
-  assert.ok(Math.abs(pose.glanceYaw - 2.0) < 1e-6, `CHASE glow holds without recenter (${pose.glanceYaw})`);
-  // Release back to forward: smooth bounded return, never a snap.
+  assert.ok(Math.abs(pose.glanceYaw - 2.0) < 1e-6);
   let prev = pose.glanceYaw;
   let releaseStep = 0;
   const release = [];
   for (let i = 0; i < 180; i++) {
     pose = stepPose(pose, input(DT, { mode: "CHASE", desiredYaw: 0, bodyTargetYaw: 0, glanceTarget: 0 }));
     releaseStep = Math.max(releaseStep, Math.abs(pose.glanceYaw - prev));
+    if (i > 0) assert.ok(pose.glanceYaw <= release[i - 1] + 1e-12, `release monotone frame ${i}`);
     prev = pose.glanceYaw;
     release.push(pose.glanceYaw);
   }
-  assert.ok(releaseStep < 0.07, `look-back return max step ${releaseStep.toFixed(4)} rad`);
+  assert.ok(releaseStep <= fastLookMaxStepFraction(DT) * 2.0 + 1e-9, `look-back return max step ${releaseStep.toFixed(4)} rad (fast cascade bound)`);
+  assert.ok(Math.min(...release) >= -1e-12, "release never undershoots forward");
   assert.ok(Math.abs(pose.glanceYaw) < 0.01, "look comes back forward on release");
   const back90 = reachTime(release.map((v) => 2.0 - v), DT, 2.0, 0.9);
-  assert.ok(back90 >= 0.4 && back90 <= 0.85, `return 90% in ${(back90 * 1000).toFixed(0)} ms stays natural`);
+  assert.ok(back90 <= 0.035 + 1e-9, `return 90% in ${(back90 * 1000).toFixed(1)} ms (<= 35)`);
+});
+
+test("TAKEOFF look step is fast at 30/60/120 Hz, head-only, monotone, no overshoot", () => {
+  for (const hz of [30, 60, 120]) {
+    const dt = 1 / hz;
+    const frameBound = fastLookMaxStepFraction(dt) * 1.184;
+    let pose = createPose();
+    const glance = [];
+    const body = [];
+    for (let i = 0; i < Math.round(0.5 / dt); i++) {
+      pose = stepPose(pose, input(dt, {
+        mode: "TAKEOFF",
+        desiredYaw: 0.2,
+        bodyTargetYaw: 0.25,
+        glanceTarget: 1.184,
+      }));
+      glance.push(pose.glanceYaw);
+      body.push(pose.bodyYaw);
+    }
+    const label = `${hz} Hz`;
+    const t90 = reachTime(glance, dt, 1.184, 0.9);
+    assert.ok(t90 <= 0.035 + 1e-9, `${label}: TAKEOFF look 90% in ${(t90 * 1000).toFixed(1)} ms (<= 35)`);
+    let maxStep = 0;
+    let peak = 0;
+    for (let i = 0; i < glance.length; i++) {
+      maxStep = Math.max(maxStep, Math.abs(glance[i] - (i ? glance[i - 1] : 0)));
+      peak = Math.max(peak, glance[i]);
+      if (i > 0) assert.ok(glance[i] >= glance[i - 1] - 1e-12, `${label}: TAKEOFF look monotone frame ${i}`);
+    }
+    assert.ok(maxStep <= frameBound + 1e-9, `${label}: TAKEOFF max per-frame step ${maxStep.toFixed(4)} rad (fast cascade bound ${frameBound.toFixed(4)})`);
+    assert.ok(peak <= 1.184 + 1e-9, `${label}: TAKEOFF look never overshoots (${peak})`);
+    assert.ok(Math.abs(glance.at(-1) - 1.184) < 1e-4, `${label}: settles on the target`);
+    // Head-only: body target still follows bodyTargetYaw, never the glance.
+    for (let i = 0; i < body.length; i++) {
+      assert.ok(Math.abs(body[i]) <= 0.25 + 1e-12, `${label}: body stays on its own target at frame ${i}`);
+    }
+  }
 });
 
 test("CHASE / TAKEOFF glance is head-only: base gaze and body never read it", () => {
@@ -269,9 +350,14 @@ test("CHASE / TAKEOFF glance is head-only: base gaze and body never read it", ()
   assert.ok(Math.abs(look.at(-1).glance - 2.0) < 0.02, "the look really did move");
 });
 
-test("TAKEOFF hands a look-back glance back forward with the same natural arc", () => {
+test("TAKEOFF hands a look-back glance back forward fast, continuously, without overshoot", () => {
   // Start from a settled CHASE look-back, then catch -> TAKEOFF (glanceTarget
-  // defaults to 0): natural bounded return, no snap.
+  // defaults to 0). CHASE and TAKEOFF share the fast look channel (owner
+  // 2027-01-02): the hand-over keeps position/velocity/acceleration continuous
+  // and resolves the return within 1-2 frames (<= 35 ms), monotone, no
+  // overshoot; the first step is bounded by the fast cascade's own step
+  // response (78.5% at 60 Hz), not a teleport beyond the target span.
+  const MAX_FRAME_FRACTION = 0.786;
   let pose = createPose();
   for (let i = 0; i < 240; i++) {
     pose = stepPose(pose, input(DT, { mode: "CHASE", desiredYaw: 0, bodyTargetYaw: 0, glanceTarget: 2.0 }));
@@ -282,13 +368,16 @@ test("TAKEOFF hands a look-back glance back forward with the same natural arc", 
   const trace = [];
   for (let i = 0; i < 180; i++) {
     pose = stepPose(pose, input(DT, { mode: "TAKEOFF", desiredYaw: 0, bodyTargetYaw: 0 }));
-    maxStep = Math.max(maxStep, Math.abs(pose.glanceYaw - prev));
+    const step = Math.abs(pose.glanceYaw - prev);
+    maxStep = Math.max(maxStep, step);
+    if (i > 0) assert.ok(pose.glanceYaw <= trace[i - 1] + 1e-12, `TAKEOFF return monotone frame ${i}`);
+    assert.ok(pose.glanceYaw >= -1e-12, `TAKEOFF return never overshoots forward at frame ${i}`);
     prev = pose.glanceYaw;
     trace.push(pose.glanceYaw);
   }
-  assert.ok(maxStep < 0.07, `TAKEOFF glance return max step ${maxStep.toFixed(4)} rad`);
+  assert.ok(maxStep <= MAX_FRAME_FRACTION * 2.0 + 1e-9, `TAKEOFF glance return max step ${maxStep.toFixed(4)} rad (fast cascade bound)`);
   const t90 = reachTime(trace.map((v) => 2.0 - v), DT, 2.0, 0.9);
-  assert.ok(t90 >= 0.4 && t90 <= 0.85, `TAKEOFF return 90% in ${(t90 * 1000).toFixed(0)} ms`);
+  assert.ok(t90 <= 0.035 + 1e-9, `TAKEOFF return 90% in ${(t90 * 1000).toFixed(1)} ms (<= 35)`);
   assert.ok(Math.abs(pose.glanceYaw) < 0.01, "glance forward again before standing");
 });
 
@@ -303,12 +392,20 @@ test("mode hand-off is continuous: CHASE look-back -> TAKEOFF -> RIDING look, RI
   }
   let prev = pose.glanceYaw;
   let boundaryStep = 0;
+  let maxTakeoffStep = 0;
   for (let i = 0; i < 120; i++) {
     pose = stepPose(pose, input(DT, { mode: "TAKEOFF", desiredYaw: 0, bodyTargetYaw: 0 }));
-    if (i === 0) boundaryStep = Math.abs(pose.glanceYaw - prev);
+    const step = Math.abs(pose.glanceYaw - prev);
+    if (i === 0) boundaryStep = step;
+    maxTakeoffStep = Math.max(maxTakeoffStep, step);
     prev = pose.glanceYaw;
   }
-  assert.ok(boundaryStep < 0.07, `CHASE->TAKEOFF boundary step ${boundaryStep.toFixed(4)} rad`);
+  // CHASE and TAKEOFF share the same fast look channel: the hand-off stays
+  // continuous and the first step is bounded by the fast cascade's own 60 Hz
+  // step response (78.5% of the 1.5 rad look), never a jump past the target.
+  const frameBound = fastLookMaxStepFraction(DT) * 1.5;
+  assert.ok(boundaryStep <= frameBound + 1e-9, `CHASE->TAKEOFF boundary step ${boundaryStep.toFixed(4)} rad (fast cascade bound ${frameBound.toFixed(4)})`);
+  assert.ok(maxTakeoffStep <= frameBound + 1e-9, `TAKEOFF return max step ${maxTakeoffStep.toFixed(4)} rad (fast cascade bound ${frameBound.toFixed(4)})`);
   assert.ok(Math.abs(pose.glanceYaw) < 0.05, `TAKEOFF returned the glance near forward (${pose.glanceYaw.toFixed(4)})`);
   // Enter RIDING with a 0.4 rad standing look: fast, continuous from here.
   const start = pose.glanceYaw;
@@ -395,15 +492,21 @@ test("standing body follower: 0.3 rad route 90% <= 0.5 s, micro 0.08 rad <= 0.25
     for (const step of [...big.steps, ...micro.steps]) {
       assert.ok(step <= RATE * big.dt + 1e-9, `${label}: per-step body yaw ${step} > rate*dt ${RATE * big.dt}`);
     }
-    // No overshoot, no ring: peaks once by <0.01 rad and settles exact.
+    // Zero overshoot, no ring, no dithering/limit cycle: the rate-limited
+    // reference + critically damped follower is monotone and settles exact.
     for (const [trace, target] of [[big.body, 0.3], [micro.body, 0.08]]) {
+      for (let i = 1; i < trace.length; i++) {
+        assert.ok(trace[i] >= trace[i - 1] - 1e-12, `${label}: body monotone (no dither) frame ${i}`);
+      }
       const peak = Math.max(...trace);
-      assert.ok(peak <= target + 0.01, `${label}: body overshoot ${(peak - target).toFixed(4)} rad stays tiny`);
-      assert.ok(Math.abs(trace.at(-1) - target) < 0.001, `${label}: body settles on target (${trace.at(-1)})`);
+      assert.ok(peak <= target + 1e-9, `${label}: body overshoot ${(peak - target).toExponential(2)} rad (zero)`);
+      assert.ok(Math.abs(trace.at(-1) - target) < 1e-4, `${label}: body settles on target (${trace.at(-1)})`);
     }
     if (hz === 30) ref30 = big;
     else {
-      // dt-correct: 60/120 Hz agree with 30 Hz at common sample times.
+      // dt-correct: 60/120 Hz agree with 30 Hz at common sample times
+      // (measured max drift 0.012 rad at t=0.2 s; reference limiter + exact
+      // critically damped follower).
       for (const t of [0.1, 0.2, 0.3, 0.4, 0.6, 0.9]) {
         const a = ref30.body[Math.round(t * 30) - 1];
         const b = big.body[Math.round(t / big.dt) - 1];
@@ -411,7 +514,12 @@ test("standing body follower: 0.3 rad route 90% <= 0.5 s, micro 0.08 rad <= 0.25
       }
     }
   }
-  assert.ok(BODY_RATE_TAU <= 0.12, "body alignment ramps quickly to the alignment rate");
+  // Two-stage model: the reference reaches the alignment rate in
+  // BODY_RATE_TAU (accel limit alignmentRate / BODY_RATE_TAU ~= 10.3 rad/s^2;
+  // measured 90% alignment 0.33 s for 0.3 rad, 0.22 s for 0.08 rad) and the
+  // critically damped follower uses BODY_FILTER_TAU (w = 1/tau).
+  assert.ok(BODY_RATE_TAU <= 0.2 + 1e-9, "body reference reaches the alignment rate within 0.2 s");
+  assert.ok(BODY_FILTER_TAU > 0 && BODY_FILTER_TAU <= 0.035, "body follower tracks the reference with a fast critical filter");
 });
 
 test("standing body follower crosses +/-180 deg by the shortest arc without a long-way spin", () => {
@@ -515,17 +623,30 @@ test("prone LINEUP / POSITIONING / PADDLE pose channels are unchanged (same casc
       assert.equal(pose.glanceYaw, 0, `${mode} frame ${i}: no glance without a glance target`);
     }
   }
-  // A glance request in a prone mode (not sent by surfer) still uses the
-  // bounded slow tracker, never the standing fast look.
-  let pose = createPose();
-  const trace = [];
-  let firstStep = 0;
-  for (let i = 0; i < 120; i++) {
-    pose = stepPose(pose, input(DT, { mode: "LINEUP", desiredYaw: 0, bodyTargetYaw: 0, glanceTarget: 0.5 }));
-    if (i === 0) firstStep = pose.glanceYaw;
-    trace.push(pose.glanceYaw);
+  // A glance request in a prone/seated/other mode (not sent by surfer) still
+  // uses the bounded slow tracker, never the fast CHASE/TAKEOFF/RIDING look.
+  for (const mode of ["LINEUP", "PADDLE", "READY", "TURNING"]) {
+    let pose = createPose();
+    const trace = [];
+    let firstStep = 0;
+    let maxStep = 0;
+    let prev = 0;
+    for (let i = 0; i < 120; i++) {
+      pose = stepPose(pose, input(DT, {
+        mode,
+        desiredYaw: mode === "TURNING" ? 0.1 : 0,
+        bodyTargetYaw: mode === "TURNING" ? 0.1 : 0,
+        glanceTarget: 0.5,
+      }));
+      const glance = pose.glanceYaw;
+      if (i === 0) firstStep = glance;
+      maxStep = Math.max(maxStep, Math.abs(glance - prev));
+      prev = glance;
+      trace.push(glance);
+    }
+    assert.ok(firstStep < 0.02, `${mode} glance first step stays small (${firstStep.toFixed(4)})`);
+    assert.ok(maxStep / DT <= GLANCE_MAX_RATE + 0.01, `${mode} glance rate ${(maxStep / DT).toFixed(2)} <= ${GLANCE_MAX_RATE}`);
+    const t90 = reachTime(trace, DT, 0.5, 0.9);
+    assert.ok(t90 >= 0.3, `${mode} glance keeps the natural glide (${(t90 * 1000).toFixed(0)} ms, not fast)`);
   }
-  assert.ok(firstStep < 0.02, `prone glance first step stays small (${firstStep.toFixed(4)})`);
-  const t90 = reachTime(trace, DT, 0.5, 0.9);
-  assert.ok(t90 >= 0.3, `prone glance keeps the natural glide (${(t90 * 1000).toFixed(0)} ms, not fast)`);
 });

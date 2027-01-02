@@ -55,11 +55,11 @@ const smoothstep = (a, b, x) => {
 function baselineDisplayGlsl() {
   const pairs = [
     [
-      "float holeR = mix(0.15, 0.28, ageT) * (0.75 + 0.45 * clump);",
+      "float holeR = mix(0.18, 0.33, ageT) * (0.75 + 0.45 * clump);",
       "float holeR = mix(0.30, 0.52, ageT) * (0.75 + 0.50 * clump);",
     ],
     [
-      "float foamHoleCut = openHole * mix(0.55, 0.45, ageT);",
+      "float foamHoleCut = openHole * mix(0.62, 0.52, ageT);",
       "float foamHoleCut = openHole * mix(0.82, 1.0, ageT);",
     ],
     [
@@ -67,7 +67,7 @@ function baselineDisplayGlsl() {
       "float churn = mix(0.16, 0.86, fresh) * body;",
     ],
     [
-      "float veil = body * (0.70 + 0.30 * web) * mix(1.0, 0.80, ageT);",
+      "float veil = body * (0.70 + 0.30 * web) * mix(1.0, 0.86, ageT);",
       "float veil = body * web * mix(0.78, 1.12, ageT);",
     ],
     [

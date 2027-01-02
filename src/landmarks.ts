@@ -106,6 +106,19 @@ export const WINDOW_WARM_SOFT: Rgb = [1.0, 0.82, 0.54];
  * glass in a dark lantern room, never a blown white dot. */
 export const LIGHTHOUSE_BEACON_COLOR: Rgb = [1.0, 0.68, 0.24];
 
+/**
+ * Restrained halo of the lighthouse lamp at night, in post-stretch world
+ * metres. Two soft radial quads centred on the lantern pane — a small warm
+ * core and a faint outer bloom — additive and capped well below the pane
+ * brightness, so the lamp blooms gently into the night haze like light
+ * scattering in moist sea air, never a searchlight beam.
+ */
+export const LH_BEACON_HALO = {
+  core: { w: 4.6, h: 3.8, strength: 0.6 },
+  bloom: { w: 9.0, h: 7.0, strength: 0.3 },
+  maxOpacity: 0.34,
+} as const;
+
 /** Centre horizon stays clear: no shore buildings or lit windows inside this band. */
 export const SHORE_CENTRE_CLEAR_X = 70;
 
@@ -614,6 +627,17 @@ function smoothstep(a: number, b: number, x: number): number {  const t = clamp0
 /** Night strength 0..1 used for landmark window / lighthouse lights. */
 export function landmarkNight(palette: Palette): number {
   return smoothstep(0.25, 0.85, palette.starAlpha);
+}
+
+/**
+ * Lamp ramp 0..1 for the lighthouse lantern and the pier lanterns: 0 under a
+ * daytime sun, lit as the sun drops through the horizon, 1 through the night.
+ * Real coastal lamps are lit at dusk — earlier than the shore windows, which
+ * wait for full dark (landmarkNight) — so the point keeps its living-place
+ * reading through the evening and the lights come on in a believable order.
+ */
+export function beaconIntensity(palette: Palette): number {
+  return 1 - smoothstep(-0.10, 0.06, palette.sunElevation);
 }
 
 /** 0 by night, 1 under a low sun: drives dusk haze and warm scatter. */

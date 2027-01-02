@@ -70,8 +70,14 @@ import {
   type BoardState,
 } from "./board-physics.ts";
 import {
+  BOARD_RAIL_RIM,
+  BOARD_WET,
+  boardMaterialGlsl,
+} from "./board-material.ts";
+import {
   MAX_WAVES,
-  packWaves,
+  packWavesInto,
+  packWavesScratch,
   rideFeedbackGlsl,
   seaDisplayGlsl,
   seaHeightGlsl,
@@ -106,6 +112,7 @@ const legWaterPoints = Array.from({ length: 4 }, () => new THREE.Vector3());
 const legTintLocal = Array.from({ length: 2 }, () => new THREE.Vector3());
 const legTintWorld = new THREE.Vector3();
 const legWetWorld = new THREE.Vector3();
+const tailSplashTmp = new THREE.Vector3();
 
 /**
  * Rotate a board-local xz offset about the Y axis by `a` radians, using the
@@ -228,6 +235,9 @@ void main() {
   float nightAmt = smoothstep(0.45, 0.92, uStarAlpha);
   float lowSunAmt = (1.0 - smoothstep(0.05, 0.45, uSunDir.y)) * (1.0 - nightAmt);
   vec3 lightVec = normalize(mix(vec3(-0.45, 0.62, 0.64), normalize(uSunDir), clamp(max(nightAmt * 0.85, lowSunAmt * 0.55), 0.0, 1.0)));
+  vec2 sunH2 = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
+  // Day/dusk sunlight strength for the sun path; fades out with the moon.
+  float sunBeamAmt = (1.0 - nightAmt) * smoothstep(-0.12, 0.02, uSunDir.y);
 
   // Per-pixel analytic wave masks from the exact equations in wave.ts
   // (generated GLSL mirror), so the peel-front edge between clean face and
@@ -248,6 +258,12 @@ void main() {
   // breaking lip that makes the peel direction legible. Accumulated per
   // wave (smooth max), never taken from a per-pixel argmax.
   float frontSeam = 0.0;
+  // Crest spray (wb-crest-spray): smooth-max accumulators for the fine mist
+  // band and droplet grain thrown off the peel front (see iwCrestSpray in
+  // render/wave-glsl.ts). Smooth max so overlapping waves never tear the
+  // mist between neighbouring pixels.
+  float crestSprayMist = 0.0;
+  float crestSprayDrop = 0.0;
   // Foam texture coordinates, weighted by how much foam each wave
   // contributes here. A per-pixel argmax over the active waves tore the
   // whitewater into patches wherever two waves tied, so the texture
@@ -313,6 +329,16 @@ void main() {
     float bf = inf.y / 0.85;
     float seam = exp(-bf * bf) * clamp(sw.w + inf.w, 0.0, 1.0) * (1.0 - sw.z);
     frontSeam = smax(frontSeam, seam * vis, 0.10);
+    // Crest spray (wb-crest-spray): fine mist + droplets riding just ahead
+    // of this wave's peel front. Gated by the same alive state as the lip
+    // plus the break age ramp (no spray before the lip actually pitches);
+    // strength rises with face steepness (core.w) and peel speed (peel.z)
+    // inside iwCrestSpray.
+    float sprayAlive = alive * smoothstepGlsl(0.0, 1.2, uTime - misc.y);
+    vec2 sprayIn = iwCrestSpray(inf.y, along, core.w, peel.z, sprayAlive,
+      vWorld.xz, uTime, pixelWorld, vViewDist, nightAmt, lowSunAmt);
+    crestSprayMist = smax(crestSprayMist, sprayIn.x, 0.10);
+    crestSprayDrop = smax(crestSprayDrop, sprayIn.y, 0.06);
 
     // Foam frame: weighted means, never an argmax.
     float fw = sw.z;
@@ -434,8 +460,13 @@ void main() {
   // tone instead of only the steepest approaching section.
   float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace) * (1.0 + 0.22 * proneAmt), 0.0, 1.0);
   float faceBlend = smoothstep(0.06, 0.56, faceMask);
+  // Which way the wave face turns relative to the sun/moon azimuth: the
+  // sun-facing flank lifts while the lee flank falls into shade.
+  float faceFacing = clamp(dot(normalize(vec2(nGeo.x, nGeo.z) + vec2(1e-5)), sunH2), -1.0, 1.0);
+  float faceRelief = iwFaceReliefWeight(faceFacing, sunHigh, lowSunAmt, nightAmt);
   float crestLiftFace = smoothstep(0.15, 4.0, vHeight);
   float wallGrad = clamp(crestLiftFace * 0.40 + slopeFace * 0.32 + (facetLight - 0.55) * 0.50
+    + faceFacing * 0.14 * max(sunHigh, max(lowSunAmt * 0.8, nightAmt * 0.35))
     + proneAmt * 0.14 * clamp(slopeFace + crestLiftFace, 0.0, 1.0), 0.0, 1.0);
   float faceLift = smoothstep(mix(0.08, 0.06, proneAmt), mix(0.92, 0.78, proneAmt), wallGrad);
   vec3 faceDarkBase = uFaceDark * mix(vec3(0.20, 0.16, 0.17), vec3(0.24, 0.20, 0.20), sunHigh) * (1.0 + lowSunAmt * 2.4) * seaTint;
@@ -448,6 +479,7 @@ void main() {
   // rim on the crest instead of by washing the whole face out.
   faceLipTint = mix(faceLipTint, deepTone * 1.30, 0.30);
   vec3 faceTone = mix(faceDarkBase, faceLipTint, faceLift);
+  faceTone *= faceRelief;
   // Silhouette guarantee: the wall is never brighter than the open water
   // in front of it, at any hour. The floor keeps the night wall from
   // collapsing into black.
@@ -511,7 +543,6 @@ void main() {
   float swellCrest = smoothstep(0.52, 1.06, swellN);
   float swellTrough = smoothstep(0.42, 1.02, -swellN);
   float swellTex = mix(0.78, 1.22, c0);
-  vec2 sunH2 = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
   float swellFacing = clamp(dot(normalize(swellGrad + vec2(1e-6, 1e-6)), sunH2), -1.0, 1.0);
   // Pale teal crest, never foam-white: this is water catching the light,
   // not breaking water, so it must never compete with the whitewater.
@@ -557,16 +588,26 @@ void main() {
       pixelWorld, uTime, lowSunAmt, proneAmt);
     foamAlpha = ww.x;
     float litRaw = ww.z;
-    vec3 foamShadow = mix(uFoam * mix(0.66, 0.58, proneAmt), shallowTone * 1.08, 0.42 - 0.10 * proneAmt);
-    vec3 foamMid = mix(uFoam * 0.88, shallowTone * 1.22, 0.16);
+    vec3 foamShadow = mix(uFoam * mix(0.78, 0.70, proneAmt), shallowTone * 1.12, 0.24 - 0.06 * proneAmt);
+    vec3 foamMid = mix(uFoam * 0.92, shallowTone * 1.20, 0.10);
     float lit = mix(litRaw, floor(litRaw * 3.0 + 0.5) / 3.0, 0.22 * (1.0 - lodHi));
     vec3 foamToneLit = mix(foamShadow, foamMid, smoothstep(0.18, 0.58, lit));
     foamToneLit = mix(foamToneLit, uFoam, smoothstep(0.56, 0.90, lit));
     float foamCap = mix(0.90, 0.80, lowSunAmt);
     foamTone = mix(foamToneLit, uFoam * mix(0.94, 1.0, lit), ww.w);
-    // Translucent torn edges: thin foam sinks toward the water beneath it.
+    // Thin foam at the torn boundary: alpha compositing already lets the
+    // water show through, so keep the edge colour clean white. The old
+    // pre-mix toward shallowTone double-darkened the foam grain and read as
+    // a dirty grey slush fringe along the whitewater edge. Gate the lift by
+    // the analytic foamField AND alpha thickness so the clean white margin
+    // dissolves smoothly into the sculpted interior instead of a grey fringe.
     float foamThin = 1.0 - foamAlpha / max(foamCap, 0.001);
-    foamTone = mix(foamTone, mix(foamTone, shallowTone * 1.15, 0.58), foamThin * 0.52);
+    vec3 edgeFoamTone = mix(uFoam * 0.96, uFoam, 0.70);
+    float edgeLift = max(
+      1.0 - smoothstep(0.05, 0.30, foamField),
+      smoothstep(0.10, 0.85, foamThin) * 0.70
+    );
+    foamTone = mix(foamTone, edgeFoamTone, clamp(edgeLift * 0.90, 0.0, 0.90));
     // Beauty pass on the freshest whitewater only: at night the breaking
     // front catches a cool moonlit lift so it reads over dark water; at low
     // sun it picks up a faint golden cast. Older veils stay dim and neutral.
@@ -625,6 +666,21 @@ void main() {
   float crestGrain = clamp(0.5 + (cf3 - 0.5) * 1.0 + (cf4 - 0.5) * 0.9, 0.0, 1.0);
   vec3 crestTint = mix(uFoam * 0.90, uFoam, mix(0.55, crestGrain, lodHi));
   col = mix(col, crestTint, crestTotal);
+
+  // Crest spray compositing (wb-crest-spray): the mist band rides just ahead
+  // of the peel front on the clean face, so it stays translucent and OFF the
+  // whitewater body - gated by (1 - foamAlpha) and the camera-in-foam guard
+  // it can never stack on the foam sheet or white out the frame, and its
+  // alpha caps keep the peel front legible through it. Night pulls the mist
+  // down to a cool, faint moonlit veil; a low sun adds a faint warm cast.
+  float sprayGate = (1.0 - foamAlpha) * (1.0 - 0.85 * camInFoam);
+  crestSprayMist *= sprayGate;
+  crestSprayDrop *= sprayGate;
+  vec3 sprayMistTone = mix(uFoam * 0.84, uFoam * vec3(0.38, 0.47, 0.66), nightAmt);
+  sprayMistTone = mix(sprayMistTone, sprayMistTone * vec3(1.12, 1.00, 0.82), lowSunAmt * 0.5);
+  vec3 sprayDropTone = mix(uFoam * 0.98, uFoam * vec3(0.42, 0.52, 0.74), nightAmt);
+  col = mix(col, sprayMistTone, crestSprayMist);
+  col = mix(col, sprayDropTone, crestSprayDrop);
 
   // Intersection foam where the sea meets the board waterline: follows the
   // board's world position and heading; 2.34m long, half-width 0.28m, broken
@@ -729,8 +785,8 @@ void main() {
   // Twin reflection streaks removed entirely. Normal-driven sun/moon paths,
   // sunPath/tightSpec glitter and fresnel*faceBlend reflection were split by
   // wave-face normals into two parallel rails to the horizon after pop-up.
-  // Only one uniform time-of-day wash and one non-splitting natural glitter
-  // field remain; neither takes the surface normal, faceBlend or geoSlope.
+  // The coherent sun and moon paths below use only the sea plane + light
+  // azimuth + camera xz, so each stays one column and cannot split.
   col = mix(col, vec3(0.48, 0.27, 0.09), lowSunAmt * 0.045 * (1.0 - foamAlpha));
   // Night body lift: the old flat (0.030,0.048,0.070) wash was what turned
   // the deep sea grey-blue. A tiny blue-biased lift keeps the water body
@@ -740,6 +796,18 @@ void main() {
     mix(1.0, 0.55, nightAmt) *
     (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
   col = mix(col, uGlitter, glintAmount);
+  // Single coherent sun path: one column from the sun azimuth toward the
+  // camera, broken into drifting glints. Same geometric construction as the
+  // moon path below (no surface normal, faceBlend or geoSlope), so it cannot
+  // split into twin rails. Warm gold at noon, amber-rose under a low sun.
+  // Near noon the horizontal sun vector degenerates; blend to a fixed
+  // front-right azimuth so the path stays continuous instead of popping.
+  float beamLen = length(uSunDir.xz);
+  vec2 beamDir = mix(vec2(0.42, -0.91), uSunDir.xz / max(beamLen, 1e-4), smoothstep(0.02, 0.16, beamLen));
+  float sunColumn = iwSunColumnWeight(vWorld.x, vWorld.z, cameraPosition.x, cameraPosition.z, beamDir.x, beamDir.y, uTime, vViewDist, sunBeamAmt, lowSunAmt, uGlitterStrength) *
+    (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
+  vec3 sunBeamTone = mix(vec3(1.0, 0.95, 0.80), vec3(1.0, 0.56, 0.24), lowSunAmt * 0.85);
+  col += sunBeamTone * sunColumn * mix(0.42, 0.62, lowSunAmt);
   // Single coherent moon path: one column from the moon azimuth toward the
   // camera, broken into drifting glints by anisotropic noise. Uses only the
   // world plane + moon horizontal direction (no surface normal, faceBlend or
@@ -748,12 +816,16 @@ void main() {
     (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
   col += vec3(0.62, 0.78, 1.0) * moonPath * 0.62;
 
-  // Distant horizon haze only, kept darker than the sky so no cream horizon
-  // sheet. It breathes with the landmark haze by time of day: denser and a
-  // touch warmer under a low sun (matching the dusk coast dissolve), thinner
-  // at night so the shore silhouette keeps an edge against the horizon.
-  float fog = smoothstep(150.0, 340.0, vViewDist) * mix(0.36, 0.5, lowSunAmt) * (1.0 - 0.35 * nightAmt);
-  vec3 fogTone = min(uSkyHorizon * vec3(0.32, 0.46, 0.5), vec3(0.22, 0.32, 0.36));
+  // Distant sea atmospheric haze: mid-distance water softens first, then the
+  // far water dissolves toward the horizon tone so it recedes instead of
+  // holding a hard band. Kept darker than the sky so no cream horizon sheet.
+  // It breathes with the landmark haze by time of day: denser and a touch
+  // warmer under a low sun, thinner at night so the shore silhouette keeps an
+  // edge against the horizon.
+  float fog = iwSeaHazeWeight(vViewDist, lowSunAmt, nightAmt);
+  float farHaze = smoothstep(90.0, 320.0, vViewDist);
+  vec3 fogTone = uSkyHorizon * mix(vec3(0.44, 0.52, 0.55), vec3(0.72, 0.78, 0.80), farHaze);
+  fogTone = min(fogTone, vec3(0.50, 0.60, 0.64));
   fogTone = mix(fogTone, uGlitter * vec3(0.30, 0.30, 0.24), lowSunAmt * 0.4);
   // Sunset beauty pass: far water toward the low sun picks up the horizon
   // ember (guarded against degenerate horizontal directions so no NaN can
@@ -977,19 +1049,17 @@ function makeDeckTexture(): THREE.CanvasTexture {
   canvas.height = 2048;
   const ctx = canvas.getContext("2d");
   if (ctx) {
-    // Warm ivory base instead of near-white (#f7f5ef): under the noon sun +
-    // cyan hemisphere the old albedo left <0.4 linear headroom for the resin
-    // specular lobe, so the deck clipped to a blown-out white slab. The warm
-    // cream keeps its hue under cyan ambient light and reads as waxed fibreglass
-    // rather than grey at every hour.
+    // Rolled-back white deck (owner 2027-01-02): warm ivory fibreglass with
+    // the thin centre stringer, pinline, faint wax speckle, soft rail buff and
+    // the small nose wordmark. The procedural material response (wet film,
+    // wax grain, underside glint, rail rim) lives in the board shaders.
     ctx.fillStyle = "#eee0c2";
     ctx.fillRect(0, 0, 512, 2048);
-    // Thin centre stringer (deepened so the wood line stays legible on cream).
     ctx.fillStyle = "#aa8452";
     ctx.fillRect(252, 24, 6, 2000);
-    // Pinline following the outline, inset from the rail.
     ctx.strokeStyle = "rgba(40,44,48,0.58)";
     ctx.lineWidth = 4;
+
     ctx.beginPath();
     ctx.moveTo(256, 36);
     ctx.bezierCurveTo(410, 80, 464, 380, 460, 860);
@@ -998,12 +1068,10 @@ function makeDeckTexture(): THREE.CanvasTexture {
     ctx.bezierCurveTo(102, 1840, 56, 1400, 52, 860);
     ctx.bezierCurveTo(48, 380, 102, 80, 256, 36);
     ctx.stroke();
-    // Faint warm wax speckle (slightly stronger than on near-white so it reads).
+    // Faint warm wax speckle.
     ctx.fillStyle = "rgba(96,88,74,0.10)";
     for (let i = 0; i < 3000; i++) ctx.fillRect(Math.random() * 512, Math.random() * 2048, 2, 2);
-    // Gentle warm buff toward both rails: a soft lateral gradient that cues
-    // the deck's curvature under the first-person light without breaking the
-    // flat-colour style.
+    // Gentle warm buff toward both rails.
     const railBuff = ctx.createLinearGradient(0, 0, 512, 0);
     railBuff.addColorStop(0, "rgba(178,148,104,0.40)");
     railBuff.addColorStop(0.14, "rgba(178,148,104,0)");
@@ -1011,8 +1079,8 @@ function makeDeckTexture(): THREE.CanvasTexture {
     railBuff.addColorStop(1, "rgba(178,148,104,0.40)");
     ctx.fillStyle = railBuff;
     ctx.fillRect(0, 0, 512, 2048);
-    // Deck logo: liquid inwave mark, drawn when loaded with soft shadow
-    // so it sits in the deck lighting instead of floating as a sticker.
+    // Deck logo: liquid inwave mark, drawn with soft shadow so it sits in the
+    // deck lighting instead of floating as a sticker.
     const logoImg = new Image();
     logoImg.onload = () => {
       ctx.save();
@@ -1288,6 +1356,14 @@ export function createScene(
 
   const handSplashUniform = Array.from({ length: 20 }, () => new THREE.Vector4());
   const bodySplashUniform = Array.from({ length: 8 }, () => new THREE.Vector4());
+  // Per-frame scratch: the wave-uniform packing and the landmark params copy
+  // are refilled every frame; preallocating them here removes one full params
+  // spread + four Float32Array allocations per frame (GC churn on phones).
+  const wavePackScratch = packWavesScratch();
+  const landmarkParamsScratch: Params = { ...params };
+  // Camera-frame scratch vectors (refilled every frame, never retained).
+  const camLocalScratch = new THREE.Vector3();
+  const lookDirScratch = new THREE.Vector3();
   const seaUniforms = {
     uTime: { value: 0 },
     uHandSplash: { value: handSplashUniform },
@@ -1536,6 +1612,125 @@ export function createScene(
     clearcoatRoughness: 0.7,
     specularIntensity: 0.4,
   });
+
+  // Procedural material response (src/board-material.ts, flat-art shader
+  // shifts only - no textures, no image files):
+  //   deck   - wet water film where the sea touches the board (wet vs dry
+  //            reflect differently) over a matte wax grain;
+  //   bottom - sun/moon glint that rises as the board tilts the underside
+  //            toward the light;
+  //   rails  - a grazing-angle edge highlight line, warm at noon / cool
+  //            moonlit at night, brighter on the lit side.
+  const boardGlsl = boardMaterialGlsl();
+  const deckUniforms = {
+    uIwWetTail: { value: halfL + 0.25 },
+    uIwWetNose: { value: -halfL - 0.25 },
+    uIwWetAmt: { value: 0 },
+    uIwNight: { value: 0 },
+  };
+  const boardGlowUniforms = {
+    uIwLightDir: { value: new THREE.Vector3(0, 1, 0) },
+    uIwLightColor: { value: new THREE.Color(1, 1, 1) },
+    uIwNight: { value: 0 },
+  };
+  const num = (n: number): string => n.toFixed(6);
+  boardMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, deckUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+${boardGlsl}
+uniform float uIwWetTail;
+uniform float uIwWetNose;
+uniform float uIwWetAmt;
+uniform float uIwNight;`,
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+  float iwWet = iwBoardWet((0.5 - vMapUv.y) * ${num(BOARD_DIMS.length)}, uIwWetTail, uIwWetNose, uIwWetAmt);
+  diffuseColor.rgb *= mix(1.0, ${num(BOARD_WET.albedoWet)}, iwWet);`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, ${num(BOARD_WET.roughWet)}, iwWet);
+  roughnessFactor = clamp(roughnessFactor + iwWaxGrainRough(vMapUv) * (1.0 - iwWet), 0.045, 1.0);`,
+      )
+      .replace(
+        "#include <lights_physical_fragment>",
+        `#include <lights_physical_fragment>
+#ifdef USE_CLEARCOAT
+  material.clearcoat = mix(material.clearcoat, ${num(BOARD_WET.clearcoatWet)}, iwWet);
+  material.clearcoatRoughness = mix(material.clearcoatRoughness, ${num(BOARD_WET.clearcoatRoughWet)}, iwWet);
+#endif`,
+      );
+  };
+  const boardWorldVaryingsVertex = (shader: {
+    vertexShader: string;
+    fragmentShader: string;
+    uniforms: Record<string, THREE.IUniform>;
+  }): void => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vIwWorldNormal;
+varying vec3 vIwWorldPos;`,
+      )
+      .replace(
+        "#include <beginnormal_vertex>",
+        `#include <beginnormal_vertex>
+vIwWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vIwWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+  };
+  const boardWorldVaryingsFragmentPars = `
+${boardGlsl}
+varying vec3 vIwWorldNormal;
+varying vec3 vIwWorldPos;
+uniform vec3 uIwLightDir;
+uniform vec3 uIwLightColor;
+uniform float uIwNight;`;
+  boardBottomMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, boardGlowUniforms);
+    boardWorldVaryingsVertex(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${boardWorldVaryingsFragmentPars}`)
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+  // Underside sun/moon glint: the flat hull bottom faces away from the sky
+  // light (glow ~0); as the board pitches/rolls, the underside rotates
+  // toward the light and catches the reflection.
+  totalEmissiveRadiance += uIwLightColor * iwBottomGlow(dot(normalize(vIwWorldNormal), uIwLightDir), uIwNight);`,
+      );
+  };
+  boardRailMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, boardGlowUniforms);
+    boardWorldVaryingsVertex(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${boardWorldVaryingsFragmentPars}`)
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+  // Rail edge highlight line: grazing-angle fresnel along the rail crown,
+  // brighter on the lit side. Warm cream at noon, cool moon at night.
+  {
+    vec3 iwN = normalize(vIwWorldNormal);
+    float iwDotNV = dot(iwN, normalize(cameraPosition - vIwWorldPos));
+    vec3 iwLh = normalize(vec3(uIwLightDir.x, 0.0, uIwLightDir.z) + vec3(0.0001, 0.0, 0.0001));
+    float iwSide = clamp(dot(iwN, iwLh), 0.0, 1.0);
+    vec3 iwRimCol = mix(vec3(${num(BOARD_RAIL_RIM.dayColour[0])}, ${num(BOARD_RAIL_RIM.dayColour[1])}, ${num(BOARD_RAIL_RIM.dayColour[2])}), vec3(${num(BOARD_RAIL_RIM.nightColour[0])}, ${num(BOARD_RAIL_RIM.nightColour[1])}, ${num(BOARD_RAIL_RIM.nightColour[2])}), uIwNight);
+    totalEmissiveRadiance += iwRimCol * iwRailRim(iwDotNV, iwSide, uIwNight);
+  }`,
+      );
+  };
   const boardMesh = new THREE.Mesh(weldedBoard, [
     boardMaterial,
     boardBottomMaterial,
@@ -2062,9 +2257,10 @@ export function createScene(
       seaUniforms.uStarAlpha.value = palette.starAlpha;
 
       // Upload the same active wave list the CPU surface queries sample, so
-      // the rendered surface and CPU queries stay identical.
-      const waves = field.activeWavesAt(t).slice(0, MAX_WAVES);
-      const packed = packWaves(waves);
+      // the rendered surface and CPU queries stay identical. packWavesInto
+      // caps at MAX_WAVES itself, so the list can be packed directly into the
+      // reusable scratch (no per-frame slice/array allocations).
+      const packed = packWavesInto(field.activeWavesAt(t), wavePackScratch);
       seaUniforms.uWaveCount.value = packed.count;
       for (let i = 0; i < MAX_WAVES; i++) {
         const o = i * 4;
@@ -2081,10 +2277,9 @@ export function createScene(
       // orientation references in every view; the dusk dissolve (driven by
       // the low-sun boost inside landmarkHazeAmount) still swallows them on
       // cue, and the ?tune landmarkHaze slider keeps its meaning.
-      landmarkField.update(palette, {
-        ...currentParams,
+      landmarkField.update(palette, Object.assign(landmarkParamsScratch, currentParams, {
         landmarkHaze: Math.min(currentParams.landmarkHaze * 0.72, 0.5),
-      });
+      }));
       // A param-key rebuild re-creates the landmark children, so re-apply the
       // island readability scale every frame (no-op unless it was reset).
       applyIslandScale();
@@ -2148,7 +2343,7 @@ export function createScene(
       seaUniforms.uBoardYaw.value = yaw;
 
       const heightAt = (x: number, z: number, atTime = t): number =>
-        seaHeight(x, z, atTime, currentParams.seaHeave) + field.sample(x, z, atTime).height * waveFade;
+        seaHeight(x, z, atTime, currentParams.seaHeave) + field.sampleHeight(x, z, atTime) * waveFade;
       const boardCos = Math.cos(yaw);
       const boardSin = Math.sin(yaw);
       const boardMode = view ? view.mode : "LINEUP";
@@ -2455,7 +2650,7 @@ export function createScene(
       const headBob = Math.sin(t * 0.7) * 0.010 * (0.35 + 0.65 * bodySit)
         + Math.sin(t * 1.13 + 1.3) * 0.004 * bodySit
         + Math.sin(t * 2.3) * 0.005 * popUpS + strokeBob;
-      const camLocal = new THREE.Vector3(
+      const camLocal = camLocalScratch.set(
         eyeLocal.x + Math.sin(bodyDelta) * 0.06 +
           rideLean * RIDE_CAMERA.lateralShift * rideBlend,
         eyeLocal.y + headBob + trimShift * 0.02 * popUp,
@@ -2541,7 +2736,7 @@ export function createScene(
       let liveRideFrame: RideFrame | null = null;
       if (view && !monkeyMode && rideBlend > 0.001) {
         const rideWave = view.rideWaveId
-          ? waves.find((w) => w.id === view.rideWaveId) ?? null
+          ? field.activeWavesAt(t).find((w) => w.id === view.rideWaveId) ?? null
           : null;
         if (rideWave) {
           const camInput = {
@@ -2608,7 +2803,7 @@ export function createScene(
       camPitch -= proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
       const breathYaw = camYaw + Math.sin(t * 0.09) * 0.02;
       const lookVec = boardFrameLook(breathYaw, yaw, camPitch, seatPitch);
-      const lookDir = new THREE.Vector3(lookVec.x, lookVec.y, lookVec.z);
+      const lookDir = lookDirScratch.set(lookVec.x, lookVec.y, lookVec.z);
       camera.up.set(0, 1, 0);
       camera.lookAt(
         camera.position.x + lookDir.x,
@@ -2867,6 +3062,34 @@ export function createScene(
         }
       }
 
+      // Tail cutting spray: two small churn patches where the hull tail
+      // breaks the surface while the board actually moves (paddle-out,
+      // chase, ride). Gone at rest - never a permanent foam ring - and
+      // drawn through the existing body-splash slots so the sea shader and
+      // the wave body stay untouched.
+      {
+        const tailCut = THREE.MathUtils.clamp((rideSpeedSmooth - 0.55) / 2.6, 0, 1);
+        if (tailCut > 0.01) {
+          const tailSub = THREE.MathUtils.clamp(
+            (boardHeightAt(0, 1.02) - (board.heave + 0.028)) / 0.06,
+            0,
+            1,
+          );
+          const amp = tailCut * tailSub;
+          for (const side of [-1, 1] as const) {
+            tailSplashTmp.set(0.13 * side, 0, 1.02).applyMatrix4(boardGroup.matrixWorld);
+            const slot = bodySplashUniform[side > 0 ? 6 : 7]!;
+            const pulse = 0.72 + 0.28 * Math.sin(t * 11.0 + side * 1.9);
+            slot.set(
+              tailSplashTmp.x,
+              tailSplashTmp.z,
+              0.1 + 0.05 * amp,
+              amp * pulse * 0.8 * (1 - 0.25 * bodyNight),
+            );
+          }
+        }
+      }
+
       // Monkey kick/paddle splash at the monkey's own foot positions.
       if (monkeyMode && monkey) {
         const mk = Math.max(
@@ -2932,6 +3155,38 @@ export function createScene(
         BOARD_TONE.emissiveNight[1] * nightAmt + BOARD_TONE.emissiveLowSun[1] * lowSunAmt,
         BOARD_TONE.emissiveNight[2] * nightAmt + BOARD_TONE.emissiveLowSun[2] * lowSunAmt,
       );
+
+      // Wet film driver: scan the deck centreline for where the sea crosses
+      // the deck surface. The tail-side crossing wets z > wetTail, the
+      // nose-side crossing (pearl) wets z < wetNose; beyond-ends defaults
+      // keep the deck dry. Spray from speed + the pop-up burst lifts the
+      // whole film from below.
+      {
+        const cosP = Math.cos(board.pitch);
+        const sinP = Math.sin(board.pitch);
+        const deckWorldY = (sz: number): number =>
+          board.heave + deckSurfaceY(sz) * cosP - sz * sinP;
+        let wetTail = halfL + 0.25;
+        let wetNose = -halfL - 0.25;
+        for (let sz = -halfL + 0.08; sz <= halfL - 0.02; sz += 0.1) {
+          if (boardHeightAt(0, sz) < deckWorldY(sz)) continue;
+          if (sz >= 0) wetTail = Math.min(wetTail, sz);
+          else wetNose = Math.max(wetNose, sz);
+        }
+        const spray =
+          THREE.MathUtils.clamp(rideSpeedSmooth / 5.5, 0, 1) * BOARD_WET.sprayMax +
+          burstEnv * BOARD_WET.sprayBurst;
+        deckUniforms.uIwWetTail.value = wetTail;
+        deckUniforms.uIwWetNose.value = wetNose;
+        deckUniforms.uIwWetAmt.value = Math.min(BOARD_WET.sprayCap, spray);
+        deckUniforms.uIwNight.value = bodyNight;
+        // Underside glint + rail rim share the scene's sun/moon light: at
+        // night sunLight.color is already the moon tint and sunDir the moon
+        // direction, so one light pair drives both.
+        boardGlowUniforms.uIwLightDir.value.copy(sunDir).normalize();
+        boardGlowUniforms.uIwLightColor.value.copy(sunLight.color);
+        boardGlowUniforms.uIwNight.value = bodyNight;
+      }
 
       if (!skipRender) {
         // The clear colour follows the palette: any frame that is cleared but

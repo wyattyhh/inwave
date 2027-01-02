@@ -44,14 +44,14 @@ export const SPAWN_VIEW_LANDSCAPE: SpawnView = {
   x: 0,
   z: 0,
   // Prone skeleton eye anchor (src/body-pose.ts proneBodyPose(false, 0).eye.y).
-  eyeY: 0.4251,
+  eyeY: 0.443,
   fovDeg: 71.5,
 };
 
 export const SPAWN_VIEW_PORTRAIT: SpawnView = {
   x: 0,
   z: 0,
-  eyeY: 0.4251,
+  eyeY: 0.443,
   fovDeg: 106,
 };
 

@@ -357,9 +357,10 @@ test("seated hips/knees are low on the deck and calves/feet hang underwater outs
     const p = seatedBodyPose(portrait, 0);
     const tag = portrait ? "portrait" : "landscape";
 
-    // Low hips on the deck (hip-joint line a few cm above the deck top).
+    // Low hips on the deck: the hip-joint line sits ~0.13 m above the deck
+    // top so the real-proportion boardshort/hip shell clears the deck.
     const hipDeck = p.hipY - deckSurfaceY(p.hipZ);
-    assert.ok(hipDeck >= 0.06 && hipDeck <= 0.12, `${tag}: hips low on deck (got ${hipDeck.toFixed(4)} m)`);
+    assert.ok(hipDeck >= 0.10 && hipDeck <= 0.16, `${tag}: hips low on deck (got ${hipDeck.toFixed(4)} m)`);
 
     // Low knee slightly above the hip, over the rail; thighs nearly flat.
     const kneeAboveHip = p.kneeY - p.hipY;

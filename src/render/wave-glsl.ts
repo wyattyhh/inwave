@@ -44,37 +44,65 @@ export interface PackedWaves {
 
 /** Pack active waves into the GPU uniform layout. Pure, shared by scene + tests. */
 export function packWaves(waves: readonly Wave[]): PackedWaves {
-  const core = new Float32Array(MAX_WAVES * 4);
-  const peel = new Float32Array(MAX_WAVES * 4);
-  const misc = new Float32Array(MAX_WAVES * 4);
-  const cap = new Float32Array(MAX_WAVES).fill(1);
+  return packWavesInto(waves, {
+    core: new Float32Array(MAX_WAVES * 4),
+    peel: new Float32Array(MAX_WAVES * 4),
+    misc: new Float32Array(MAX_WAVES * 4),
+    cap: new Float32Array(MAX_WAVES).fill(1),
+    count: 0,
+  });
+}
+
+/** Preallocated scratch for packWavesInto (scene keeps one, refilled per frame). */
+export interface PackWavesScratch {
+  core: Float32Array;
+  peel: Float32Array;
+  misc: Float32Array;
+  cap: Float32Array;
+  count: number;
+}
+
+export function packWavesScratch(): PackWavesScratch {
+  return {
+    core: new Float32Array(MAX_WAVES * 4),
+    peel: new Float32Array(MAX_WAVES * 4),
+    misc: new Float32Array(MAX_WAVES * 4),
+    cap: new Float32Array(MAX_WAVES).fill(1),
+    count: 0,
+  };
+}
+
+/** Same packing as packWaves, written into a reusable scratch (no per-frame allocations). */
+export function packWavesInto(waves: readonly Wave[], out: PackWavesScratch): PackWavesScratch {
+  out.cap.fill(1);
   const count = Math.min(waves.length, MAX_WAVES);
   for (let i = 0; i < count; i++) {
     const w = waves[i]!;
     const o = i * 4;
-    core[o] = w.arrival;
-    core[o + 1] = w.height;
-    core[o + 2] = w.period;
-    core[o + 3] = w.steepness;
-    peel[o] = w.peakX;
-    peel[o + 1] = w.peelAngle;
-    peel[o + 2] = w.peelSpeed;
-    peel[o + 3] = w.shoulderLength;
+    out.core[o] = w.arrival;
+    out.core[o + 1] = w.height;
+    out.core[o + 2] = w.period;
+    out.core[o + 3] = w.steepness;
+    out.peel[o] = w.peakX;
+    out.peel[o + 1] = w.peelAngle;
+    out.peel[o + 2] = w.peelSpeed;
+    out.peel[o + 3] = w.shoulderLength;
     // The wave's ACTUAL break depth (the local reef depth where this wave
     // breaks). The GPU needs it for the same face-onset normalisation the
     // CPU uses (sampleWave in wave.ts): a wave that breaks over the shallow
     // reef crest breaks in less water than the McCowan depth of its own
     // offshore height, so the two normalisations differ. misc.x used to
     // carry `consistency`, which the new wave model no longer reads.
-    misc[o] = w.breakDepth;
-    misc[o + 1] = w.breakStart;
-    misc[o + 2] = w.peelDir;
+    out.misc[o] = w.breakDepth;
+    out.misc[o + 1] = w.breakStart;
+    out.misc[o + 2] = w.peelDir;
     // Rideable width core: the along-strip hold before the wall envelope
     // eases into the shoulder tail (mirrors coreTaperAt in wave.ts).
-    misc[o + 3] = w.coreWidth;
-    cap[i] = w.capFade ?? 1;
+    out.misc[o + 3] = w.coreWidth;
+    out.cap[i] = w.capFade ?? 1;
   }
-  return { core, peel, misc, cap, count };
+  out.count = count;
+  return out;
 }
 
 export function waveFieldGlsl(): string {
@@ -279,12 +307,9 @@ vec4 sampleWaveGlsl(vec4 core, vec4 peel, vec4 misc, float cap, vec2 p, float t)
   float swell = ${f(s.heightScale)} * depthLimitedHeightGlsl(hShoal, waveBreakingHeightGlsl(core)) * ${f(s.swellShare)} *
     profileSwell * lifeHeight * dissipate;
   float lipSteep = ${f(s.lipSteepFloor)} + ${f(s.lipSteepGain)} * core.w;
-  float lipGate = smoothstepGlsl(${f(-s.lipGateAhead)}, ${f(-s.lipGateNear)}, behindFront) *
-    (1.0 - smoothstepGlsl(${f(s.lipGateBackEdge)}, ${f(s.lipGateBack)}, behindFront));
   float lipDz = dz - ${f(s.lipCurlZ)};
-  float brokenGate = smoothstepGlsl(0.0, ${f(s.brokenRise)}, t - misc.y);
-  float curl = H * ${f(s.lipCurlHeight)} * lipSteep * brokenGate * closingFade * dissipate *
-    lifeHeight * lipGate *
+  float curl = H * ${f(s.lipCurlHeight)} * lipSteep * closingFade * dissipate *
+    lifeHeight *
     exp(-(lipDz * lipDz) / (${f(s.lipCurlWidth)} * ${f(s.lipCurlWidth)}));
   float height = base + billow + swell + curl;
 
@@ -592,12 +617,17 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float nHi = iwSceneNoise2(vec2(mpX * 3.4 + 4.7, mpY * 2.7 - 2.2));
   float clump = nLow * 0.55 + nMid * 0.45;
 
-  // Ragged, torn advancing front - never a clean curved sheet edge. The
-  // wide ramp keeps the front soft aerated lace instead of hard shards.
-  float frontRag = iwSceneNoise2(vec2(mpX * 0.85 + 3.1, mpY * 0.62 + 0.4)) * 0.52 +
-    iwSceneNoise2(vec2(mpX * 2.3 + 1.4, mpY * 1.8 + 2.6)) * 0.32 +
-    iwSceneNoise2(vec2(mpX * 5.4 - 2.1, mpY * 4.3)) * 0.16 * lodHi;
-  float edgeGate = smoothstep(-0.20, 0.22, foamBehind + (frontRag - 0.5) * 2.6);
+  // Ragged, torn advancing front - coherent tongues instead of separate
+  // shards. The broader ramp and low-frequency rag let the whitewater edge
+  // fade in gradually; the old high-frequency 5.4 octave + 2.6 m noise
+  // amplitude flipped whole pixels at the front and read as dirty slush.
+  float frontRag = iwSceneNoise2(vec2(mpX * 0.42 + 3.1, mpY * 0.31 + 0.4)) * 0.58 +
+    iwSceneNoise2(vec2(mpX * 1.15 + 1.4, mpY * 0.90 + 2.6)) * 0.32 +
+    iwSceneNoise2(vec2(mpX * 2.70 - 2.1, mpY * 2.15)) * 0.10 * lodHi;
+  float edgeGate = smoothstep(-0.55, 0.55, foamBehind + (frontRag - 0.5) * 1.5);
+  // Fine lace/grain detail is attenuated toward the thin margin so the edge
+  // stays a clean soft veil instead of granular grey-blue debris.
+  float edgeCalm = smoothstep(0.03, 0.24, foamField);
 
   // Two-scale domain warp breaks blobby contours into organic torn flow.
   float wcX = fAlong + (nLow - 0.5) * 2.3 + (nMid - 0.5) * 0.95;
@@ -633,9 +663,9 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   f1 = sqrt(f1);
   // Smaller open-water holes: dense whitewater body stays connected while
   // the lace still tears open (openHole > 0.5 kept <= 20% of samples).
-  float holeR = mix(0.15, 0.28, ageT) * (0.75 + 0.45 * clump);
+  float holeR = mix(0.18, 0.33, ageT) * (0.75 + 0.45 * clump);
   float openHole = 1.0 - smoothstep(holeR * 0.62, holeR * 1.08,
-    f1 + (nMid - 0.5) * 0.14 + (nHi - 0.5) * 0.16 * lodHi);
+    f1 + (nMid - 0.5) * 0.14 * edgeCalm + (nHi - 0.5) * 0.16 * lodHi * edgeCalm);
 
   // Fine lace web: warped F2-F1 filaments (~1 m cells) hold the foam
   // around the holes; slow scale modulation prevents a repeating net.
@@ -669,7 +699,7 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   }
   lf1 = sqrt(lf1);
   lf2 = sqrt(lf2);
-  float web = 1.0 - smoothstep(0.03, 0.24, lf2 - lf1 + (nHi - 0.5) * 0.20 * lodHi + (nMid - 0.5) * 0.08);
+  float web = 1.0 - smoothstep(0.03, 0.24, lf2 - lf1 + (nHi - 0.5) * 0.20 * lodHi * (0.35 + 0.65 * edgeCalm) + (nMid - 0.5) * 0.08);
   web *= 0.62 + 0.38 * smoothstep(0.25, 0.62, nMid);
 
   // Mid-scale torn openings and froth clumps at three octaves.
@@ -679,16 +709,24 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float frothCell = iwSceneNoise2(vec2(wcX * 2.1 + 3.7, wcY * 1.7 - 2.2)) * 0.54 +
     iwSceneNoise2(vec2(wcX * 4.6 - 1.7, wcY * 3.8 + 4.1)) * 0.30 +
     iwSceneNoise2(vec2(wcX * 9.2 + 2.4, wcY * 7.6 - 3.3)) * 0.16 * lodHi;
-  float surface = smoothstep(0.09, 0.19, foamField + (nMid - 0.5) * 0.06 + (nHi - 0.5) * 0.08 * lodHi);
-  float body = edgeGate * tongue * surface;
+  // Multiplicative edge ramp: noise only scales the analytic foamField, so
+  // alpha reaches zero continuously at the boundary instead of letting noise
+  // alone cross an additive threshold into isolated bright slush islands.
+  float edgeField = foamField * (0.78 + 0.44 * clump + (nMid - 0.5) * 0.10);
+  float surface = smoothstep(0.0, 0.34, edgeField);
+  // Lace front edge (wb-foam-lace): in the first ~1.5 m behind the advancing
+  // front the foam is only the filament web (thin lace), filling into the
+  // connected body further back.
+  float edgeFill = smoothstep(0.30, 1.5, foamBehind);
+  float body = edgeGate * tongue * surface * mix(0.62 + 0.38 * web, 1.0, edgeFill);
   float fresh = 1.0 - smoothstep(0.10, 2.6, foamAge);
 
   // Multiplicative lace coverage: fresh churn torn by coarse holes, ageing
   // veil carried by the F2-F1 filament web with a soft floor so the long
   // whitewater zone keeps a visible body as it decays.
-  float foamHoleCut = openHole * mix(0.55, 0.45, ageT);
+  float foamHoleCut = openHole * mix(0.62, 0.52, ageT);
   float churn = mix(0.50, 0.88, fresh) * body;
-  float veil = body * (0.70 + 0.30 * web) * mix(1.0, 0.80, ageT);
+  float veil = body * (0.70 + 0.30 * web) * mix(1.0, 0.86, ageT);
   float cover = max(churn * (1.0 - foamHoleCut), veil * (1.0 - 0.55 * foamHoleCut));
   cover *= 1.0 - 0.30 * midOpen * (0.25 + 0.75 * ageT);
   cover *= 0.82 + 0.36 * frothCell;
@@ -702,7 +740,16 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float fz = (foamBehind + 0.6) / 2.2;
   float frontZone = exp(-fz * fz) * smoothstep(0.04, 0.18, foamField);
   float fleck = smoothstep(0.62, 0.68, fleckField + 0.10 * frontZone + 0.12 * web) * surface;
+  // Fine spray: sparse tiny droplets torn off the fresh front, advected
+  // shoreward, fading fast with age and LOD-limited - dots, never a sheet.
+  float sprayField = iwSceneNoise2(vec2(wcX * 9.5 + time * 0.8, wcY * 8.4 - time * 1.5)) * 0.55 +
+    iwSceneNoise2(vec2(wcX * 18.5 - time * 1.2, wcY * 16.8 + time * 1.0)) * 0.45 * lodFle;
+  float spray = smoothstep(0.68, 0.76, sprayField + 0.14 * frontZone + 0.10 * web) *
+    surface * (0.30 + 0.70 * fresh) * lodHi;
+  spray *= 1.0 - 0.60 * openHole;
+  fleck = max(fleck, spray * 0.9);
   fleck *= 1.0 - 0.65 * openHole;
+  fleck *= smoothstep(0.05, 0.22, foamField);
 
   // Sculpted froth shading inputs: bright filament ridges and fresh churn,
   // cool recessed troughs and older veil.
@@ -710,18 +757,74 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float gx = iwSceneNoise2(vec2(wcX * 2.2 + 0.18, wcY * 1.7)) - litBase;
   float gz = iwSceneNoise2(vec2(wcX * 2.2, wcY * 1.7 + 0.16)) - litBase;
   float litRaw = clamp(0.52 + 0.26 * (web - 0.4) + 0.22 * (frothCell - 0.5)
-    - gx * 1.9 + gz * 1.4 + 0.16 * fresh - (0.16 + 0.10 * proneAmt) * openHole, 0.0, 1.0);
+    - gx * 1.9 + gz * 1.4 + 0.16 * fresh - (0.16 + 0.10 * proneAmt) * openHole * (0.45 + 0.55 * edgeCalm), 0.0, 1.0);
   // Fine froth grain: the inline shader mixed this into the tone pass; fold
   // it into the lit input so the extracted helper keeps the same fine
   // light/dark surface grain (litRaw stays 0..1, lod-limited).
   float frothGrain = iwSceneNoise2(vec2(wcX * 17.0 + 2.7, wcY * 14.0 - 4.1)) * 0.62 +
     iwSceneNoise2(vec2(wcX * 35.0 - 6.3, wcY * 29.0 + 1.8)) * 0.38 * lodFle;
-  litRaw = clamp(litRaw + (frothGrain - 0.5) * 0.30 * lodHi, 0.0, 1.0);
+  litRaw = clamp(litRaw + (frothGrain - 0.5) * 0.30 * lodHi * edgeCalm, 0.0, 1.0);
   float foamCap = mix(0.90, 0.80, lowSunAmt);
-  float foamAlphaRaw = smoothstep(0.13, 0.58, cover) * mix(0.82, 0.96, fresh);
+  // Translucent coverage: the ramp starts higher so thin lace and the ageing
+  // veil read as see-through aerated water (alpha well below the cap); only
+  // dense fresh churn approaches the opaque cap. The decay stays gradual -
+  // the veil keeps a soft floor while alpha sinks with age.
+  float foamAlphaRaw = smoothstep(0.16, 0.60, cover) * mix(0.80, 0.95, fresh);
   float foamAlpha = clamp(max(foamAlphaRaw, fleck * 0.82), 0.0, foamCap);
   float fleckMix = clamp(fleck - foamAlphaRaw * 0.5, 0.0, 0.55);
   return vec4(foamAlpha, openHole, litRaw, fleckMix);
+}
+
+// Crest spray mist (wb-crest-spray, display-only, parity-exempt): the fine
+// wind-torn mist band plus a sparse droplet grain thrown off the peeling
+// crest front - the puff a pitching lip throws that the flat crest ridge
+// alone never showed. Strength rises with the wave's face steepness and its
+// peel speed (fast, critical sections throw hardest); the whole layer
+// auto-dims under moonlight. Every input arrives as a parameter so it
+// evaluates standalone in shader-parameter tests.
+//
+// Defaults are shipped constants (this slice does not add ?tune params):
+// the band hugs the front (roughly 3.2 m ahead .. 1.6 m behind), the mist
+// patch gate stays high enough that the band reads as torn haze rather than
+// a painted stripe, and the droplet grain is always masked by the mist band
+// (never free speckle on open water), so the layer cannot turn into snow.
+// Returns vec2(mistAlpha, dropletAlpha), both capped (<= 0.34 / 0.16) so
+// the peel front stays legible through the spray.
+vec2 iwCrestSpray(float behindFront, float along, float steep, float peelSpd,
+                  float alive, vec2 worldXZ, float t,
+                  float pixelWorld, float viewDist,
+                  float nightAmt, float lowSunAmt) {
+  if (alive < 0.004) return vec2(0.0);
+  // Energy: steepness drives most of it; a fast peel throws the lip harder
+  // than a slow mushy one (0.6 m/s barely lifts, ~3 m/s is full spray).
+  float spdN = smoothstep(0.6, 3.0, peelSpd);
+  float energy = (0.30 + 0.70 * clamp(steep, 0.0, 1.0)) * (0.35 + 0.65 * spdN);
+  if (energy < 0.02) return vec2(0.0);
+  // Band around the peel front: strongest in the half metre right ahead of
+  // the lip, torn open along the shoulder, gone behind the whitewater body.
+  float band = smoothstep(-3.2, -0.5, behindFront) * (1.0 - smoothstep(0.0, 1.6, behindFront));
+  // Torn mist patches, stretched along the crest and advected shoreward
+  // relative to the front (the -t terms): drifting haze, not a painted band.
+  float mistN = iwSceneNoise2(vec2(along * 0.30 + 3.7, behindFront * 0.55 - t * 0.5)) * 0.60 +
+    iwSceneNoise2(vec2(along * 0.95 - 1.3, behindFront * 1.25 + t * 0.22)) * 0.40;
+  float mist = band * energy * smoothstep(0.34, 0.66, mistN + 0.18 * band);
+  // Slow world-space drift so the haze breathes instead of scrolling rigidly.
+  float drift = iwSceneNoise2(vec2(worldXZ.x * 0.21 - t * 0.33, worldXZ.y * 0.27 + t * 0.26));
+  mist *= 0.62 + 0.48 * drift;
+  // Sparse droplet grain torn off the freshest mist: high-frequency, always
+  // masked by the mist band, LOD-faded like the whitewater flecks so it can
+  // never alias into a snow field at distance.
+  float lodHi = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 3.4);
+  float lodFle = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 7.6);
+  float dN = iwSceneNoise2(vec2(along * 2.6 + t * 1.3, behindFront * 2.4 - t * 2.1)) * 0.55 +
+    iwSceneNoise2(vec2(along * 5.6 - t * 1.7, behindFront * 5.0 + t * 1.1)) * 0.45 * lodFle;
+  float drop = smoothstep(0.64, 0.72, dN + 0.12 * mist + 0.06 * energy) * mist * lodHi;
+  // Far mist dissolves into the sea haze instead of striping the horizon;
+  // night auto-dims the whole layer to a faint moonlit veil.
+  float farFade = mix(1.0, 0.30, smoothstep(70.0, 180.0, viewDist));
+  float nightDim = mix(1.0, 0.50, clamp(nightAmt, 0.0, 1.0));
+  float k = farFade * nightDim;
+  return vec2(clamp(mist, 0.0, 0.34) * k, clamp(drop, 0.0, 0.16) * k);
 }
 
 // Foam patch texture (display-only): gentle large-scale tonal variation in
@@ -865,6 +968,75 @@ float iwMoonPathWeight(float px, float pz, float camX, float camZ,
   float soft = 0.09 * (0.35 + 0.65 * q1);
   float w = (soft + glint * 0.62 + core * 0.28) * gate * nearFade * farFade;
   return clamp(w * clamp(nightAmt, 0.0, 1.0) * clamp(strength, 0.0, 2.0), 0.0, 0.85);
+}
+
+// Single coherent sun reflection path (display-only, parity-exempt).
+// Same geometric construction as the moon path: the mirror column on the sea
+// plane toward the sun azimuth, built purely from world/camera xz and the
+// light's horizontal direction. It takes no surface normal, wave-face mask or
+// slope input, so it cannot split into twin rails. Anisotropic
+// world-space noise stretches the glints across the column, and a low-sun
+// boost widens it slightly so the warm sunset path reads as one graceful
+// ribbon of light rather than a hard stripe.
+float iwSunColumnWeight(float px, float pz, float camX, float camZ,
+                        float sunX, float sunZ, float t, float viewDist,
+                        float sunAmt, float lowSunAmt, float strength) {
+  float sl = sqrt(sunX * sunX + sunZ * sunZ);
+  if (sl < 0.0001) return 0.0;
+  float sx = sunX / sl;
+  float sz = sunZ / sl;
+  float fx = px - camX;
+  float fz = pz - camZ;
+  float dist = max(sqrt(fx * fx + fz * fz), 0.001);
+  float dx = fx / dist;
+  float dz = fz / dist;
+  float facing = dx * sx + dz * sz;
+  float azSide = dx * sz - dz * sx;
+  float halfW = 0.052 + 0.026 * smoothstep(18.0, 120.0, viewDist) + 0.014 * clamp(lowSunAmt, 0.0, 1.0);
+  float lateral = abs(azSide);
+  float gate = (1.0 - smoothstep(halfW * 0.55, halfW * 1.85, lateral)) *
+               smoothstep(0.15, 0.55, facing);
+  if (gate < 0.001) return 0.0;
+  float lat = azSide * dist;
+  float nearFade = smoothstep(2.0, 8.5, viewDist);
+  float farFade = 1.0 - smoothstep(110.0, 260.0, viewDist);
+  float lod = 1.0 - smoothstep(35.0, 150.0, viewDist);
+  float p1 = iwNoise2(vec2(lat * 0.42 + t * 0.28, dist * 1.35 - t * 1.18));
+  float p2 = mix(0.5, iwNoise2(vec2(lat * 0.98 - t * 0.30, dist * 3.25 - t * 1.82)), lod);
+  float p3 = mix(0.5, iwNoise2(vec2(lat * 2.15 + t * 0.52, dist * 6.60 - t * 2.55)), lod);
+  float q1 = smoothstep(0.06, 0.48, p1);
+  float q2 = smoothstep(0.06, 0.48, p2);
+  float q3 = smoothstep(0.06, 0.48, p3);
+  float frag = q1 * 0.44 + q2 * 0.36 + q3 * 0.20;
+  float glint = smoothstep(0.22, 0.56, frag);
+  float core = smoothstep(0.52, 0.78, frag);
+  float soft = 0.11 * (0.35 + 0.65 * q1);
+  float w = (soft + glint * 0.58 + core * 0.24) * gate * nearFade * farFade;
+  return clamp(w * clamp(sunAmt, 0.0, 1.0) * clamp(strength, 0.0, 2.0), 0.0, 0.80);
+}
+
+// Wave-face lit/shade separation (display-only, parity-exempt). facing is
+// the face's horizontal normal dotted with the sun azimuth (-1 lee flank ..
+// +1 sun-facing flank). Returns a flat tonal multiplier: sun-facing water
+// lifts, the shaded backside falls, with the contrast easing at night so
+// moonlight keeps a gentle but readable split.
+float iwFaceReliefWeight(float facing, float sunHigh, float lowSunAmt, float nightAmt) {
+  float split = clamp(facing, -1.0, 1.0);
+  float strength = max(sunHigh, max(lowSunAmt * 0.90, nightAmt * 0.45));
+  return clamp(1.0 + split * 0.36 * strength, 0.62, 1.38);
+}
+
+// Distant sea atmospheric haze weight (display-only, parity-exempt). Layered
+// so mid-distance water starts softening first and far water dissolves toward
+// the horizon instead of holding a hard band; night haze is thinner so the
+// moonlit horizon keeps its depth.
+float iwSeaHazeWeight(float viewDist, float lowSunAmt, float nightAmt) {
+  float mid = smoothstep(35.0, 150.0, viewDist);
+  float far = smoothstep(90.0, 310.0, viewDist);
+  float w = mid * 0.14 + far * 0.58;
+  w *= mix(1.0, 0.78, clamp(nightAmt, 0.0, 1.0));
+  w *= mix(1.0, 1.14, clamp(lowSunAmt, 0.0, 1.0));
+  return clamp(w, 0.0, 0.82);
 }
 `;
 }

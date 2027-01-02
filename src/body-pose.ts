@@ -148,13 +148,27 @@ export function boardRailHalfWidth(z: number): number {
  */
 export const CALM_WATERLINE_Y = -0.055;
 
+/** MakeHuman arm mesh bone lengths before scaling (metres). */
+export const MAKEHUMAN_ARM = {
+  upper: 0.2777,
+  fore: 0.2761,
+} as const;
+
 /**
  * Fixed real human dimensions (metres), upright barefoot, 1.78 m tall.
- * Upright chain: ankleHeight (sole -> ankle) + shin + thigh = 0.955 to the
- * hip joint line; + torsoLength = 1.465 to the shoulder joint line; +
- * neckLength + headHeight = 1.78 to the head top. Upright eye height =
- * ankleHeight + shin + thigh + torsoLength + neckLength + headCenterFromBottom
- * = 1.66. This is the single source of truth for every pose and mesh.
+ * Upright geometric chain (matches human-body's head whose origin is the head
+ * center and spans +-headHeight/2):
+ *   ankleHeight (sole -> ankle) 0.075 + shin 0.43 + thigh 0.45 = 0.955
+ *   + torsoLength 0.51 = 1.465 (shoulder joint line)
+ *   + neckLength 0.07 = 1.535 (neckTop)
+ *   + headCenterFromBottom 0.13 = 1.665 (head center)
+ *   + headHeight/2 0.115 = 1.78 (head top).
+ * neckLength is 0.07 and headCenterFromBottom 0.13 (not 0.085 / 0.115) so the
+ * neck mesh, which human-body extends 0.025 past neckTop into the skull, ends
+ * >= 0.105 m below the head center and stays >= 0.10 m from the eye.
+ * Upright eye height = 1.665 + EYE_OFFSET.up (-0.005) = 1.66.
+ * Arms: the MakeHuman arm mesh scaled by armScale 1.065 IS the real arm
+ * (upper 0.2957505 + fore 0.2940465 = 0.589797 m ~ shoulder -> wrist 0.59).
  */
 export const HUMAN = {
   height: 1.78,
@@ -162,12 +176,12 @@ export const HUMAN = {
   shin: 0.43,
   thigh: 0.45, // sole -> hip joint = 0.955
   torsoLength: 0.51, // hip joint line -> shoulder joint line
-  neckLength: 0.085,
+  neckLength: 0.07, // shoulder line -> neckTop (head bottom overlap)
   headHeight: 0.23, // shoulder line -> head top = 0.315; total 1.78
-  eyeHeight: 1.66, // upright eye height (head center 1.66, eye at center height)
+  eyeHeight: 1.66, // upright eye height (head center 1.665 + EYE_OFFSET.up)
   headWidth: 0.155,
   headDepth: 0.195,
-  headCenterFromBottom: 0.11,
+  headCenterFromBottom: 0.13, // neckTop -> head center (clears neck from eye)
   shoulderJointWidth: 0.36,
   shoulderOuterWidth: 0.42,
   chestWidth: 0.34,
@@ -176,8 +190,8 @@ export const HUMAN = {
   waistDepth: 0.19,
   hipJointWidth: 0.18,
   hipOuterWidth: 0.35,
-  upperArm: 0.32,
-  foreArm: 0.27, // shoulder -> wrist = 0.59
+  upperArm: MAKEHUMAN_ARM.upper * 1.065, // 0.2957505
+  foreArm: MAKEHUMAN_ARM.fore * 1.065, // 0.2940465; shoulder -> wrist = 0.589797
   handLength: 0.19,
   /** Existing MakeHuman arm mesh (upper 0.2777, fore 0.2761) -> 0.5898 m. */
   armScale: 1.065,
@@ -188,35 +202,38 @@ export const HUMAN = {
 /**
  * Eye position inside the head, in head-local axes (headForward, headUp).
  * Forward 0.085 m of the head center sits near the face plane (headDepth
- * 0.195); vertical offset 0 keeps the upright eye at eyeHeight 1.66.
+ * 0.195); up -0.005 keeps the upright eye at eyeHeight 1.66 below the head
+ * center at 1.665 (head spans +-headHeight/2).
  */
 export const EYE_OFFSET = {
   forward: 0.085,
-  up: 0,
+  up: -0.005,
 } as const;
 
 /** Waist center position along the hip-joint -> shoulder-joint line. */
 const WAIST_FRACTION = 0.36;
 
+/** Sole clearance above the local deck for standing feet (metres). */
+export const STANDING_SOLE_LIFT = 0.004;
+
 /**
  * Shared limb and foot dimensions (metres in board-local space). Limb lengths
- * come straight from HUMAN. Foot geometry assumptions: the existing extruded
- * foot mesh spans 0.27 m at footScale 0.86 (real 0.265), its sole sits 0.094 *
- * footScale below the mesh origin, and its origin is placed footForward 0.07
- * m ahead of the ankle so the ankle sits ~26% back from the toes (heel 0.066 m
- * behind the ankle, toe tip 0.204 m ahead). footAnkleY is the ankle joint
- * height above the mesh origin: ankleHeight - soleLift (0.004) + footSoleOffset.
+ * come straight from HUMAN. Foot contract = human-body canonical foot mesh:
+ * origin of the foot mesh IS the ankle joint (`LegAnchors.foot = ankle`),
+ * local +Y up, -Z toes, sole plane at local y = -0.075 (= footSoleOffset),
+ * length 0.265, width 0.095, scaled by footScale 1.0. No forward offset, no
+ * ankle offset: footForward = 0, footAnkleY = 0.
  */
 export const BODY_LIMBS = {
   thigh: HUMAN.thigh,
   shin: HUMAN.shin,
-  footScale: 0.86,
-  /** Bottom of the extruded foot geometry at footScale (sole offset). */
-  footSoleOffset: 0.094 * 0.86,
-  /** Foot geometry origin sits this far forward (-z) of the ankle. */
-  footForward: 0.07,
-  /** Ankle offset above the foot mesh origin (metres). */
-  footAnkleY: HUMAN.ankleHeight - 0.004 + 0.094 * 0.86,
+  footScale: 1.0,
+  /** Sole plane below the foot anchor (mesh origin = ankle): canonical 0.075. */
+  footSoleOffset: 0.075,
+  /** Foot origin sits on the ankle (canonical contract): no forward offset. */
+  footForward: 0,
+  /** Ankle joint sits at the foot mesh origin (canonical contract). */
+  footAnkleY: 0,
   /** Slimmer shin radii: seated shins pass outside the rail for clearance. */
   shinRadiusKnee: 0.034,
   shinRadiusAnkle: 0.024,
@@ -226,9 +243,10 @@ export const BODY_LIMBS = {
 
 /**
  * Foot mesh origin for an ankle hung at `footPitch` (rotation.x, negative =
- * toes down) with `footYaw` (rotation.y). Mirrors the scene's Euler order
- * (XYZ: Rx * Ry) so the ankle joint sits exactly at the ankle anchor while the
- * foot mesh stays attached to the shin.
+ * toes down) with `footYaw` (rotation.y). Canonical human-body foot contract:
+ * the foot mesh origin IS the ankle joint, so the returned foot anchor equals
+ * the ankle; pitch/yaw rotate the mesh about that same point. Signature kept
+ * for existing callers (pitch/yaw/scale are consumed by the mesh transform).
  */
 export function footOriginForAnkle(
   ankle: Vec3Like,
@@ -236,21 +254,10 @@ export function footOriginForAnkle(
   footYaw: number,
   scale: number = BODY_LIMBS.footScale,
 ): Vec3Like {
-  const oy = BODY_LIMBS.footAnkleY;
-  const oz = BODY_LIMBS.footForward;
-  // Rx(pitch) * Ry(yaw) applied to the scaled ankle offset (0, oy, oz).
-  const x1 = Math.sin(footYaw) * oz;
-  const y1 = oy;
-  const z1 = Math.cos(footYaw) * oz;
-  const cp = Math.cos(footPitch);
-  const sp = Math.sin(footPitch);
-  const x2 = x1;
-  const y2 = y1 * cp - z1 * sp;
-  const z2 = y1 * sp + z1 * cp;
-  // scale is applied to the mesh geometry; the offsets above are already the
-  // scaled world distances (oy/oz are defined in world metres at footScale).
+  void footPitch;
+  void footYaw;
   void scale;
-  return { x: ankle.x - x2, y: ankle.y - y2, z: ankle.z - z2 };
+  return { x: ankle.x, y: ankle.y, z: ankle.z };
 }
 
 /** Signed clearance outside the solid hull (positive = clear, negative = inside). */
@@ -352,7 +359,7 @@ export interface LegAnchors {
   hip: Vec3Like;
   knee: Vec3Like;
   ankle: Vec3Like;
-  /** Foot mesh origin (not the ankle joint); sole = origin + footSoleOffset at pitch 0. */
+  /** Foot mesh origin = ankle joint (canonical contract); sole plane at foot.y - footSoleOffset at pitch 0. */
   foot: Vec3Like;
   footYaw: number;
   /** Foot mesh rotation.x: 0 = flat deck stance, negative = toes down underwater. */
@@ -558,12 +565,28 @@ export function torsoShoulder(torso: TorsoPose, side: number): Vec3Like {
   });
 }
 
+/**
+ * Shared knee bend pole: outboard (+side x), up (+y), forward toward the nose
+ * (-z). Every leg chain (prone/seated/standing and the sit/pop-up blend)
+ * solves its knee with this same pole family, so the bend plane is one
+ * continuous function of the hip/ankle targets: no pole flips or knee pops
+ * anywhere in the sit x pop-up grid, and blend endpoints reproduce the poses.
+ */
+function kneePole(side: number): Vec3Like {
+  return vNorm({ x: side * 0.30, y: 0.60, z: -0.74 });
+}
+
 // --- Seated pose -------------------------------------------------------------
 
 const SEATED = {
   hipZ: 0.06,
-  /** Hip-joint line above the deck when sitting on the deck. */
-  hipSeatLift: 0.075,
+  /**
+   * Hip-joint line above the deck when sitting: human-body shorts-hips shell
+   * spans local y -0.085..+0.125 around spineBase and thigh radius is 0.09,
+   * so the joint center sits ~0.13 above the deck for the shorts/thigh lofts
+   * to clear the deck while the pelvis still sits on it.
+   */
+  hipSeatLift: 0.13,
   ankleX: 0.50,
   ankleY: -0.16,
   ankleZ: -0.32,
@@ -581,13 +604,7 @@ function seatedLeg(side: number): LegAnchors {
     z: SEATED.hipZ,
   };
   const ankle = { x: SEATED.ankleX * side, y: SEATED.ankleY, z: SEATED.ankleZ };
-  const knee = solveKnee(
-    hip,
-    ankle,
-    HUMAN.thigh,
-    HUMAN.shin,
-    { x: 0.25 * side, y: 0.85, z: -0.45 },
-  );
+  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, kneePole(side));
   const footYaw = -SEATED.footYaw * side;
   const foot = footOriginForAnkle(ankle, SEATED.footPitch, footYaw, BODY_LIMBS.footScale);
   return { hip, knee, ankle, foot, footYaw, footPitch: SEATED.footPitch };
@@ -603,7 +620,7 @@ export interface SeatedBodyPose extends FullBodyPose {
   torsoScaleX: number; torsoScaleY: number; torsoScaleZ: number;
   /** Right shoulder-joint magnitude/view (arms.ts legacy input). */
   shoulderX: number; shoulderY: number; shoulderZ: number;
-  /** Bottom of the extruded foot geometry at footScale (sole offset). */
+  /** Sole plane below the foot anchor (canonical human-body foot contract 0.075). */
   footSoleOffset: number;
 }
 
@@ -612,12 +629,14 @@ export interface SeatedBodyPose extends FullBodyPose {
  * (pitch included) as the body, so the pose itself stays fixed relative to
  * the board at every pitch.
  *
- * Layout: hip joints low on the deck (deck + 0.075), real-length thighs
- * (0.45) forward and outboard to low knees (x ~0.38, ~0.15 above deck), shins
- * (0.43) angling down/outboard past the rails into the water, ankles below
- * the calm waterline (-0.16) and well outboard (x 0.50); feet hang toes-down
- * fully submerged. Spine rises 0.51 m leaning 0.18 rad forward, neck and head
- * continue it; the eye is the skeleton eye (no independent camera constant).
+ * Layout: hip joints low on the deck (deck + 0.13, raised so human-body's
+ * shorts-hips shell and thigh lofts clear the deck), real-length thighs
+ * (0.45) forward and outboard to low knees (~0.02 above the hip, ~0.2 above
+ * deck, outside the rail), shins (0.43) angling down/outboard past the rails
+ * into the water, ankles below the calm waterline (-0.16) and well outboard
+ * (x 0.50); canonical feet (foot = ankle) hang toes-down fully submerged.
+ * Spine rises 0.51 m leaning 0.18 rad forward, neck and head continue it; the
+ * eye is the skeleton eye (no independent camera constant).
  */
 export function seatedBodyPose(_portrait: boolean, _boardPitch = 0): SeatedBodyPose {
   const left = seatedLeg(-1);
@@ -671,18 +690,19 @@ const STANDING = {
   neckLean: 0.10,
   headLean: 0.12,
   /** Front (left) foot forward toward the nose; back (right) near the tail. */
-  frontAnkleX: 0.115,
+  frontAnkleX: 0.12,
   frontAnkleZ: -0.29,
-  backAnkleX: 0.115,
+  backAnkleX: 0.12,
   backAnkleZ: 0.17,
   footYaw: 0.26,
-  kneeOut: 0.22,
 } as const;
 
 function standingLeg(side: number, ankleX: number, ankleZ: number, hipY: number): LegAnchors {
+  // Ankle = foot anchor = deck + ankleHeight + sole lift, so the canonical
+  // foot sole (local y -0.075) rests 4 mm above the local deck.
   const ankle = {
     x: ankleX * side,
-    y: deckSurfaceY(ankleZ) + HUMAN.ankleHeight,
+    y: deckSurfaceY(ankleZ) + HUMAN.ankleHeight + STANDING_SOLE_LIFT,
     z: ankleZ,
   };
   const hip = {
@@ -690,15 +710,9 @@ function standingLeg(side: number, ankleX: number, ankleZ: number, hipY: number)
     y: hipY,
     z: STANDING.hipZ,
   };
-  const knee = solveKnee(
-    hip,
-    ankle,
-    HUMAN.thigh,
-    HUMAN.shin,
-    { x: STANDING.kneeOut * side, y: 0.05, z: -1 },
-  );
+  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, kneePole(side));
   const footYaw = -STANDING.footYaw * side;
-  // footPitch 0 + footAnkleY place the sole 4 mm above the local deck.
+  // Canonical foot contract: foot origin = ankle joint (flat pitch 0).
   const foot = footOriginForAnkle(ankle, 0, footYaw, BODY_LIMBS.footScale);
   return { hip, knee, ankle, foot, footYaw, footPitch: 0 };
 }
@@ -745,27 +759,36 @@ export function standingShoulder(pose: StandingBodyPose, side: number): Vec3Like
 
 /**
  * Prone layout (board-local). The 1.78 m body lies along the 2.34 m board:
- * hip joints 0.13 m behind center, straight/slightly bent legs trailing to
- * ankles at z 0.99 (feet inside the tail at 1.17), spine arching 5.5 cm up to
- * the chest, neck and head lifted to look forward so the eye sits ~0.33 m
+ * hip joints 0.17 m behind center, slightly bent legs trailing to ankles at
+ * z 0.99 (canonical feet inside the tail at 1.17), spine arching 5.5 cm up to
+ * the chest, neck and head lifted to look forward so the eye sits ~0.34 m
  * above the deck. Arms reach forward-outboard to hand rest wrists beside the
- * rails; the real 0.59 m arm reaches at ~80% with a ~110 deg elbow.
+ * rails; the real 0.59 m arm reaches at ~81% with a ~108 deg elbow.
  */
 const PRONE = {
-  hipZ: 0.13,
-  hipLift: 0.105,
+  /**
+   * Hip joints 0.17 m behind center: legs trail 0.82 m to ankles at z 0.99
+   * (slightly bent knees, hip-ankle distance 0.82 m, well inside the 0.88 m
+   * leg reach so the sit-up knee solve stays smooth and never snaps through
+   * full extension).
+   */
+  hipZ: 0.17,
+  /**
+   * Hip-joint line above the deck: raised from 0.105 so human-body's
+   * shorts-hips shell (local y -0.085..+0.125) and torso loft clear the deck.
+   */
+  hipLift: 0.122,
   torsoArch: 0.055,
   neckLean: 0.42,
   headLean: 0.22,
   ankleX: 0.10,
   ankleLift: 0.10,
   ankleZ: 0.99,
-  kneeBendX: 0.08,
   footYaw: 0.18,
   /** Rotated around x so the plantar-flexed toes point back toward the tail. */
   footPitch: 2.6,
   handRestX: 0.20,
-  handRestZ: -0.84,
+  handRestZ: -0.80,
   handRestAboveDeck: 0.046,
   poleAzDeg: 86.0,
   poleElDeg: -2.0,
@@ -789,13 +812,7 @@ function proneLeg(side: number): LegAnchors {
     y: deckSurfaceY(PRONE.ankleZ) + PRONE.ankleLift,
     z: PRONE.ankleZ,
   };
-  const knee = solveKnee(
-    hip,
-    ankle,
-    HUMAN.thigh,
-    HUMAN.shin,
-    { x: PRONE.kneeBendX * side, y: 1, z: 0.15 },
-  );
+  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, kneePole(side));
   const footYaw = -PRONE.footYaw * side;
   const foot = footOriginForAnkle(ankle, PRONE.footPitch, footYaw, BODY_LIMBS.footScale);
   return { hip, knee, ankle, foot, footYaw, footPitch: PRONE.footPitch };
@@ -815,10 +832,11 @@ export interface ProneBodyPose extends FullBodyPose {
 }
 
 /**
- * Prone full-body pose on the deck. Chest/hips rest on the deck (hip joints
- * ~0.105 m above it), spine runs toward the nose with a slight 5.5 cm arch to
- * the shoulders, neck/head lift to look forward, hips/shoulders solved at
- * their real widths; the eye anchor is the skeleton eye.
+ * Prone full-body pose on the deck. Chest/hips rest just above the deck (hip
+ * joints ~0.122 m above it so human-body's shorts-hips/torso lofts clear the
+ * deck), spine runs toward the nose with a slight 5.5 cm arch to the
+ * shoulders, neck/head lift to look forward, hips/shoulders solved at their
+ * real widths; the eye anchor is the skeleton eye.
  */
 export function proneBodyPose(_portrait: boolean, _boardPitch = 0): ProneBodyPose {
   const left = proneLeg(-1);
@@ -942,9 +960,32 @@ export function boardFrameLook(
 }
 
 /**
+ * Clamp an ankle target into the reachable two-bone annulus so solveKnee
+ * never hits its internal clamp and thigh/shin lengths stay exact.
+ */
+function clampLegReach(hip: Vec3Like, ankle: Vec3Like): Vec3Like {
+  const dx = ankle.x - hip.x;
+  const dy = ankle.y - hip.y;
+  const dz = ankle.z - hip.z;
+  const d = Math.hypot(dx, dy, dz) || 1e-9;
+  const maxD = HUMAN.thigh + HUMAN.shin - 0.006;
+  const minD = Math.abs(HUMAN.thigh - HUMAN.shin) + 0.006;
+  if (d <= maxD && d >= minD) return ankle;
+  const k = Math.min(maxD, Math.max(minD, d)) / d;
+  return { x: hip.x + dx * k, y: hip.y + dy * k, z: hip.z + dz * k };
+}
+
+/**
  * Continuous leg-chain blend: prone anchors -> seated anchors by sitS,
  * then -> standing anchors by popUpS (both already smoothstepped by the
  * caller). Used by the renderer and the transparency/frustum tests.
+ *
+ * Joint targets are blended first (hip + ankle), swing arcs are added to the
+ * ankle target BEFORE solving so the lower limb clears the rail corner, and
+ * the knee is re-solved from the real thigh/shin lengths with a smoothly
+ * blended bend pole. Segment lengths therefore stay exact (0.45 / 0.43) and
+ * the foot stays attached at the ankle (canonical foot contract: foot = ankle)
+ * across the whole sit x pop-up grid.
  */
 export function blendedLegAnchors(
   seated: SeatedBodyPose,
@@ -957,21 +998,20 @@ export function blendedLegAnchors(
   const sit = seatedLegAnchors(seated, side);
   const up = standingLegAnchors(stand, side);
   const hip = lerpPoint(lerpPoint(prone.hip, sit.hip, sitS), up.hip, popUpS);
-  const knee = lerpPoint(lerpPoint(prone.knee, sit.knee, sitS), up.knee, popUpS);
-  const ankle = lerpPoint(lerpPoint(prone.ankle, sit.ankle, sitS), up.ankle, popUpS);
-  const foot = lerpPoint(lerpPoint(prone.foot, sit.foot, sitS), up.foot, popUpS);
   // A straight lerp crosses the rail corner (underwater seated limbs <-> deck
-  // prone/standing limbs). Swing the lower limbs outboard and lift them in a
+  // prone/standing limbs). Swing the ankle target outboard and lift it in a
   // smooth arc so the swing clears the hull instead of cutting through it.
   const arc1 = blendArc(sitS);
   const arc2 = blendArc(popUpS);
   const out = side; // +x on the right, -x on the left
-  knee.x += out * 0.06 * arc1 + out * 0.04 * arc2;
-  knee.y += 0.08 * arc1 + 0.05 * arc2;
-  ankle.x += out * 0.16 * arc1 + out * 0.18 * arc2;
-  ankle.y += 0.22 * arc1 + 0.28 * arc2;
-  foot.x += out * 0.20 * arc1 + out * 0.22 * arc2;
-  foot.y += 0.30 * arc1 + 0.80 * arc2;
+  const ankleRaw = lerpPoint(lerpPoint(prone.ankle, sit.ankle, sitS), up.ankle, popUpS);
+  ankleRaw.x += out * 0.16 * arc1 + out * 0.18 * arc2;
+  ankleRaw.y += 0.22 * arc1 + 0.28 * arc2;
+  const ankle = clampLegReach(hip, ankleRaw);
+  // Same knee pole family as every pose (smooth, never flips across the grid).
+  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, kneePole(side));
+  // Canonical foot contract: the foot mesh origin IS the ankle joint.
+  const foot = footOriginForAnkle(ankle, 0, 0, BODY_LIMBS.footScale);
   return {
     hip,
     knee,

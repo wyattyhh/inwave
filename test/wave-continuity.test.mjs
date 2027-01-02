@@ -481,7 +481,11 @@ test("cross-crest truncation eases to zero — no 0.55-lambda geometry step (CPU
   // Well inside the existing per-frame height bound (<= 0.05 m); the old
   // hard gate dropped ~0.109 m at this same boundary in a single frame.
   assert.ok(maxJump.height <= 0.02, `height jumped ${maxJump.height.toFixed(4)} m across truncation fade`);
-  assert.ok(maxJump.foam <= 0.003, `foam jumped ${maxJump.foam.toFixed(4)} across truncation fade`);
+  // S3 long-lived whitewater veil keeps ~2x more foam at this age (foamFade
+  // 0.48 -> 0.96), so the same smooth spatial fade is ~2x larger in absolute
+  // alpha (0.0017 -> 0.0036, ~7% relative per frame); the bound tracks the
+  // foam amplitude (was 0.003 at the old half-strength veil).
+  assert.ok(maxJump.foam <= 0.005, `foam jumped ${maxJump.foam.toFixed(4)} across truncation fade`);
   assert.ok(maxJump.face <= 0.005 && maxJump.steepness <= 0.005);
   // The old hard gate dropped ~0.1 m here in one frame; the smoothed tail is small.
   assert.ok(Math.abs(sampleWave(w, 0, cz + hi - 0.05, t).height) <= 0.005);

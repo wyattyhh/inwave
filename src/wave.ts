@@ -137,8 +137,10 @@ export const WAVE_SHAPE = {
   rollerWidthMin: 1.5,
   rollerWidthMax: 8,
   boreDissipationPeriods: 0.5,
-  foamVeilAge: 9.5,
-  foamFadeSpan: 1.9,
+  /** Seconds after breaking before the whitewater veil starts thinning. */
+  foamVeilAge: 8,
+  /** Multiplier on foamVeilAge for the zero end of the veil fade (8 -> 80 s). */
+  foamFadeSpan: 10,
   foamWidthRatio: 0.075,
   foamWidthMin: 6.5,
   foamCenter: 1.3,

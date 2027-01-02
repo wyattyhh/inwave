@@ -614,152 +614,20 @@ void main() {
   float foamAlpha = 0.0;
   vec3 foamTone = uFoam;
   float lodHi = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 3.4);
-  float lodFle = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 7.6);
   if (foamField > 0.004) {
-    // Foam texture frame: the foam-weighted mean of the along-strip and
-    // crest-relative coordinates. It replaces a per-pixel argmax over the
-    // active waves, which tore the whitewater into patches wherever two
-    // waves tied for the win.
-    float fAlong = foamAlong;
-    float fD = foamD;
-    float ageT = smoothstep(0.35, 5.5, foamAge);
-    vec2 mp = vec2(fAlong, fD - uTime * 0.12);
-    float nLow = noise2(vec2(mp.x * 0.45 + 2.1, mp.y * 0.34 + 0.7));
-    float nMid = noise2(vec2(mp.x * 1.35 - 1.3, mp.y * 1.02 + 3.4));
-    float nHi = noise2(vec2(mp.x * 3.4 + 4.7, mp.y * 2.7 - 2.2));
-    float clump = nLow * 0.55 + nMid * 0.45;
-
-    // Ragged, torn advancing front - never a clean curved sheet edge. The
-    // wide ramp keeps the front soft aerated lace instead of hard shards.
-    float frontRag = noise2(vec2(mp.x * 0.85 + 3.1, mp.y * 0.62 + 0.4)) * 0.52 +
-      noise2(vec2(mp.x * 2.3 + 1.4, mp.y * 1.8 + 2.6)) * 0.32 +
-      noise2(vec2(mp.x * 5.4 - 2.1, mp.y * 4.3)) * 0.16 * lodHi;
-    float edgeGate = smoothstep(-0.20, 0.22, foamBehind + (frontRag - 0.5) * 2.6);
-
-    // Two-scale domain warp breaks blobby contours into organic torn flow.
-    vec2 wc = vec2(fAlong, fD) + vec2(
-      (nLow - 0.5) * 2.3 + (nMid - 0.5) * 0.95,
-      (nLow - 0.5) * 1.35 + (nMid - 0.5) * 0.85
-    );
-
-    // Shoreward cascade tongues, stretched along the wave's travel direction.
-    // The threshold is soft and the tongues keep a floor, so the whitewater
-    // stays one connected body instead of breaking into camouflage patches.
-    float tA = noise2(vec2(wc.x * 0.44 + 1.7, wc.y * 0.16 + uTime * 0.08));
-    float tB = noise2(vec2(wc.x * 1.05 - 2.3, wc.y * 0.38 + uTime * 0.12));
-    float tongue = 0.32 + 0.68 * smoothstep(0.16, 0.70,
-      tA * 0.64 + tB * 0.36 + (clump - 0.5) * 0.14 + 0.06 * ageT);
-
-    // Coarse breathing holes: warped Voronoi F1 with a jagged rim. The
-    // cells are ~3 m across and the holes are wide enough to actually read
-    // as open water from a prone eye (the old 13% radius gave 6% hole
-    // area, far too little to break a white sheet).
-    vec2 hp = vec2(wc.x * 0.36, wc.y * 0.28 - uTime * 0.05);
-    vec2 hc = floor(hp);
-    vec2 hl = fract(hp) - 0.5;
-    float f1 = 8.0;
-    for (int gy = -1; gy <= 1; gy++) {
-      for (int gx = -1; gx <= 1; gx++) {
-        vec2 g = vec2(float(gx), float(gy));
-        vec2 o = vec2(hash21(hc + g), hash21(hc + g + vec2(17.0, 31.0)));
-        vec2 r = g + o - hl;
-        f1 = min(f1, dot(r, r));
-      }
-    }
-    f1 = sqrt(f1);
-    float holeR = mix(0.30, 0.52, ageT) * (0.75 + 0.50 * clump);
-    float openHole = 1.0 - smoothstep(holeR * 0.62, holeR * 1.08,
-      f1 + (nMid - 0.5) * 0.14 + (nHi - 0.5) * 0.16 * lodHi);
-
-    // Fine lace web: warped F2-F1 filaments (~1 m cells) hold the foam
-    // around the holes; slow scale modulation prevents a repeating net.
-    vec2 lp = vec2(wc.x * 1.15, wc.y * 0.92 - uTime * 0.16);
-    lp *= 0.76 + 0.58 * noise2(lp * 0.18 + vec2(11.0, 5.0));
-    vec2 lc = floor(lp);
-    vec2 lfr = fract(lp) - 0.5;
-    float lf1 = 8.0;
-    float lf2 = 8.0;
-    for (int ly = -1; ly <= 1; ly++) {
-      for (int lx = -1; lx <= 1; lx++) {
-        vec2 g = vec2(float(lx), float(ly));
-        vec2 o = vec2(hash21(lc + g), hash21(lc + g + vec2(23.0, 41.0)));
-        vec2 r = g + o - lfr;
-        float dd = dot(r, r);
-        if (dd < lf1) {
-          lf2 = lf1;
-          lf1 = dd;
-        } else if (dd < lf2) {
-          lf2 = dd;
-        }
-      }
-    }
-    lf1 = sqrt(lf1);
-    lf2 = sqrt(lf2);
-    float web = 1.0 - smoothstep(0.03, 0.24, lf2 - lf1 + (nHi - 0.5) * 0.20 * lodHi + (nMid - 0.5) * 0.08);
-    web *= 0.62 + 0.38 * smoothstep(0.25, 0.62, nMid);
-
-    // Mid-scale torn openings and froth clumps at three octaves.
-    float midField = noise2(vec2(wc.x * 1.15 + 4.3, wc.y * 0.88 + 2.1)) * 0.58 +
-      noise2(vec2(wc.x * 2.5 - 3.3, wc.y * 1.95 - 1.2)) * 0.42;
-    float midOpen = smoothstep(0.56, 0.68, midField + (clump - 0.5) * 0.20);
-    float frothCell = noise2(vec2(wc.x * 2.1 + 3.7, wc.y * 1.7 - 2.2)) * 0.54 +
-      noise2(vec2(wc.x * 4.6 - 1.7, wc.y * 3.8 + 4.1)) * 0.30 +
-      noise2(vec2(wc.x * 9.2 + 2.4, wc.y * 7.6 - 3.3)) * 0.16 * lodHi;
-    float surface = smoothstep(0.09, 0.19, foamField + (nMid - 0.5) * 0.06 + (nHi - 0.5) * 0.08 * lodHi);
-    float body = edgeGate * tongue * surface;
-    float fresh = 1.0 - smoothstep(0.10, 2.6, foamAge);
-
-    // Lace coverage, not a blanket. The old model added a 0.42-0.84 base
-    // term and then subtracted the holes from it, so the sum always
-    // saturated the alpha curve and the whitewater came out as one solid
-    // snow sheet with no lace at all. Coverage is now multiplicative:
-    //   - fresh churn near the front is dense but torn open by the coarse
-    //     holes, so teal water reads straight through new foam;
-    //   - the ageing veil is carried almost entirely by the F2-F1 filament
-    //     web, so old whitewater dissolves into a net.
-    // A hole therefore reaches full transparency instead of only dimming.
-    float foamHoleCut = openHole * mix(0.82, 1.0, ageT);
-    float churn = mix(0.16, 0.86, fresh) * body;
-    float veil = body * web * mix(0.78, 1.12, ageT);
-    float cover = max(churn * (1.0 - foamHoleCut), veil * (1.0 - 0.45 * foamHoleCut));
-    cover *= 1.0 - 0.38 * midOpen * (0.25 + 0.75 * ageT);
-    cover *= 0.80 + 0.40 * frothCell;
-    cover = clamp(cover, 0.0, 1.0);
-
-    // Sparse lace flecks torn off the advancing lip/front (never confetti).
-    float fleckField = noise2(vec2(wc.x * 2.6 + 6.7, wc.y * 2.1 - 4.2)) * 0.42 +
-      noise2(vec2(wc.x * 5.2 - 1.9, wc.y * 4.4 + 2.8)) * 0.32 +
-      noise2(vec2(wc.x * 10.4 + 3.3, wc.y * 8.8 - 1.1)) * 0.16 * lodFle +
-      noise2(vec2(wc.x * 19.0 - 4.4, wc.y * 16.0 + 3.6)) * 0.10 * lodFle;
-    float fz = (foamBehind + 0.6) / 2.2;
-    float frontZone = exp(-fz * fz) * smoothstep(0.04, 0.18, foamField);
-    float fleck = smoothstep(0.62, 0.68, fleckField + 0.10 * frontZone + 0.12 * web) * surface;
-    fleck *= 1.0 - 0.65 * openHole;
-
-    // Sculpted froth shading: bright filament ridges and fresh churn, cool
-    // recessed troughs and older veil. Directional slope from the froth
-    // noise keeps the light/dark layers organic rather than flat bands.
-    // Prone view deepens the recesses slightly so the lace separates.
-    float litBase = noise2(vec2(wc.x * 2.2, wc.y * 1.7));
-    float gx = noise2(vec2(wc.x * 2.2 + 0.18, wc.y * 1.7)) - litBase;
-    float gz = noise2(vec2(wc.x * 2.2, wc.y * 1.7 + 0.16)) - litBase;
-    float litRaw = clamp(0.52 + 0.26 * (web - 0.4) + 0.22 * (frothCell - 0.5)
-      - gx * 1.9 + gz * 1.4 + 0.16 * fresh - (0.16 + 0.10 * proneAmt) * openHole, 0.0, 1.0);
-    float frothGrain = noise2(vec2(wc.x * 17.0 + 2.7, wc.y * 14.0 - 4.1)) * 0.62 +
-      noise2(vec2(wc.x * 35.0 - 6.3, wc.y * 29.0 + 1.8)) * 0.38 * lodFle;
+    // Display model lives in seaDisplayGlsl (iwWhitewaterAlpha) so the same
+    // coverage/alpha formula is compiled by the deterministic density probe.
+    vec4 ww = iwWhitewaterAlpha(vec2(foamAlong, foamD), foamField, foamAge, foamBehind,
+      pixelWorld, uTime, lowSunAmt, proneAmt);
+    foamAlpha = ww.x;
+    float litRaw = ww.z;
     vec3 foamShadow = mix(uFoam * mix(0.66, 0.58, proneAmt), shallowTone * 1.08, 0.42 - 0.10 * proneAmt);
     vec3 foamMid = mix(uFoam * 0.88, shallowTone * 1.22, 0.16);
     float lit = mix(litRaw, floor(litRaw * 3.0 + 0.5) / 3.0, 0.22 * (1.0 - lodHi));
     vec3 foamToneLit = mix(foamShadow, foamMid, smoothstep(0.18, 0.58, lit));
     foamToneLit = mix(foamToneLit, uFoam, smoothstep(0.56, 0.90, lit));
-    foamToneLit = mix(foamToneLit, uFoam, clamp((frothGrain - 0.52) * 0.9, 0.0, 0.35) * lodHi);
-    foamToneLit = mix(foamToneLit, foamShadow * 0.92, clamp((0.36 - frothGrain) * 0.9, 0.0, 0.35) * lodHi);
     float foamCap = mix(0.90, 0.80, lowSunAmt);
-    // The alpha curve now runs on the multiplicative coverage, so a hole
-    // really drops to zero and the teal water underneath shows through.
-    float foamAlphaRaw = smoothstep(0.13, 0.58, cover) * mix(0.82, 0.96, fresh);
-    foamAlpha = clamp(max(foamAlphaRaw, fleck * 0.82), 0.0, foamCap);
-    foamTone = mix(foamToneLit, uFoam * mix(0.94, 1.0, lit), clamp(fleck - foamAlphaRaw * 0.5, 0.0, 0.55));
+    foamTone = mix(foamToneLit, uFoam * mix(0.94, 1.0, lit), ww.w);
     // Translucent torn edges: thin foam sinks toward the water beneath it.
     float foamThin = 1.0 - foamAlpha / max(foamCap, 0.001);
     foamTone = mix(foamTone, mix(foamTone, shallowTone * 1.15, 0.58), foamThin * 0.52);

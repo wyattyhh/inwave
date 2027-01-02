@@ -93,9 +93,9 @@ function getAsset(): DecodedAsset {
 }
 
 // Width of the drawn contour around the arm / hand (metres). Thin enough to
-// read as a line rather than a black band, wide enough to separate two
-// fingers that are touching.
-const OUTLINE_WIDTH = 0.0034;
+// read as a line rather than a black band and to leave a visible skin gap
+// between adjacent fingers at the first-person camera distance.
+export const OUTLINE_WIDTH = 0.0022;
 
 function buildGeometry(side: number): { geo: THREE.BufferGeometry; outline: THREE.BufferGeometry } {
   const asset = getAsset();
@@ -384,14 +384,11 @@ const FINGER_AXES = Array.from({ length: 5 }, (_, f) => {
 });
 // Lateral fan of the four fingers about the dorsal axis of the hand.
 // Positive angles move a fingertip toward the index/thumb side, negative
-// toward the pinky side. The MakeHuman rest mesh already fans the fingers
-// ~30 deg apart (idx tip -> pinky tip), so the rig table CONVERGES them:
-// the index eases a touch toward the pinky side, the pinky folds a touch
-// toward the index side, and the middle stays put. What is left is the
-// small natural divergence of a hand at rest (index and pinky a couple of
-// degrees off the middle finger) instead of the splayed starfish that the
-// previous outward fan produced.
-const FINGER_SPLAY = [0, -0.34, -0.04, 0.26, 0.44] as const;
+// toward the pinky side. The MakeHuman rest mesh fans the fingers ~30 deg
+// apart; the old table converged them back together, which closed every
+// finger gap into a mitten once the outline hull was drawn. A gentle outward
+// fan opens the gaps just enough to read four digits without a starfish.
+const FINGER_SPLAY = [0, -0.02, 0, -0.08, -0.16] as const;
 const qThumbAdd = new THREE.Quaternion();
 const qThumbTilt = new THREE.Quaternion();
 const AXIS_X_LOCAL = new THREE.Vector3(1, 0, 0);
@@ -469,27 +466,29 @@ const ARM_KEYS: readonly (readonly number[])[] = [
 // being sliced off by the board edge, and the wrist pitch tips the fingers
 // down-and-forward (not up, which splayed them like a starfish) so the back
 // of the hand reads as a modelled shape to the camera.
-// yawOut turns the fingers ~14 deg off the view axis. Pointing them further
-// outboard looks tidier in a still, but the forearm then sweeps across the
-// hand and hides it behind the sleeve; keeping the fingers near the rail
-// points them forward, which reads broadside AND clears the forearm, so
-// all four digits separate on screen instead of merging into one mitten.
-const REST_VALUES = [0.360, -0.780, 0.012, 16.0, 34.0, -0.05, 0.22, 0.02, 0.02, 0.05];
+// Hand presentation: wrist pitched up and rolled so the back of the hand
+// faces the prone camera, fingers angled slightly inboard but still well
+// outboard of the narrowing nose rail, so the four digits show their full
+// length instead of pointing straight away down the view ray.
+const REST_VALUES = [0.360, -0.780, 0.012, 16.0, 34.0, -0.50, -0.30, -0.50, 0.02, 0.05];
 
 // Seated hands resting on the rail edges beside the low hips/knees: wrists
 // sit ~0.05 m above the deck top (0.099) with fingers draping DOWN over the
-// rail (wristFlex +0.32 tips the palm forward-down instead of splaying it up
-// at the camera), and a relaxed grip curl (mcp 0.18 / pip 0.30) closes the
-// fingers over the rail. The shoulder drops forward to the low seated
-// shoulder anchors so the elbow bends naturally and the forearm enters from
-// the lower outer corner instead of over-extending or hiding behind the deck.
+// rail, and a relaxed grip curl (mcp 0.18 / pip 0.30) closes the fingers over
+// the rail. The shoulder drops forward to the low seated shoulder anchors so
+// the elbow bends naturally and the forearm enters from the lower outer
+// corner instead of over-extending or hiding behind the deck.
 // Waist/height reference is the board deck, not the water surface, so a
 // steep wave can never drag the seated hands through the board.
 // Pole azimuth is measured from -z (forward) toward +x (outboard): small
 // positive azimuth + elevation puts the elbow outboard, forward and up from
 // the shoulder, while staying inside the narrow portrait frustum (a large
 // outboard azimuth sent the elbows off the right edge of the phone frame).
-const SIT_ARM_VALUES = [0.330, -0.220, 0.150, 12.0, 22.0, 0.32, 0.10, -0.25, 0.18, 0.30];
+// Hand presentation: fingers turn outboard and the palm rolls so the hand
+// drapes over the rail broadside to the steep seated camera instead of
+// pointing down the view ray, keeping all four digits inside the narrow
+// portrait frame.
+const SIT_ARM_VALUES = [0.330, -0.220, 0.150, 12.0, 22.0, 0.42, 1.88, 0.80, 0.18, 0.30];
 
 // Standing balance pose: hands relaxed beside the hips, elbows out and
 // slightly bent, fingers softly curled (used once the pop-up reaches the
@@ -726,21 +725,22 @@ function computeCanonicalBoneMatrices(
   // Gentle per-finger rest cascade (index least, pinky most): a soft natural
   // curve so the fingers read as relaxed human digits rather than rigid
   // straight pegs or a curled claw. The four fingers sit in a shallow cup
-  // (about 13-16 deg of accumulated closure from knuckle to tip) - enough to
+  // (about 10-12 deg of accumulated closure from knuckle to tip) - enough to
   // break the straight-peg silhouette, not so much that the hand closes into
   // a fist when it is seen from behind. The thumb tucks across the palm edge.
   const restCurl = [
-    [0.080, 0.100, 0.050],
-    [0.070, 0.120, 0.060],
-    [0.075, 0.125, 0.065],
-    [0.080, 0.130, 0.065],
-    [0.085, 0.135, 0.070],
+    [0.055, 0.075, 0.040],
+    [0.050, 0.085, 0.045],
+    [0.052, 0.088, 0.048],
+    [0.055, 0.092, 0.050],
+    [0.058, 0.095, 0.052],
   ];
-  // Seated rail grip: the open-water fan reads as a splayed claw from the
-  // steep first-person view, so sitting pulls every finger gap in by ~45%
-  // before the curl factor applies — fingers lie close together over the
-  // rail like a relaxed grip, never a starfish.
-  const splayFactor = (0.75 + mcp * 1.1) * (1 - 0.08 * relax) * (1 - 0.45 * sitS);
+  // Seated hands sit near the edge of the landscape frame and are viewed
+  // steeply from above, so they need a wider fan than the prone rest to keep
+  // four separate digits on screen instead of a closed mitten. Active-stroke
+  // fingers (relax 0) stay a touch tighter so the recovery sweep clears the
+  // rail with the same margin as before.
+  const splayFactor = (0.78 + mcp * 0.8) * (1 + 0.06 * relax) * (1 + 5.5 * sitS);
   for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
   for (let f = 0; f < 5; f++) {
     const bi0 = 3 + f * 3;

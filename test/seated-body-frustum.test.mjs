@@ -41,8 +41,8 @@ import {
   standingBodyPose,
   torsoShoulder,
 } from "../src/body-pose.ts";
-import { createArm, bindArm, poseArmAndHand, sampleArmCycle } from "../src/arms.ts";
-import { ARM_HEADS } from "../src/arm-mesh-data.ts";
+import { createArm, bindArm, poseArmAndHand, sampleArmCycle, OUTLINE_WIDTH } from "../src/arms.ts";
+import { ARM_HAND_Z, ARM_HEADS, ARM_TAILS } from "../src/arm-mesh-data.ts";
 import { BASE_GAZE_PITCH } from "../src/pose.ts";
 
 // SIT_GAZE_PITCH from the gameplay pose layer (untouched by this slice).
@@ -61,6 +61,8 @@ const HORIZON_CALM_PITCHES = [-0.058, 0, 0.058];
 
 const REST_HEAD = (i) =>
   new THREE.Vector3(ARM_HEADS[i * 3], ARM_HEADS[i * 3 + 1], ARM_HEADS[i * 3 + 2]);
+const REST_TAIL = (i) =>
+  new THREE.Vector3(ARM_TAILS[i * 3], ARM_TAILS[i * 3 + 1], ARM_TAILS[i * 3 + 2]);
 
 function pitchApply(p, boardPitch) {
   const c = Math.cos(boardPitch);
@@ -538,6 +540,93 @@ test("seated hands rest on the rail edges beside the hips/knees, inside both fru
       `seated hand ref snaps at sit=${sit.toFixed(2)} (${Math.abs(right.wristWorld.y - prevY).toFixed(4)} m)`,
     );
     prevY = right.wristWorld.y;
+  }
+});
+
+test("seated rail hands keep readable non-foreshortened fingers in both viewports", () => {
+  // Same seated rail pose and shipped cameras as the frustum test above. The
+  // old seated hand pointed the fingers down the view ray with a converging
+  // splay table and a 3.4 mm contour, welding the four digits into a mitten.
+  const params = new Array(10).fill(0);
+  sampleArmCycle(0.1, 0.02, params);
+  const lowWaterY = () => -0.6;
+  for (const viewport of VIEWPORTS) {
+    const portrait = viewport.name === "portrait";
+    const sit = seatedBodyPose(portrait, 0);
+    const { boardGroup, right } = makeRigPair();
+    poseArmAndHand(right, params, 0, 1, 0, -0.6, lowWaterY, 1 / 60, boardGroup, 1);
+    const camera = seatedCamera(viewport, sit, 0);
+    const w = portrait ? 390 : 844;
+    const h = portrait ? 844 : 390;
+    const scr = (v) => {
+      const p = v.clone().project(camera);
+      return [(p.x * 0.5 + 0.5) * w, (-p.y * 0.5 + 0.5) * h];
+    };
+    const focalPx = (h / 2) / Math.tan((camera.fov * Math.PI / 180) / 2);
+
+    const knuckle = REST_HEAD(9).applyMatrix4(right.bones[9].matrix);
+    const tip = REST_TAIL(11).applyMatrix4(right.bones[11].matrix);
+    const trueLen = knuckle.distanceTo(tip);
+    const p0 = scr(knuckle);
+    const p1 = scr(tip);
+    const projLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const depth = camera.position.distanceTo(knuckle);
+    const foreshort = (projLen * depth / focalPx) / trueLen;
+    assert.ok(
+      foreshort > 0.5,
+      `${viewport.name}: seated fingers point down the view ray (foreshortening ${foreshort.toFixed(3)}, projected ${projLen.toFixed(1)} px)`,
+    );
+
+    const q = new THREE.Quaternion();
+    right.bones[2].matrix.decompose(new THREE.Vector3(), q, new THREE.Vector3());
+    const dorsal = new THREE.Vector3(ARM_HAND_Z[0], ARM_HAND_Z[1], ARM_HAND_Z[2])
+      .applyQuaternion(q).normalize();
+    const toCam = camera.position.clone().sub(right.wristWorld).normalize();
+    const dorsalVis = dorsal.dot(toCam);
+    assert.ok(
+      dorsalVis > 0.55,
+      `${viewport.name}: seated hand edge-on to camera (dorsal ${dorsalVis.toFixed(3)})`,
+    );
+
+    const tips = right.fingerTipWorld.map(scr);
+    let minSep = Infinity;
+    for (let f = 0; f < 3; f++) {
+      minSep = Math.min(minSep, Math.hypot(tips[f + 1][0] - tips[f][0], tips[f + 1][1] - tips[f][1]));
+    }
+    assert.ok(minSep > 8, `${viewport.name}: seated fingertips merge (${minSep.toFixed(1)} px)`);
+
+    const points = skinnedArmPoints(right);
+    const clouds = [];
+    for (let f = 1; f <= 4; f++) {
+      const bi0 = 3 + f * 3;
+      clouds.push(
+        points
+          .filter(({ dom }) => dom === bi0 + 1 || dom === bi0 + 2)
+          .map(({ p }) => scr(p)),
+      );
+    }
+    let gapMid = Infinity;
+    for (let f = 0; f < 3; f++) {
+      for (const a of clouds[f]) {
+        for (const b of clouds[f + 1]) {
+          gapMid = Math.min(gapMid, Math.hypot(a[0] - b[0], a[1] - b[1]));
+        }
+      }
+    }
+    const outlinePx = OUTLINE_WIDTH * focalPx / depth;
+    const skinGapAfterOutline = gapMid - 2 * outlinePx;
+    assert.ok(
+      skinGapAfterOutline > 0.8,
+      `${viewport.name}: seated finger contour weld (skin gap ${skinGapAfterOutline.toFixed(2)} px, outline ${(2 * outlinePx).toFixed(2)} px)`,
+    );
+
+    let maxNdc = 0;
+    for (const { p, dom } of points) {
+      if (dom < 3) continue;
+      const q2 = p.clone().project(camera);
+      maxNdc = Math.max(maxNdc, Math.abs(q2.x), Math.abs(q2.y));
+    }
+    assert.ok(maxNdc <= 0.95, `${viewport.name}: seated hand clipped by frame (max |ndc| ${maxNdc.toFixed(3)})`);
   }
 });
 

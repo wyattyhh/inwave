@@ -3,16 +3,18 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import * as THREE from "three";
-import { createArm, bindArm, poseArmAndHand, sampleArmCycle } from "../src/arms.ts";
+import { createArm, bindArm, poseArmAndHand, sampleArmCycle, OUTLINE_WIDTH } from "../src/arms.ts";
 import {
   ARM_BONE_COUNT,
   ARM_HEADS,
   ARM_HAND_Z,
   ARM_INDEX_COUNT,
+  ARM_TAILS,
   ARM_VERTEX_COUNT,
 } from "../src/arm-mesh-data.ts";
 
 const REST_HEAD = (i) => new THREE.Vector3(ARM_HEADS[i * 3], ARM_HEADS[i * 3 + 1], ARM_HEADS[i * 3 + 2]);
+const REST_TAIL = (i) => new THREE.Vector3(ARM_TAILS[i * 3], ARM_TAILS[i * 3 + 1], ARM_TAILS[i * 3 + 2]);
 
 function makeRigPair() {
   const boardGroup = new THREE.Group();
@@ -271,6 +273,98 @@ test("first-person rest hand presents separated, non-foreshortened fingers", () 
   const y1 = Math.max(...all.map((p) => p[1]));
   assert.ok(x0 > 24 && x1 < 1256 && y0 > 24 && y1 < 696, `hand clipped by the frame (${x0.toFixed(0)}-${x1.toFixed(0)}, ${y0.toFixed(0)}-${y1.toFixed(0)})`);
   assert.ok(x1 - x0 > 40, `hand reads as a speck (${(x1 - x0).toFixed(1)} px wide)`);
+});
+
+test("first-person hands stay non-foreshortened with outline-safe finger gaps in both cameras", () => {
+  // Same shipped prone cameras as the framing tests above: landscape 71.5 deg
+  // and portrait 102 deg. The old rest pose pointed the fingers almost straight
+  // down the view ray, so the projected hand collapsed into a short mitten and
+  // the 3.4 mm outline weld closed the gaps between fingers.
+  const cases = [
+    { name: "landscape", fov: 71.5, aspect: 16 / 9, w: 1280, h: 720, z: -0.04 },
+    { name: "portrait", fov: 102, aspect: 390 / 844, w: 390, h: 844, z: 0.04 },
+  ];
+  for (const c of cases) {
+    const { boardGroup, right } = makeRigPair();
+    const params = new Array(10).fill(0);
+    sampleArmCycle(0, 0, params);
+    poseArmAndHand(right, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
+    const camera = new THREE.PerspectiveCamera(c.fov, c.aspect, 0.05, 1100);
+    const pitch = 0.05;
+    camera.position.set(0, 0.45, c.z);
+    camera.lookAt(0, 0.45 - Math.sin(pitch), c.z - Math.cos(pitch));
+    camera.updateMatrixWorld(true);
+    const scr = (v) => {
+      const p = v.clone().project(camera);
+      return [(p.x * 0.5 + 0.5) * c.w, (-p.y * 0.5 + 0.5) * c.h];
+    };
+    const focalPx = (c.h / 2) / Math.tan((c.fov * Math.PI / 180) / 2);
+
+    // Foreshortening ratio of the middle finger: projected length converted
+    // back to world length at its depth, divided by true knuckle-tip length.
+    // 1 = broadside to the camera, 0 = pointing straight down the view ray.
+    const knuckle = REST_HEAD(9).applyMatrix4(right.bones[9].matrix);
+    const tip = REST_TAIL(11).applyMatrix4(right.bones[11].matrix);
+    const trueLen = knuckle.distanceTo(tip);
+    const p0 = scr(knuckle);
+    const p1 = scr(tip);
+    const projLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const depth = camera.position.distanceTo(knuckle);
+    const foreshort = (projLen * depth / focalPx) / trueLen;
+    assert.ok(
+      foreshort > 0.55,
+      `${c.name}: fingers point down the view ray (foreshortening ${foreshort.toFixed(3)}, projected ${projLen.toFixed(1)} px)`,
+    );
+
+    // Back of the hand must face the camera enough to model the fingers.
+    const q = new THREE.Quaternion();
+    right.bones[2].matrix.decompose(new THREE.Vector3(), q, new THREE.Vector3());
+    const dorsal = new THREE.Vector3(ARM_HAND_Z[0], ARM_HAND_Z[1], ARM_HAND_Z[2])
+      .applyQuaternion(q).normalize();
+    const toCam = camera.position.clone().sub(right.wristWorld).normalize();
+    const dorsalVis = dorsal.dot(toCam);
+    assert.ok(
+      dorsalVis > 0.6,
+      `${c.name}: back of hand edge-on to camera (dorsal ${dorsalVis.toFixed(3)})`,
+    );
+
+    // Projected skin gap between adjacent finger vertex clouds (middle +
+    // distal segments), minus both sides of the inverted-hull outline, must
+    // stay positive so the black contour never welds two digits together.
+    const points = skinnedArmPoints(right);
+    const clouds = [];
+    for (let f = 1; f <= 4; f++) {
+      const bi0 = 3 + f * 3;
+      clouds.push(
+        points
+          .filter(({ dom }) => dom === bi0 + 1 || dom === bi0 + 2)
+          .map(({ p }) => scr(p)),
+      );
+    }
+    let gapMid = Infinity;
+    for (let f = 0; f < 3; f++) {
+      for (const a of clouds[f]) {
+        for (const b of clouds[f + 1]) {
+          gapMid = Math.min(gapMid, Math.hypot(a[0] - b[0], a[1] - b[1]));
+        }
+      }
+    }
+    const outlinePx = OUTLINE_WIDTH * focalPx / depth;
+    const skinGapAfterOutline = gapMid - 2 * outlinePx;
+    assert.ok(
+      skinGapAfterOutline > 1.0,
+      `${c.name}: finger contour weld (skin gap ${(gapMid - 2 * outlinePx).toFixed(2)} px, outline ${(2 * outlinePx).toFixed(2)} px)`,
+    );
+
+    // Whole hand stays inside the frame with margin in both cameras.
+    let maxNdc = 0;
+    for (const { p, dom } of points) {
+      if (dom < 3) continue;
+      const q2 = p.clone().project(camera);
+      maxNdc = Math.max(maxNdc, Math.abs(q2.x), Math.abs(q2.y));
+    }
+    assert.ok(maxNdc <= 0.90, `${c.name}: hand clipped by frame (max |ndc| ${maxNdc.toFixed(3)})`);
+  }
 });
 
 test("the wave arm lifts off the rail and waves as one smooth mirrored arc", () => {

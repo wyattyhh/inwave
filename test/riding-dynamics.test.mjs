@@ -248,16 +248,33 @@ test("wave geometry: steeper faces are faster at the same shoulder position", ()
   const softState = at(soft);
   const mediumState = at(medium);
   const steepState = at(steep);
-  // faceSlope is clamped at 1.5 by the ride model, so the two steepest faces
-  // can tie at the clamp; the ordering stays monotone and the physical speed
-  // response below stays strict for all three.
+  // Strict three-tier ordering must hold: the medium-steepness face may not
+  // saturate into the 1.5 ride-model clamp and tie with steep faces
+  // (wb-faceslope-decouple), so every adjacent pair keeps a real margin and
+  // the medium target speed stays out of the steep band.
   assert.ok(
-    steepState.faceSlope >= mediumState.faceSlope && mediumState.faceSlope > softState.faceSlope,
-    `slope ordering ${steepState.faceSlope} >= ${mediumState.faceSlope} > ${softState.faceSlope}`,
+    steepState.faceSlope > mediumState.faceSlope && mediumState.faceSlope > softState.faceSlope,
+    `slope ordering ${steepState.faceSlope} > ${mediumState.faceSlope} > ${softState.faceSlope}`,
+  );
+  assert.ok(
+    mediumState.faceSlope - softState.faceSlope >= 0.15,
+    `soft/medium slope separation ${mediumState.faceSlope - softState.faceSlope}`,
+  );
+  assert.ok(
+    steepState.faceSlope - mediumState.faceSlope >= 0.3,
+    `medium/steep slope separation ${steepState.faceSlope - mediumState.faceSlope}`,
   );
   assert.ok(
     steepState.targetSpeed > mediumState.targetSpeed && mediumState.targetSpeed > softState.targetSpeed,
     `steep face speed ordering ${steepState.targetSpeed} > ${mediumState.targetSpeed} > ${softState.targetSpeed}`,
+  );
+  assert.ok(
+    mediumState.targetSpeed < 6.0,
+    `medium target speed out of the steep band ${mediumState.targetSpeed}`,
+  );
+  assert.ok(
+    steepState.targetSpeed - mediumState.targetSpeed >= 0.3,
+    `medium/steep speed separation ${steepState.targetSpeed - mediumState.targetSpeed}`,
   );
 });
 

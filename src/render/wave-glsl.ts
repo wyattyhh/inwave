@@ -663,7 +663,7 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   f1 = sqrt(f1);
   // Smaller open-water holes: dense whitewater body stays connected while
   // the lace still tears open (openHole > 0.5 kept <= 20% of samples).
-  float holeR = mix(0.15, 0.28, ageT) * (0.75 + 0.45 * clump);
+  float holeR = mix(0.18, 0.33, ageT) * (0.75 + 0.45 * clump);
   float openHole = 1.0 - smoothstep(holeR * 0.62, holeR * 1.08,
     f1 + (nMid - 0.5) * 0.14 * edgeCalm + (nHi - 0.5) * 0.16 * lodHi * edgeCalm);
 
@@ -714,15 +714,19 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   // alone cross an additive threshold into isolated bright slush islands.
   float edgeField = foamField * (0.78 + 0.44 * clump + (nMid - 0.5) * 0.10);
   float surface = smoothstep(0.0, 0.34, edgeField);
-  float body = edgeGate * tongue * surface;
+  // Lace front edge (wb-foam-lace): in the first ~1.5 m behind the advancing
+  // front the foam is only the filament web (thin lace), filling into the
+  // connected body further back.
+  float edgeFill = smoothstep(0.30, 1.5, foamBehind);
+  float body = edgeGate * tongue * surface * mix(0.62 + 0.38 * web, 1.0, edgeFill);
   float fresh = 1.0 - smoothstep(0.10, 2.6, foamAge);
 
   // Multiplicative lace coverage: fresh churn torn by coarse holes, ageing
   // veil carried by the F2-F1 filament web with a soft floor so the long
   // whitewater zone keeps a visible body as it decays.
-  float foamHoleCut = openHole * mix(0.55, 0.45, ageT);
+  float foamHoleCut = openHole * mix(0.62, 0.52, ageT);
   float churn = mix(0.50, 0.88, fresh) * body;
-  float veil = body * (0.70 + 0.30 * web) * mix(1.0, 0.80, ageT);
+  float veil = body * (0.70 + 0.30 * web) * mix(1.0, 0.86, ageT);
   float cover = max(churn * (1.0 - foamHoleCut), veil * (1.0 - 0.55 * foamHoleCut));
   cover *= 1.0 - 0.30 * midOpen * (0.25 + 0.75 * ageT);
   cover *= 0.82 + 0.36 * frothCell;
@@ -736,6 +740,14 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float fz = (foamBehind + 0.6) / 2.2;
   float frontZone = exp(-fz * fz) * smoothstep(0.04, 0.18, foamField);
   float fleck = smoothstep(0.62, 0.68, fleckField + 0.10 * frontZone + 0.12 * web) * surface;
+  // Fine spray: sparse tiny droplets torn off the fresh front, advected
+  // shoreward, fading fast with age and LOD-limited - dots, never a sheet.
+  float sprayField = iwSceneNoise2(vec2(wcX * 9.5 + time * 0.8, wcY * 8.4 - time * 1.5)) * 0.55 +
+    iwSceneNoise2(vec2(wcX * 18.5 - time * 1.2, wcY * 16.8 + time * 1.0)) * 0.45 * lodFle;
+  float spray = smoothstep(0.68, 0.76, sprayField + 0.14 * frontZone + 0.10 * web) *
+    surface * (0.30 + 0.70 * fresh) * lodHi;
+  spray *= 1.0 - 0.60 * openHole;
+  fleck = max(fleck, spray * 0.9);
   fleck *= 1.0 - 0.65 * openHole;
   fleck *= smoothstep(0.05, 0.22, foamField);
 
@@ -753,7 +765,11 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
     iwSceneNoise2(vec2(wcX * 35.0 - 6.3, wcY * 29.0 + 1.8)) * 0.38 * lodFle;
   litRaw = clamp(litRaw + (frothGrain - 0.5) * 0.30 * lodHi * edgeCalm, 0.0, 1.0);
   float foamCap = mix(0.90, 0.80, lowSunAmt);
-  float foamAlphaRaw = smoothstep(0.13, 0.58, cover) * mix(0.82, 0.96, fresh);
+  // Translucent coverage: the ramp starts higher so thin lace and the ageing
+  // veil read as see-through aerated water (alpha well below the cap); only
+  // dense fresh churn approaches the opaque cap. The decay stays gradual -
+  // the veil keeps a soft floor while alpha sinks with age.
+  float foamAlphaRaw = smoothstep(0.16, 0.60, cover) * mix(0.80, 0.95, fresh);
   float foamAlpha = clamp(max(foamAlphaRaw, fleck * 0.82), 0.0, foamCap);
   float fleckMix = clamp(fleck - foamAlphaRaw * 0.5, 0.0, 0.55);
   return vec4(foamAlpha, openHole, litRaw, fleckMix);

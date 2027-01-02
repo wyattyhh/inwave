@@ -34,26 +34,35 @@ import {
   measureWhitewaterDensity,
 } from "../scripts/whitewater-density-probe.mjs";
 
-test("whitewater display density meets the long-lived dense-zone targets", () => {
+test("whitewater display density meets the long-lived lace-zone targets", () => {
   const m = measureWhitewaterDensity();
   assert.equal(m.waves, 15, "production seeded good/exceptional waves sampled");
   assert.ok(m.n > 10000, `sample set size ${m.n}`);
 
-  // Dense whitewater body (before S3: mean 0.249, >0.5 25.3%, >0.1 42.6%).
-  assert.ok(m.meanAlpha >= 0.45 && m.meanAlpha <= 0.85, `mean alpha ${m.meanAlpha.toFixed(3)} outside 0.45..0.85`);
-  assert.ok(m.fracGt05 >= 0.55, `alpha > 0.5 on ${(m.fracGt05 * 100).toFixed(1)}% < 55%`);
-  assert.ok(m.fracGt01 >= 0.85, `alpha > 0.1 on ${(m.fracGt01 * 100).toFixed(1)}% < 85%`);
+  // Lace rework (wb-foam-lace): the whitewater keeps a dense connected body
+  // (before the lace rework: mean 0.632, >0.5 72.6%, flat white 12.6%) but
+  // no longer reads as a snow blanket: thin lace edges/veil are translucent
+  // (alpha ramp starts higher), the torn structure is stronger and the
+  // front dissolves into filaments + fine spray.
+  assert.ok(m.meanAlpha >= 0.40 && m.meanAlpha <= 0.75, `mean alpha ${m.meanAlpha.toFixed(3)} outside 0.40..0.75`);
+  assert.ok(m.fracGt05 >= 0.45, `alpha > 0.5 on ${(m.fracGt05 * 100).toFixed(1)}% < 45%`);
+  // The zone never goes sparse-transparent: most samples keep visible foam.
+  assert.ok(m.fracGt01 >= 0.82, `alpha > 0.1 on ${(m.fracGt01 * 100).toFixed(1)}% < 82%`);
   // Lace still reads: holes stay torn open but not dominant.
   assert.ok(m.fracOpenHoleGt05 <= 0.20, `openHole > 0.5 on ${(m.fracOpenHoleGt05 * 100).toFixed(1)}% > 20%`);
-  // Texture variance preserved, no flat white-out sheet.
-  assert.ok(m.stdAlpha >= 0.12, `alpha std ${m.stdAlpha.toFixed(3)} < 0.12`);
-  assert.ok(m.fracFlatWhite < 0.35, `flat white ${(m.fracFlatWhite * 100).toFixed(1)}% >= 35%`);
+  // Texture variance preserved (strengthened: lace > blanket variance) and
+  // the flat white-out sheet is now rare, not just uncommon.
+  assert.ok(m.stdAlpha >= 0.24, `alpha std ${m.stdAlpha.toFixed(3)} < 0.24`);
+  assert.ok(m.fracFlatWhite < 0.10, `flat white ${(m.fracFlatWhite * 100).toFixed(1)}% >= 10%`);
   // Old whitewater (> 9.5 s) stays visibly alive and decay ordering is strict.
   assert.ok(m.oldMean >= 0.30, `old (>9.5s) mean alpha ${m.oldMean.toFixed(3)} < 0.30`);
   assert.ok(
     m.freshMean > m.midMean && m.midMean > m.oldMean,
     `fresh ${m.freshMean.toFixed(3)} > mid ${m.midMean.toFixed(3)} > old ${m.oldMean.toFixed(3)}`,
   );
+  // Decay is gradual AND readable: fresh front clearly brighter than the
+  // aged veil (measured gap 0.21 on the lace model; 0.16 on the blanket).
+  assert.ok(m.freshMean > m.oldMean + 0.10, `fresh-old decay contrast ${m.freshMean.toFixed(3)} - ${m.oldMean.toFixed(3)} <= 0.10`);
 });
 
 test("baseline probe reproduces the pre-S3 model and restores lifecycle constants", () => {

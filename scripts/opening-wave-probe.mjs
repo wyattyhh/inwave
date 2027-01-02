@@ -7,7 +7,11 @@
 //      (standing crest + breaking structure, inside the spawn frustum,
 //      close enough for the shape to resolve),
 //   2. the deepest SADDLE (dip) on the opening wave's crest profile,
-//   3. the longest gap between two consecutive wave arrivals (lull cap).
+//   3. the longest gap between two consecutive wave arrivals (lull cap),
+//   4. prone forward-view composition in BOTH landscape (844x390) and
+//      portrait (390x844): foam/face/crest coverage of the projected sea
+//      grid at t=0/6 (landscape) and t=4/5/6 (portrait), persistence over
+//      t=0..10 s, and the readable window before the crest passes the camera.
 //
 // Usage:
 //   node scripts/opening-wave-probe.mjs [--json <path>] [--seeds n] [--seconds n]
@@ -20,11 +24,15 @@ import {
   SPAWN_VIEW,
   SPAWN_VIEW_PORTRAIT,
   READABLE,
+  FORWARD_COVERAGE_TARGETS,
   crestProfile,
   crestSaddles,
+  forwardViewCoverage,
   headBreakDistance,
+  readableWindowBeforeCrestPasses,
   spawnHalfAngle,
   timeToFirstReadableWave,
+  worstForwardChannel,
 } from "../src/opening.ts";
 
 const argv = process.argv.slice(2);
@@ -105,6 +113,46 @@ for (const seed of SEED_LIST) {
   const headAngle = head ? Math.atan2(Math.abs(head.peakX), headDistance) : 0;
   const halfAngle = spawnHalfAngle(SPAWN_VIEW);
 
+  // --- 4. prone forward-view composition across both orientations --------
+  // Share of the world sea lattice projected through the actual prone
+  // landscape (844x390) and portrait (390x844) cameras carrying foam, face
+  // or crest, plus persistence t=0..10 s and the readable window before the
+  // crest passes the camera.
+  const forwardField = new WaveField(DEFAULT_PARAMS, seed);
+  const coverageAt = (orientation, t) => {
+    const c = forwardViewCoverage(forwardField, t, orientation);
+    return {
+      t,
+      foamPct: +c.foamPct.toFixed(3),
+      facePct: +c.facePct.toFixed(3),
+      crestPct: +c.crestPct.toFixed(3),
+      samples: c.samples,
+    };
+  };
+  const forward = {
+    landscape: FORWARD_COVERAGE_TARGETS.landscape.atSeconds.map((t) => coverageAt("landscape", t)),
+    portrait: FORWARD_COVERAGE_TARGETS.portrait.atSeconds.map((t) => coverageAt("portrait", t)),
+    worstLandscape: worstForwardChannel(forwardField, "landscape", { dt: 0.5 }),
+    worstPortrait: worstForwardChannel(forwardField, "portrait", { dt: 0.5 }),
+  };
+  forward.targetsMet =
+    forward.landscape.every(
+      (c) =>
+        c.foamPct >= FORWARD_COVERAGE_TARGETS.landscape.foamPct &&
+        c.facePct >= FORWARD_COVERAGE_TARGETS.landscape.facePct,
+    ) &&
+    forward.portrait.every(
+      (c) =>
+        c.foamPct >= FORWARD_COVERAGE_TARGETS.portrait.foamPct &&
+        c.facePct >= FORWARD_COVERAGE_TARGETS.portrait.facePct,
+    ) &&
+    forward.worstLandscape.pct >= FORWARD_COVERAGE_TARGETS.persistence.maxChannelPct &&
+    forward.worstPortrait.pct >= FORWARD_COVERAGE_TARGETS.persistence.maxChannelPct;
+  const windowField = new WaveField(DEFAULT_PARAMS, seed);
+  const readableWindow = head
+    ? readableWindowBeforeCrestPasses(windowField, head, { maxSeconds: MAX_SECONDS })
+    : { firstReadableSeconds: null, crestPassesCameraSeconds: null, windowSeconds: null };
+
   rows.push({
     seed,
     firstReadableSeconds: first.seconds,
@@ -117,6 +165,34 @@ for (const seed of SEED_LIST) {
     openingWaveCount: opening.length,
     openingQualities: opening.map((w) => w.quality),
     openingArrivals: opening.map((w) => +w.arrival.toFixed(1)),
+    opening: head
+      ? {
+          arrival: head.arrival,
+          peakX: head.peakX,
+          breakStart: +head.breakStart.toFixed(3),
+          breakEnd: +head.breakEnd.toFixed(3),
+          peakZ: +head.peakZ.toFixed(2),
+          height: +head.height.toFixed(3),
+          period: head.period,
+          peelAngle: +head.peelAngle.toFixed(2),
+          peelSpeed: +head.peelSpeed.toFixed(3),
+          steepness: +head.steepness.toFixed(3),
+          shoulderLength: +head.shoulderLength.toFixed(2),
+        }
+      : null,
+    forward,
+    readableWindow: {
+      firstReadableSeconds:
+        readableWindow.firstReadableSeconds === null
+          ? null
+          : +readableWindow.firstReadableSeconds.toFixed(2),
+      crestPassesCameraSeconds:
+        readableWindow.crestPassesCameraSeconds === null
+          ? null
+          : +readableWindow.crestPassesCameraSeconds.toFixed(2),
+      windowSeconds:
+        readableWindow.windowSeconds === null ? null : +readableWindow.windowSeconds.toFixed(2),
+    },
     maxArrivalGap: +maxGap.toFixed(2),
     maxArrivalGapAfter: +maxGapAt.toFixed(1),
     headAngleDeg: +((headAngle * 180) / Math.PI).toFixed(2),
@@ -151,6 +227,28 @@ for (const r of rows) {
   );
   console.log(
     `  head break angle: ${fmt(r.headAngleDeg, 2)} deg vs spawn half-angle ${fmt(r.spawnHalfAngleDeg, 2)} deg -> inside frustum: ${r.headInsideFrustum}`,
+  );
+  if (r.opening) {
+    const o = r.opening;
+    console.log(
+      `  opening fixture: arrival ${o.arrival} s, peakX ${o.peakX} m, breakStart ${fmt(o.breakStart, 2)} s, peel ${fmt(o.peelAngle, 1)} deg @ ${fmt(o.peelSpeed, 2)} m/s, steepness ${fmt(o.steepness, 2)}, height ${fmt(o.height, 2)} m`,
+    );
+  }
+  for (const c of r.forward.landscape) {
+    console.log(
+      `  forward landscape @${fmt(c.t, 0)}s: foam ${fmt(c.foamPct, 2)}% face ${fmt(c.facePct, 2)}% crest ${fmt(c.crestPct, 2)}% (bar >= ${FORWARD_COVERAGE_TARGETS.landscape.foamPct}/${FORWARD_COVERAGE_TARGETS.landscape.facePct}%)`,
+    );
+  }
+  for (const c of r.forward.portrait) {
+    console.log(
+      `  forward portrait @${fmt(c.t, 0)}s: foam ${fmt(c.foamPct, 2)}% face ${fmt(c.facePct, 2)}% crest ${fmt(c.crestPct, 2)}% (bar >= ${FORWARD_COVERAGE_TARGETS.portrait.foamPct}/${FORWARD_COVERAGE_TARGETS.portrait.facePct}%)`,
+    );
+  }
+  console.log(
+    `  persistence t=0..10 s (strongest channel): landscape ${fmt(r.forward.worstLandscape.pct, 2)}% (${r.forward.worstLandscape.channel} @${fmt(r.forward.worstLandscape.t, 1)}s), portrait ${fmt(r.forward.worstPortrait.pct, 2)}% (${r.forward.worstPortrait.channel} @${fmt(r.forward.worstPortrait.t, 1)}s) (bar >= ${FORWARD_COVERAGE_TARGETS.persistence.maxChannelPct}%)`,
+  );
+  console.log(
+    `  readable window before crest passes camera: first ${fmt(r.readableWindow.firstReadableSeconds, 2)} s -> crest passes ${fmt(r.readableWindow.crestPassesCameraSeconds, 2)} s = ${fmt(r.readableWindow.windowSeconds, 2)} s (bar >= ${FORWARD_COVERAGE_TARGETS.readableWindowSeconds} s); forward composition targets met: ${r.forward.targetsMet}`,
   );
   const worst = r.saddles.reduce((a, b) => (b.maxDepth > a.maxDepth ? b : a), r.saddles[0]);
   if (worst) {

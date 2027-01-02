@@ -300,7 +300,7 @@ with the merge report.
   `fix/opening-perfect-then-realistic`):
   - time to first **readable** wave (standing crest >= 0.8 m + breaking
     structure >= 0.05 foam + inside the spawn frustum + shape resolves
-    within 45 m): **5.03 s**, identical on every seed (bar: <= 8 s; was
+    within 45 m): **5.07 s**, identical on every seed (bar: <= 8 s; was
     9.57 s before the readability fix and 4.52 s before the forward-view
     refit).
   - time to the first wave **visible** in the frame (standing + breaking
@@ -311,8 +311,8 @@ with the merge report.
     configured bounds), identical on every seed (no lull in front of it;
     `firstSetSize = 1`, no RNG draws). If `?tune` raises `firstSetSize`,
     the extra waves are still fixed and deterministic. Fixture shape:
-    peakX 19 m, peel 52 deg (1.84 m/s), steepness 0.40, height 1.49 m
-    (unchanged), period 9 s, breakStart -0.97 s, breakEnd 26.50 s,
+    peakX 21 m, peel 48 deg (1.98 m/s), steepness 0.50, height 1.49 m
+    (unchanged), period 9 s, breakStart -0.97 s, breakEnd 24.53 s,
     shoulder 50.40 m; follow-on set schedule and quality are untouched.
   - **prone forward-view composition** (real CPU `sampleField`/`sampleWave`
     active-wave aggregation projected through the prone camera: 1 m sea
@@ -321,27 +321,29 @@ with the merge report.
     lift; vertical FOV 71.5 deg landscape 844x390, 102 deg portrait
     390x844; masks foam >= 0.05, face >= 0.20, crest >= 0.30; percentages
     of in-frame grid points, ~9812 landscape / ~4502 portrait samples):
-    - landscape 844x390: t=0 foam **9.45 %**, face **6.38 %**, crest
-      1.72 %; t=6 foam **9.63 %**, face **7.18 %**, crest 2.77 %
+    - landscape 844x390: t=0 foam **9.05 %**, face **6.51 %**, crest
+      1.74 %; t=6 foam **9.42 %**, face **7.65 %**, crest 2.83 %
       (bar: foam >= 5 %, face >= 5 % at both times).
-    - portrait 390x844: t=4 foam **5.30 %**, face **9.64 %**, crest
-      3.23 %; t=5 foam **5.18 %**, face **8.43 %**, crest 3.32 %; t=6
-      foam **5.00 %**, face **7.37 %**, crest 3.42 % (bar: foam >= 4 %,
+    - portrait 390x844: t=4 foam **4.88 %**, face **9.11 %**, crest
+      3.34 %; t=5 foam **4.81 %**, face **8.06 %**, crest 3.35 %; t=6
+      foam **4.66 %**, face **7.28 %**, crest 3.42 % (bar: foam >= 4 %,
       face >= 7 % at all three times).
     - persistence t=0..10 s, at least one channel >= 3 % in both
-      orientations: dense test (dt 0.1 s) worst landscape **6.41 %**
-      (foam @10.0 s), worst portrait **4.36 %** (foam @9.7 s); probe
-      (dt 0.5 s) reports landscape 6.41 % (foam @10.0 s), portrait
-      4.45 % (foam @10.0 s).
+      orientations: dense test (dt 0.1 s) worst landscape **6.31 %**
+      (foam @9.9 s), worst portrait **4.20 %** (foam @9.7 s); probe
+      (dt 0.5 s) reports landscape 6.34 % (foam @10.0 s), portrait
+      4.33 % (foam @10.0 s).
     - readable window before the crest passes the camera at z=0: first
-      readable **5.03 s** -> crest reaches camera **16.00 s** = window
-      **10.97 s** (bar >= 8 s).
+      readable **5.07 s** -> crest reaches camera **16.00 s** = window
+      **10.93 s** (bar >= 8 s).
     - baseline `dd8580f` (old portrait FOV 88.025 deg) fails these bars
       (landscape t=0 face 3.52 %, t=6 face 3.97 %; portrait t=4/5/6 foam
       0.87/0.91/0.69 %); the refit changes only opener fixture
-      placement/shape constants (steepness 0.40 tuned after the portrait
-      prone camera widened to 102 deg in body-rig v2), not the wave
-      equations, height or follow-on rhythm.
+      placement/shape constants (steepness 0.50, peak 21 m, peel 48 deg
+      retuned after the portrait prone camera widened to 102 deg in
+      body-rig v2; steepness 0.40 met the grid bars but made the natural
+      `?script` full-loop run wipe out, so 0.50 + peel 48 holds both), not
+      the wave equations, height or follow-on rhythm.
   - inter-set lull 30-55 s (measured 30.07-54.95 s over 8 seeds x 20 min),
     in-set gap 12-18 s (measured 12.00-18.00 s), **no caps**: a tuned wide
     lull (30-90 s) is honoured (`test/opening-wave.test.mjs`). Longest
@@ -352,7 +354,7 @@ with the merge report.
     ~426 random waves).
   - every wave's head breaks inside the player's forward cone (peak anchor
     clamped to the frustum half-width at the wave's break distance; opening
-    head break angle 16.34 deg vs 35.75 deg half-angle).
+    head break angle 17.96 deg vs 35.75 deg half-angle).
   - worst saddle on a wave's crest line 1.83-2.20 % over the whole schedule
     - asserted, not assumed.
 - Gotchas: the spawn-view constants in `src/opening.ts` mirror the prone

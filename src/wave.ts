@@ -575,19 +575,20 @@ export const OPENING = {
    * field sees roughly x within +-16 m before the crest arrives, and the
    * head has to sit inside it so the whitewater reads from the first seconds.
    */
-  firstPeakOffsetX: 19,
+  firstPeakOffsetX: 21,
   /**
-   * Fixed opening-wave face parameters. The opener is deliberately a
-   * long, open-faced wall rather than a pitchy exception: an open face
-   * (steepness 0.4) and a 52 deg peel keep the unbroken shoulder and
-   * whitewater inside BOTH prone forward views for the whole readable
-   * window without changing the wave equations or height. The 52 deg peel
-   * is faster than the baseline 60 deg (1.84 vs 1.55 m/s), so more of the
+   * Fixed opening-wave face parameters. The opener is an open, long wall
+   * (steepness 0.5) with a 48 deg peel that keeps the unbroken shoulder
+   * and whitewater inside BOTH prone forward views for the whole readable
+   * window without changing the wave equations or height. The 48 deg peel
+   * is faster than the baseline 60 deg (1.98 vs 1.55 m/s), so more of the
    * whitewater and unbroken shoulder reads inside the narrow portrait frame
-   * through t = 4..6 s.
+   * through t = 4..6 s. Steepness stays at 0.5 (a pitchy-enough wave) so
+   * the natural ?script full-loop run still catches and rides the opener;
+   * steepness 0.4 fixed the grid coverage but made the natural run wipe out.
    */
-  firstSteepness: 0.4,
-  firstPeelAngle: 52,
+  firstSteepness: 0.5,
+  firstPeelAngle: 48,
   /**
    * Horizontal half-angle of the player's forward view (radians). The prone
    * framing is 71.5 deg wide in landscape, so the head of a wave breaking

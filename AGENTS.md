@@ -149,6 +149,12 @@ Left/right swipe sets look angle, no pull-back/recenter; body aligns slowly to c
 ## Whitewater + crest drop (Wyatt playtest 2027-01-01 19:00)
 Wave shape direction approved. Fixes: (1) broken wave converts to LONG whitewater zone, not shrink/vanish; whitewater is its own state/material with impact (foam volume/turbulence), not white paint over green face; once whitewater, stays whitewater far until dissipate, never jumps back to calm green. (2) Crossing crest: clear drop relative wave height; wave is a raised ridge, not whole sea level rising; back side falls to trough.
 
+## Push main = deploy preview (Wyatt, 2027-01-02)
+Every push to `main` is immediately followed by a preview deploy (`npx wrangler pages deploy dist
+--project-name inwave --branch preview --commit-dirty=true`, or `scripts/deploy.py preview`) built
+from that exact pushed commit, with live `main.js`/`index.html` md5 verification against local
+`dist/`. Production inwave.cc still requires Wyatt's explicit playtest gate — never deploy production.
+
 ## Correct-layer rule — no patching a wrong foundation (Wyatt, 2027-01-02)
 Correct underlying direction and algorithm come first. If a requirement conflicts with the current
 architecture, DO NOT add more parameters, edge cases or cosmetic patches on top of the wrong model:

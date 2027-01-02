@@ -1,4 +1,13 @@
-# HANDOFF.md — takeover snapshot for OpenCode (2027-01-01 21:15 CST)
+# HANDOFF.md — takeover snapshot (2027-01-01 21:15 CST)
+
+> **2027-01-02 shutdown notice:** the VM session is stopped and work moves to
+> Wyatt's local PC. `STATE.md` is the current truth. `main` is synced with
+> `origin/main` at the shutdown commit, the tree is clean, all slice branches
+> are merged, and no agents are running. Latest preview:
+> https://preview.inwave-d3e.pages.dev (production untouched). Pending Wyatt
+> phone playtest: body-rig-v2, board identity, opening wave, whitewater
+> density, hand readability, riding camera, night sea. The dated snapshot
+> below is historical context only.
 
 Written by Lucy at Wyatt's request when OpenCode was paired to this VM as his
 phone-dispatch backup channel (in case Muse usage runs out). This is a dated

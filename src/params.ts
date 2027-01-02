@@ -46,9 +46,6 @@ export interface Params {
   dprCap: number; // devicePixelRatio cap (dimensionless)
   glitterStrength: number; // dimensionless multiplier on sun glitter (1 = default)
   seaHeave: number; // dimensionless multiplier on base-sea heave amplitude (1 = default)
-  // Board deck tone (board identity: keep deck cues readable day and night)
-  boardDayExposure: number; // deck daylight exposure multiplier (0.76 shipped)
-  boardNightDim: number; // deck night dimming fraction 0..1 (0.66 shipped)
   // Feel (used from M2, defined now so tuning is one panel)
   paddleSpeed: number; // m/s at full drag
   turnRate: number; // radians per second while turning
@@ -180,8 +177,6 @@ export const DEFAULT_PARAMS: Params = {
   dprCap: 2,
   glitterStrength: 1,
   seaHeave: 1,
-  boardDayExposure: 0.76,
-  boardNightDim: 0.66,
   paddleSpeed: 1.6,
   turnRate: 1.4,
   catchGenerosity: 1,

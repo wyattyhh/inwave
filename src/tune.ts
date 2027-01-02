@@ -106,8 +106,6 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   { key: "dprCap", label: "Render sharpness (DPR cap)", group: "Sea & view", min: 1, max: 3, step: 0.05, hint: "Lower this if a phone struggles; it saves battery too." },
   { key: "glitterStrength", label: "Sun glitter", group: "Sea & view", min: 0, max: 3, step: 0.05, hint: "The sparkle you read waves by." },
   { key: "seaHeave", label: "Open-sea swell motion", group: "Sea & view", min: 0, max: 3, step: 0.05, hint: "How much the whole sea gently rises and falls." },
-  { key: "boardDayExposure", label: "Deck daylight exposure", group: "Sea & view", min: 0.4, max: 1.05, step: 0.01, hint: "How bright the board deck reads in daylight; lower keeps the teal rails and cream rich, higher washes them out." },
-  { key: "boardNightDim", label: "Deck night dimming", group: "Sea & view", min: 0.3, max: 0.95, step: 0.01, hint: "How far the deck dims under moonlight; lower keeps the board's identity readable at night." },
   // Paddling & turning
   { key: "paddleSpeed", label: "Paddle speed (m/s)", group: "Paddling & turning", min: 0.4, max: 3.5, step: 0.05 },
   { key: "turnRate", label: "Turn speed (rad/s)", group: "Paddling & turning", min: 0.4, max: 3.5, step: 0.05 },

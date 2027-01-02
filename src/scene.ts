@@ -70,14 +70,6 @@ import {
   type BoardState,
 } from "./board-physics.ts";
 import {
-  BOARD_TONE,
-  DECK_CANVAS,
-  DECK_LAYOUT,
-  DECK_PALETTE,
-  traceDeckOutline,
-  traceRoundedRect,
-} from "./board-deck.ts";
-import {
   MAX_WAVES,
   packWaves,
   rideFeedbackGlsl,
@@ -1057,108 +1049,55 @@ function colorFromRgb(rgb: readonly [number, number, number]): THREE.Color {
 function makeDeckTexture(): THREE.CanvasTexture {
   let deckTexture: THREE.CanvasTexture | null = null;
   const canvas = document.createElement("canvas");
-  canvas.width = DECK_CANVAS.width;
-  canvas.height = DECK_CANVAS.height;
+  canvas.width = 512;
+  canvas.height = 2048;
   const ctx = canvas.getContext("2d");
   if (ctx) {
-    // Board identity: a minimal fibreglass funboard in warm ivory, deep-teal
-    // resin rail bands with a cream pinstripe, a wide maple stringer, a navy
-    // nose block, a teal chevron, a subtle traction pad and a cream logo panel
-    // carrying the owner's mark. All geometry and colours come from
-    // src/board-deck.ts so the visible-deck tests measure the same layout the
-    // renderer paints.
-    ctx.fillStyle = DECK_PALETTE.base;
-    ctx.fillRect(0, 0, DECK_CANVAS.width, DECK_CANVAS.height);
-    // Subtle wax speckle on the base only; keeps the glass feel without
-    // dirtying the graphics painted over it.
-    ctx.fillStyle = "rgba(96,88,74,0.05)";
-    for (let i = 0; i < 1400; i++) {
-      ctx.fillRect(Math.random() * DECK_CANVAS.width, Math.random() * DECK_CANVAS.height, 2, 2);
-    }
-    // Deep-navy nose block over the forward tip.
-    ctx.fillStyle = DECK_PALETTE.noseBlock;
-    ctx.fillRect(0, 0, DECK_CANVAS.width, DECK_LAYOUT.noseBlockY1);
-    // Teal chevron pointing toward the nose, between pad and logo panel.
-    const chevron = DECK_LAYOUT.chevron;
-    ctx.save();
-    ctx.strokeStyle = DECK_PALETTE.chevron;
-    ctx.lineWidth = chevron.strokePx;
-    ctx.lineJoin = "round";
-    ctx.lineCap = "butt";
+    // Warm ivory base instead of near-white (#f7f5ef): under the noon sun +
+    // cyan hemisphere the old albedo left <0.4 linear headroom for the resin
+    // specular lobe, so the deck clipped to a blown-out white slab. The warm
+    // cream keeps its hue under cyan ambient light and reads as waxed fibreglass
+    // rather than grey at every hour.
+    ctx.fillStyle = "#eee0c2";
+    ctx.fillRect(0, 0, 512, 2048);
+    // Thin centre stringer (deepened so the wood line stays legible on cream).
+    ctx.fillStyle = "#aa8452";
+    ctx.fillRect(252, 24, 6, 2000);
+    // Pinline following the outline, inset from the rail.
+    ctx.strokeStyle = "rgba(40,44,48,0.58)";
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.moveTo(chevron.leftX, chevron.leftY);
-    ctx.lineTo(chevron.apexX, chevron.apexY);
-    ctx.lineTo(chevron.rightX, chevron.rightY);
+    ctx.moveTo(256, 36);
+    ctx.bezierCurveTo(410, 80, 464, 380, 460, 860);
+    ctx.bezierCurveTo(456, 1400, 410, 1840, 336, 2004);
+    ctx.quadraticCurveTo(256, 2028, 176, 2004);
+    ctx.bezierCurveTo(102, 1840, 56, 1400, 52, 860);
+    ctx.bezierCurveTo(48, 380, 102, 80, 256, 36);
     ctx.stroke();
-    ctx.restore();
-    // Wide maple centre stringer with darker edge lines and faint grain.
-    const sx = DECK_LAYOUT.stringerX;
-    const sw = DECK_LAYOUT.stringerWidthPx;
-    const se = DECK_LAYOUT.stringerEdgePx;
-    ctx.fillStyle = DECK_PALETTE.stringer;
-    ctx.fillRect(sx, 0, sw, DECK_CANVAS.height);
-    ctx.fillStyle = DECK_PALETTE.stringerEdge;
-    ctx.fillRect(sx, 0, se, DECK_CANVAS.height);
-    ctx.fillRect(sx + sw - se, 0, se, DECK_CANVAS.height);
-    ctx.save();
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = DECK_PALETTE.stringerEdge;
-    ctx.fillRect(sx + sw * 0.38, 0, 1, DECK_CANVAS.height);
-    ctx.fillRect(sx + sw * 0.68, 0, 1, DECK_CANVAS.height);
-    ctx.restore();
-    // Subtle traction pad with raised ribs (over the stringer).
-    const pad = DECK_LAYOUT.traction;
-    ctx.beginPath();
-    traceRoundedRect(ctx, pad);
-    ctx.fillStyle = DECK_PALETTE.traction;
-    ctx.fill();
-    ctx.fillStyle = DECK_PALETTE.tractionRib;
-    const ribW = 6;
-    const padInsetX = 22;
-    for (let i = 0; i < pad.ribs; i++) {
-      const t = (i + 1) / (pad.ribs + 1);
-      const rx = pad.x0 + padInsetX + (pad.x1 - pad.x0 - padInsetX * 2) * t - ribW / 2;
-      ctx.fillRect(rx, pad.y0 + 20, ribW, pad.y1 - pad.y0 - 40);
-    }
-    // Deep-teal resin rail bands following the board outline: triple stroke
-    // clipped to the deck (teal rim, cream pinstripe, teal inner band).
-    ctx.save();
-    traceDeckOutline(ctx);
-    ctx.clip();
-    const strokeOutline = (widthPx: number, style: string): void => {
-      ctx.beginPath();
-      traceDeckOutline(ctx);
-      ctx.lineWidth = widthPx;
-      ctx.strokeStyle = style;
-      ctx.stroke();
-    };
-    strokeOutline(DECK_LAYOUT.railBandPx * 2, DECK_PALETTE.rail);
-    strokeOutline(
-      (DECK_LAYOUT.railPinInsetPx + DECK_LAYOUT.railPinWidthPx) * 2,
-      DECK_PALETTE.railPin,
-    );
-    strokeOutline(DECK_LAYOUT.railPinInsetPx * 2, DECK_PALETTE.rail);
-    ctx.restore();
-    // Cream logo panel with a teal border: a clean contrasting field for the
-    // owner mark, painted over the graphics in the near-camera visible zone.
-    const panel = DECK_LAYOUT.panel;
-    ctx.beginPath();
-    traceRoundedRect(ctx, panel);
-    ctx.fillStyle = DECK_PALETTE.panel;
-    ctx.fill();
-    ctx.strokeStyle = DECK_PALETTE.panelBorder;
-    ctx.lineWidth = panel.borderPx;
-    ctx.stroke();
-    // Owner logo (/logo.webp), drawn unmodified at its native 4:1 aspect.
+    // Faint warm wax speckle (slightly stronger than on near-white so it reads).
+    ctx.fillStyle = "rgba(96,88,74,0.10)";
+    for (let i = 0; i < 3000; i++) ctx.fillRect(Math.random() * 512, Math.random() * 2048, 2, 2);
+    // Gentle warm buff toward both rails: a soft lateral gradient that cues
+    // the deck's curvature under the first-person light without breaking the
+    // flat-colour style.
+    const railBuff = ctx.createLinearGradient(0, 0, 512, 0);
+    railBuff.addColorStop(0, "rgba(178,148,104,0.40)");
+    railBuff.addColorStop(0.14, "rgba(178,148,104,0)");
+    railBuff.addColorStop(0.86, "rgba(178,148,104,0)");
+    railBuff.addColorStop(1, "rgba(178,148,104,0.40)");
+    ctx.fillStyle = railBuff;
+    ctx.fillRect(0, 0, 512, 2048);
+    // Deck logo: liquid inwave mark, drawn when loaded with soft shadow
+    // so it sits in the deck lighting instead of floating as a sticker.
     const logoImg = new Image();
     logoImg.onload = () => {
-      ctx.drawImage(
-        logoImg,
-        DECK_LAYOUT.logo.x,
-        DECK_LAYOUT.logo.y,
-        DECK_LAYOUT.logo.w,
-        DECK_LAYOUT.logo.h,
-      );
+      ctx.save();
+      ctx.shadowColor = "rgba(20,50,80,0.35)";
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 3;
+      ctx.globalAlpha = 0.92;
+      ctx.drawImage(logoImg, 66, 258, 380, 95);
+      ctx.restore();
       if (deckTexture) deckTexture.needsUpdate = true;
     };
     logoImg.src = "/logo.webp";
@@ -1635,10 +1574,15 @@ export function createScene(
 
   // Board exposure / tone: effective deck exposure is carried by the board
   // material colour multiplier (renderer stays NoToneMapping so the sea, sky
-  // and night landmarks keep their hand-graded palettes). Defaults for day
-  // exposure / night dimming live in Params (boardDayExposure / boardNightDim,
-  // live-editable in ?tune) and the night emissive floor lives in
-  // src/board-deck.ts BOARD_TONE.
+  // and night landmarks keep their hand-graded palettes).
+  // Before: day 0.87, nightDim 0.56 (night 0.383), emissiveNight 0.006/0.010/0.016.
+  // After:  day 0.76, nightDim 0.80 (night 0.152), emissiveNight 0.002/0.003/0.005.
+  const BOARD_TONE = {
+    dayExposure: 0.76,
+    nightDim: 0.80,
+    emissiveNight: [0.002, 0.003, 0.005] as const,
+    emissiveLowSun: [0.004, 0.003, 0.001] as const,
+  };
   // Waxed resin finish: high roughness, minimal clearcoat and reduced
   // specularIntensity keep the noon sun from blowing a white specular lobe
   // across the first-person deck while retaining a soft fibreglass sheen.
@@ -1660,7 +1604,7 @@ export function createScene(
     specularIntensity: 0.4,
   });
   const boardRailMaterial = new THREE.MeshPhysicalMaterial({
-    color: DECK_PALETTE.rail,
+    color: 0x1f4650,
     roughness: 0.68,
     metalness: 0,
     clearcoat: 0.1,
@@ -3185,10 +3129,10 @@ export function createScene(
       shinMaterial.color.setHex(0xc98f6c).multiplyScalar(moonDim * 0.95);
       rashMaterial.color.setHex(0x4a8e9a).multiplyScalar(1 - 0.30 * bodyNight);
       shortsMaterial.color.setHex(0x2e5a64).multiplyScalar(1 - 0.22 * bodyNight);
-      const boardNight = 1 - currentParams.boardNightDim * bodyNight;
-      boardMaterial.color.setScalar(boardNight * currentParams.boardDayExposure);
+      const boardNight = 1 - BOARD_TONE.nightDim * bodyNight;
+      boardMaterial.color.setScalar(boardNight * BOARD_TONE.dayExposure);
       boardBottomMaterial.color.setHex(0xded5c0).multiplyScalar(boardNight * 0.78);
-      boardRailMaterial.color.set(DECK_PALETTE.rail).multiplyScalar(boardNight);
+      boardRailMaterial.color.setHex(0x1f4650).multiplyScalar(boardNight);
       const finMat = finMesh.material as THREE.MeshPhysicalMaterial;
       finMat.color.setHex(0x0e5a66).multiplyScalar(boardNight);
       boardMaterial.emissive.setRGB(

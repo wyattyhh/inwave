@@ -148,3 +148,46 @@ Left/right swipe sets look angle, no pull-back/recenter; body aligns slowly to c
 
 ## Whitewater + crest drop (Wyatt playtest 2027-01-01 19:00)
 Wave shape direction approved. Fixes: (1) broken wave converts to LONG whitewater zone, not shrink/vanish; whitewater is its own state/material with impact (foam volume/turbulence), not white paint over green face; once whitewater, stays whitewater far until dissipate, never jumps back to calm green. (2) Crossing crest: clear drop relative wave height; wave is a raised ridge, not whole sea level rising; back side falls to trough.
+
+## Correct-layer rule — no patching a wrong foundation (Wyatt, 2027-01-02)
+Correct underlying direction and algorithm come first. If a requirement conflicts with the current
+architecture, DO NOT add more parameters, edge cases or cosmetic patches on top of the wrong model:
+call out the conflict, record the decision, and refactor the foundation. Evidence > patch count:
+the same symptom returning after multiple parameter tweaks is proof the layer is wrong. Keep
+gameplay/feel logic and unrelated systems untouched while refactoring; recalibrate tests from
+fresh measurements, never weaken invariant assertions to keep a wrong base alive.
+
+## First-person body = complete human model, camera at the eyes (Wyatt, 2027-01-02; supersedes body-rig-v2 no-torso / piecemeal anchors)
+- The rider is ONE complete flat-colour cartoon human model, roughly **1.78 m tall** in real
+  proportions relative to the real **7'8" surfboard (2.34 m × 0.55 m; BOARD_DIMS unchanged)**.
+  Flat-cartoon limbs/outfit matching the scene palette (rashguard, boardshorts, skin); existing
+  MakeHuman arm/hand mesh may be reused (scaled to human proportions) with the same flat-toon look.
+- **One authoritative skeleton** owns head/eye, neck, spine/chest/shoulders, hips, legs/feet,
+  arms/hands for every pose (prone, seated, turn, pop-up, standing/riding). Segment lengths,
+  joint anchors and poses live in `src/body-pose.ts`; mesh, camera and tests read the same data.
+  No separate invisible-only torso anchors, no detached leg/arm hacks, no "no torso mesh" state.
+- **Camera is rigidly mounted at the skeleton's eye anchor** (first-person GoPro at the eyes):
+  eye position comes from the posed head, not from independent tuned camera constants
+  (`proneY/proneZ/sitY/standY/standEyeY/standEyeZ` stop being an independent source; FOV/framing
+  may still be tuned on top of a correct eye anchor). Own head mesh is hidden/culled from inside
+  in first person (visible in third-person/optional debug), neck/torso/arms/legs connect naturally.
+- **GoPro visibility rule**: body parts outside the lens / behind the camera are hidden naturally;
+  only naturally visible forearms/hands/torso/legs enter from frame edges. No floating detached
+  blobs or closed limb stumps in mid-frame. Looking down during riding must show a connected
+  body (chest/torso, boardshort hips, thighs/knees/shins/feet on board, arms from shoulders).
+- Hard constraints: no clipping (穿模) — body vs board hull, body vs itself (arms/legs/torso),
+  camera near-sphere; real-size proportions; full-action verification through the ?tune script
+  loop (prone, paddle, sit, turn, chase/look-back, pop-up, ride forward, look down/up/left/right;
+  portrait + landscape, noon + night). Preview-only until Wyatt's playtest gate.
+
+## Steering / riding feel (Wyatt, 2027-01-02; supersedes slow alignment in Steering model 2027-01-01)
+- Scope: CHASE + TAKEOFF + RIDING. Prone LINEUP/POSITIONING/PADDLE camera/look stays as-is.
+- Swipe → look angle is strictly linear with swipe distance (`lookSensitivity` default 2.4 rad per
+  reference width, adjustable in `?tune`), no dead-zone subtraction, no steps/curves, no auto
+  recenter; micro swipes give proportional fine control; camera look 90% response ≤ ~1–2 frames
+  (≤35 ms), no overshoot/trailing.
+- Body/board align to the look faster and naturally like real surfing (look/head → shoulders/chest
+  → hips → legs/feet → rail/carve): typical 90% alignment 0.25–0.5 s, big turns 0.5–0.8 s arcs,
+  board/wave config dependence kept; kick-out rule unchanged (aligned + over-turn past exit + held).
+- Arm paddling stays structurally decoupled from board speed (input cadence only), but cadence
+  changes/start/stop/alternation use natural short-inertia dynamics; no rigid metronome snap.

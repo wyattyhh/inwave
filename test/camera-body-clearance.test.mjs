@@ -85,7 +85,10 @@ function requireScenePattern(re, label) {
 // must sit at the blended skeleton pose's eye anchor (same pose the body mesh
 // reads) transformed by board yaw + seat pitch; there is no independent
 // eye-height constant any more.
-requireScenePattern(/const camWorld = boardFramePoint\(bodyPose\.eye, yaw, seatPitch\);/, "camera at skeleton eye");
+requireScenePattern(
+  /const camWorld = boardFramePointFull\(bodyPose\.eye, yaw, boardPitchTotal, boardRollTotal\);/,
+  "camera at skeleton eye (exact board transform incl. roll)",
+);
 requireScenePattern(
   /const seatPitch = seatCameraPitch\(board\.pitch, popUp, pivot, bodySit\);/,
   "seatCameraPitch follow",

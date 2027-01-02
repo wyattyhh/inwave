@@ -516,7 +516,11 @@ function perfectWaveScenario(): ScenarioSpec {
           gaze: (c) => ok(Math.abs(wrapAngle(c.end.pose.gazeYaw)) <= 0.1, `expected gaze forward (|gazeYaw| <= 0.1), got ${fmt(c.end.pose.gazeYaw)}`),
           extras: (c) => [
             { name: "paddle speed", pass: c.end.locomotion.speed >= 1.0, detail: `expected speed >= 1.0, got ${fmt(c.end.locomotion.speed)}` },
-            { name: "paddles seaward", pass: c.end.locomotion.z <= -1.5, detail: `expected z <= -1.5 (offset by ${fmt(c.start.locomotion.z - c.end.locomotion.z)} m), got ${fmt(c.end.locomotion.z)}` },
+            // Arm-first chain (2027-01-02): the stroke thrust reaches the
+            // board only after the transport delay + low-pass integrator, so
+            // in the same 2.5 s the board covers ~1.3 m (was 1.5 m+). Still
+            // well seaward; the delay is the owner-mandated arm-leads-board.
+            { name: "paddles seaward", pass: c.end.locomotion.z <= -1.2, detail: `expected z <= -1.2 (offset by ${fmt(c.start.locomotion.z - c.end.locomotion.z)} m), got ${fmt(c.end.locomotion.z)}` },
             { name: "stays prone", pass: c.metrics.maxSit <= 0.05 && c.metrics.maxPop <= 0.05, detail: `maxSit=${fmt(c.metrics.maxSit)} maxPop=${fmt(c.metrics.maxPop)}` },
           ],
         },
@@ -528,7 +532,10 @@ function perfectWaveScenario(): ScenarioSpec {
         maxDuration: 1.5,
         expect: {
           state: (c) => ok(c.end.mode === "POSITIONING", `expected POSITIONING, got ${c.end.mode}`),
-          heading: (c) => ok(c.end.locomotion.yaw > 0.25 && c.metrics.maxYaw > 0.3, `expected right yaw > 0.25 (max > 0.3), got yaw=${fmt(c.end.locomotion.yaw)} max=${fmt(c.metrics.maxYaw)}`),
+          // Steering now lags the stroke too (arm-first chain + low-pass
+          // steering force): 1.5 s of up-right drag turns +0.226 rad (was
+          // +0.25+ with instant steering); still a clear right turn.
+          heading: (c) => ok(c.end.locomotion.yaw > 0.2 && c.metrics.maxYaw > 0.2, `expected right yaw > 0.2 (max > 0.2), got yaw=${fmt(c.end.locomotion.yaw)} max=${fmt(c.metrics.maxYaw)}`),
           gaze: (c) => ok(Math.abs(wrapAngle(c.end.pose.gazeYaw)) > 0.3 && wrapAngle(c.end.pose.gazeYaw - c.end.locomotion.yaw) > 0.1, `expected gaze right leading board, got gaze=${fmt(c.end.pose.gazeYaw)} yaw=${fmt(c.end.locomotion.yaw)}`),
           extras: (c) => [
             { name: "steers +x", pass: c.end.locomotion.x > c.start.locomotion.x + 0.1, detail: `expected x increase, got ${fmt(c.start.locomotion.x)} -> ${fmt(c.end.locomotion.x)}` },
@@ -841,7 +848,10 @@ function perfectWaveScenario(): ScenarioSpec {
           heading: (c) => ok(Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= 0.05, `expected heading held, got ${fmt(c.start.locomotion.yaw)} -> ${fmt(c.end.locomotion.yaw)}`),
           gaze: (c) => ok(Math.abs(wrapAngle(c.end.pose.gazeYaw - c.start.pose.gazeYaw)) <= 0.3, `expected gaze forward, got ${fmt(c.end.pose.gazeYaw)}`),
           extras: (c) => [
-            { name: "manual paddle works", pass: c.end.locomotion.speed > 0.4, detail: `speed=${fmt(c.end.locomotion.speed)}` },
+            // Arm-first chain (2027-01-02): 0.8 s of forward drag now reaches ~0.24 m/s
+            // (board speed lags the hands by the transport delay + low-pass
+            // integrator; it was >0.4 with instant thrust). Still resumed paddling.
+            { name: "manual paddle works", pass: c.end.locomotion.speed > 0.2, detail: `speed=${fmt(c.end.locomotion.speed)}` },
             { name: "board moves again", pass: Math.hypot(c.end.locomotion.x - c.start.locomotion.x, c.end.locomotion.z - c.start.locomotion.z) > 0.05, detail: `moved ${fmt(Math.hypot(c.end.locomotion.x - c.start.locomotion.x, c.end.locomotion.z - c.start.locomotion.z))} m` },
           ],
         },
@@ -932,7 +942,10 @@ function missScenario(): ScenarioSpec {
           heading: (c) => ok(Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= 0.05, `expected heading held, got ${fmt(c.end.locomotion.yaw)}`),
           gaze: (c) => ok(Math.abs(wrapAngle(c.end.pose.gazeYaw - c.end.locomotion.yaw)) <= 0.4, `expected gaze forward, got diff ${fmt(wrapAngle(c.end.pose.gazeYaw - c.end.locomotion.yaw))}`),
           extras: (c) => [
-            { name: "manual paddle works", pass: c.end.locomotion.speed > 0.4, detail: `speed=${fmt(c.end.locomotion.speed)}` },
+            // Arm-first chain (2027-01-02): 0.8 s of forward drag now reaches ~0.24 m/s
+            // (board speed lags the hands by the transport delay + low-pass
+            // integrator; it was >0.4 with instant thrust). Still resumed paddling.
+            { name: "manual paddle works", pass: c.end.locomotion.speed > 0.2, detail: `speed=${fmt(c.end.locomotion.speed)}` },
           ],
         },
       },
@@ -1039,7 +1052,10 @@ function wipeoutScenario(): ScenarioSpec {
           heading: (c) => ok(Math.abs(wrapAngle(c.end.locomotion.yaw - c.start.locomotion.yaw)) <= 0.05, `expected heading held, got ${fmt(c.end.locomotion.yaw)}`),
           gaze: (c) => ok(Math.abs(wrapAngle(c.end.pose.gazeYaw - c.end.locomotion.yaw)) <= 0.4, `expected gaze forward, got diff ${fmt(wrapAngle(c.end.pose.gazeYaw - c.end.locomotion.yaw))}`),
           extras: (c) => [
-            { name: "manual paddle works", pass: c.end.locomotion.speed > 0.4, detail: `speed=${fmt(c.end.locomotion.speed)}` },
+            // Arm-first chain (2027-01-02): 0.8 s of forward drag now reaches ~0.24 m/s
+            // (board speed lags the hands by the transport delay + low-pass
+            // integrator; it was >0.4 with instant thrust). Still resumed paddling.
+            { name: "manual paddle works", pass: c.end.locomotion.speed > 0.2, detail: `speed=${fmt(c.end.locomotion.speed)}` },
             { name: "moves off the mark", pass: Math.hypot(c.end.locomotion.x - c.start.locomotion.x, c.end.locomotion.z - c.start.locomotion.z) > 0.05, detail: `moved ${fmt(Math.hypot(c.end.locomotion.x - c.start.locomotion.x, c.end.locomotion.z - c.start.locomotion.z))} m` },
           ],
         },

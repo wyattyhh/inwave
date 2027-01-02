@@ -83,11 +83,15 @@ export const ARM_STROKE = {
    * 90% at ~0.27 s, 95% at ~0.33 s (still input-driven, short enough to feel
    * responsive).
    */
-  cadenceTau: 0.07,
+  // Owner feedback 2027-01-02 (arm-first input chain): the hands must lead
+  // the board — cadence onset and amplitude rise are faster (50% cadence at
+  // ~74 ms, 90% at ~170 ms; 50% blend at ~41 ms) while staying critically
+  // damped (no snap, no overshoot) and the release stays gentle.
+  cadenceTau: 0.045,
   /** Critically damped cadence-follow time constant on release / slow-down (s). */
   cadenceReleaseTau: 0.1,
   /** Amplitude blend ease time constant on rise (s). */
-  blendTau: 0.2,
+  blendTau: 0.06,
   /** Amplitude blend ease time constant on release (s); settling after stop. */
   blendReleaseTau: 0.3,
   /**

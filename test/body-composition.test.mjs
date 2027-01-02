@@ -54,7 +54,7 @@ function requireScenePattern(re, label) {
 
 // The camera must read the SAME blended skeleton pose the body mesh reads,
 // positioned at its eye anchor transformed into the board frame.
-requireScenePattern(/const camWorld = boardFramePoint\(bodyPose\.eye, yaw, seatPitch\);/, "camera at skeleton eye");
+requireScenePattern(/const camWorld = boardFramePointFull\(bodyPose\.eye, yaw, boardPitchTotal, boardRollTotal\);/, "camera at skeleton eye");
 requireScenePattern(/solveBodyPose\(bodyPose, legSitS, popUpS,/, "one blended skeleton pose");
 requireScenePattern(/humanBody\.setPose\(bodyPose\);/, "body mesh reads the same pose");
 for (const legacy of [

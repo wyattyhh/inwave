@@ -74,8 +74,12 @@ test("locomotion: progressive acceleration, natural deceleration, smooth stop", 
   state = stepSurfer(state, drag(0, -200), DT, 0, null, DEFAULT_PARAMS).state;
   assert.equal(state.mode, "PADDLE");
   assert.ok(state.locomotion.speed > 0 && state.locomotion.speed < 0.15, `first frame speed ${state.locomotion.speed}`);
+  // Arm-first chain (2027-01-02): the stroke thrust reaches the board only
+  // through the movement layer's transport delay + low-pass integrator, so
+  // after 1.0 s the board has built ~25% of cruise (measured 0.368 m/s);
+  // progressive acceleration still holds and no instant max speed.
   state = run(state, drag(0, -200), 1.0);
-  assert.ok(state.locomotion.speed > 0.4, `speed builds ${state.locomotion.speed}`);
+  assert.ok(state.locomotion.speed > 0.3, `speed builds ${state.locomotion.speed}`);
   assert.ok(state.locomotion.speed < DEFAULT_PARAMS.paddleSpeed * 0.78, "no instant max speed");
   assert.ok(state.locomotion.acceleration > 0);
   state = run(state, drag(0, -200), 6.0);
@@ -162,7 +166,10 @@ test("diagonal drag positions sideways with forward component", () => {
   assert.equal(diag.action, "positioning");
   state = stepSurfer(state, diag, DT, 0, null, DEFAULT_PARAMS).state;
   assert.equal(state.mode, "POSITIONING");
-  state = run(state, diag, 1.4);
+  // Arm-first chain (2027-01-02): diagonal steering force is delayed +
+  // integrated like forward thrust, so allow 2.4 s for the board to displace
+  // the same >0.05 m laterally (the invariant is unchanged).
+  state = run(state, diag, 2.4);
   assert.equal(state.mode, "POSITIONING");
   assert.ok(state.locomotion.speed > 0.2, "diagonal paddle moves forward");
   assert.ok(state.locomotion.x > 0.05, `lateral x ${state.locomotion.x}`);

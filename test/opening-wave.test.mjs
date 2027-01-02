@@ -314,7 +314,7 @@ test("the spawn view constants still match the player's prone camera", () => {
   // FOV/framing numbers are read straight out of src/scene.ts.
   const scene = readFileSync(new URL("../src/scene.ts", import.meta.url), "utf8");
   assert.ok(
-    /const camWorld = boardFramePoint\(bodyPose\.eye, yaw, seatPitch\);/.test(scene) &&
+    /const camWorld = boardFramePointFull\(bodyPose\.eye, yaw, boardPitchTotal, boardRollTotal\);/.test(scene) &&
       !/const proneY\s*=/.test(scene),
     "scene.ts camera must read the skeleton eye anchor, not an independent proneY literal",
   );

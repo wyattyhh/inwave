@@ -1304,12 +1304,16 @@ export function stepSurfer(
   } else if (mode === "PADDLE" || mode === "POSITIONING") {
     // Prone paddling: full paddle capability (the calm seated shuffle is
     // gone; forward drag from sitting lies back down onto the deck first).
+    // Arm-first input chain: the raw drag drives the ARM stroke immediately;
+    // the stroke's thrust reaches the board through the movement layer's
+    // transport delay + low-pass integration (src/movement.ts).
     locomotion = stepLocomotion(prev.locomotion, {
       intent,
       mode,
       dt: step,
       params,
       waveDrive,
+      armThrottle: input.active ? input.distance : 0,
     });
   } else {
     locomotion = stepLocomotion(prev.locomotion, {

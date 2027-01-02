@@ -46,10 +46,12 @@ import {
   blendedLegAnchors,
   boardFrameLook,
   boardFramePoint,
+  boardFramePointFull,
   deckSurfaceY,
   proneBodyPose,
   seatCameraPitch,
   seatedBodyPose,
+  syncHeadEyeToYaw,
   standingBodyPose,
   traceBoardOutline,
   type FullBodyPose,
@@ -59,6 +61,12 @@ import {
 export { DECK_TOP_Y, deckSurfaceY, seatedBodyPose } from "./body-pose.ts";
 export type { SeatedBodyPose } from "./body-pose.ts";
 import { createHumanBody, type HumanBody } from "./human-body.ts";
+import {
+  applyStandingStabilization,
+  computeStandingStabilization,
+  createStandingStability,
+  stepStandingStability,
+} from "./standing-stability.ts";
 import {
   type Params,
   type Palette,
@@ -2300,12 +2308,17 @@ uniform float uIwNight;`;
       // (docs/movement-inertia.md). Left/right advance independently.
       const fallbackRate = (0.3 + 0.45 * eNorm) * (0.15 + 0.85 * mov.paddleBlend);
       const rates = externalMovement?.armRates;
+      // Arm amplitude follows the ARM cadence command (input), not the
+      // board's speed/effort-derived paddleBlend: the hands must move as
+      // soon as the player drags (arm-first input chain).
+      const leftBlend = rates ? (rates.left > 0 ? 1 : 0) : mov.paddleBlend;
+      const rightBlend = rates ? (rates.right > 0 ? 1 : 0) : mov.paddleBlend;
       armStroke = stepArmStroke(armStroke, {
         dt: h,
         leftRate: rates ? rates.left : fallbackRate,
         rightRate: rates ? rates.right : fallbackRate,
-        leftBlend: mov.paddleBlend,
-        rightBlend: mov.paddleBlend,
+        leftBlend,
+        rightBlend,
       });
     }
   };
@@ -2336,6 +2349,10 @@ uniform float uIwNight;`;
   // stabilization (horizon level, pitch steady vs board tilt/bob) plus the
   // turn-around body-following camera yaw.
   let gimbalState: CameraGimbalState | null = null;
+  // Standing vestibular stabilization state (low-passed board attitude the
+  // hips-up body still follows; see src/standing-stability.ts).
+  let standingStabState = createStandingStability();
+  const armStabMatrix = new THREE.Matrix4();
   // Single FOV authority state (src/camera-rig.ts): resize and update both
   // resolve camera.fov from this one record, so they can never fight.
   let sceneFovState: SceneFovState | null = null;
@@ -2611,14 +2628,15 @@ uniform float uIwNight;`;
       }
       boardGroup.position.set(px, board.heave, pz);
       const turtleRoll = view ? view.roll : 0;
+      // The standing blend is needed before the board transform so the
+      // stabilization engages with the same curve as the pose/mesh.
+      const popUpS = THREE.MathUtils.smoothstep(popUp, 0.12, 0.62);
       // Seated pivot: the nose lifts high out of the water (tail sinks) while
       // the weight shifts back; the hold feedback ramps the same blend subtly.
-      boardGroup.rotation.set(
-        board.pitch + popUp * 0.07 + pivot * 0.26,
-        -yaw,
-        board.roll + poseLean + turtleRoll + rideLean * RIDE_CAMERA.boardLeanRoll * rideBlend,
-        "YXZ",
-      );
+      const boardPitchTotal = board.pitch + popUp * 0.07 + pivot * 0.26;
+      const boardRollTotal =
+        board.roll + poseLean + turtleRoll + rideLean * RIDE_CAMERA.boardLeanRoll * rideBlend;
+      boardGroup.rotation.set(boardPitchTotal, -yaw, boardRollTotal, "YXZ");
       contactShadow.position.set(px, heightAt(px, pz) + 0.008, pz);
       contactShadow.rotation.y = -yaw;
 
@@ -2660,7 +2678,6 @@ uniform float uIwNight;`;
         return w;
       };
       const bodyDelta = view ? THREE.MathUtils.clamp(wrapPi(view.bodyYaw - yaw), -1.2, 1.2) : 0;
-      const popUpS = THREE.MathUtils.smoothstep(popUp, 0.12, 0.62);
       const bodySit = sitSmooth * (1 - popUpS);
       const portraitView = camera.aspect < 1;
       const seated = seatedBodyPose(portraitView, board.pitch);
@@ -2726,6 +2743,44 @@ uniform float uIwNight;`;
         kneeCompressLeft: kneeCompress * Math.max(0.3, 1 - 0.35 * compressSign),
         kneeCompressRight: kneeCompress * Math.max(0.3, 1 + 0.35 * compressSign),
       });
+      // Standing vestibular stabilization: the wave roll/pitch/heave acts on
+      // the board and the feet; hips-up follows only the LOW-PASSED board
+      // attitude (inverse compensation about the ankle line + heave lift) and
+      // the knees absorb the difference, so the torso/head/eyes stay steady
+      // in world space while standing and riding.
+      standingStabState = stepStandingStability(standingStabState, {
+        dt: animDt,
+        standing: popUpS,
+        pitch: board.pitch + popUp * 0.07,
+        roll: board.roll,
+        heave: board.heave,
+      });
+      const anklePivot = {
+        x: (bodyPose.legs.left.ankle.x + bodyPose.legs.right.ankle.x) * 0.5,
+        y: (bodyPose.legs.left.ankle.y + bodyPose.legs.right.ankle.y) * 0.5,
+        z: (bodyPose.legs.left.ankle.z + bodyPose.legs.right.ankle.z) * 0.5,
+      };
+      const standingStab = computeStandingStabilization(
+        standingStabState,
+        { pitch: board.pitch + popUp * 0.07, roll: board.roll, heave: board.heave },
+        popUpS,
+        anklePivot,
+      );
+      applyStandingStabilization(bodyPose, standingStab);
+      // Same rigid transform for the arm rigs (their shoulder anchors are the
+      // standing skeleton's shoulders, so they must move with the torso).
+      let armStabilizer: THREE.Matrix4 | null = null;
+      if (standingStab.weight > 1e-5) {
+        const m = standingStab.matrix;
+        const p = standingStab.pivot;
+        armStabMatrix.set(
+          m[0], m[1], m[2], p.x - (m[0] * p.x + m[1] * p.y + m[2] * p.z),
+          m[3], m[4], m[5], p.y - (m[3] * p.x + m[4] * p.y + m[5] * p.z) + standingStab.liftY,
+          m[6], m[7], m[8], p.z - (m[6] * p.x + m[7] * p.y + m[8] * p.z),
+          0, 0, 0, 1,
+        );
+        armStabilizer = armStabMatrix;
+      }
       const bodyVisible = !monkeyMode;
       humanBody.group.visible = bodyVisible;
       humanBody.setPose(bodyPose);
@@ -2860,20 +2915,18 @@ uniform float uIwNight;`;
       // independent eye-height constants exist any more — framing/FOV and the
       // look/glance orientation are layered on top of this anchor.
       const seatPitch = seatCameraPitch(board.pitch, popUp, pivot, bodySit);
-      const camWorld = boardFramePoint(bodyPose.eye, yaw, seatPitch);
+      // RIGID EYE LOCK: the camera position is the posed skeleton eye anchor
+      // transformed by the EXACT boardGroup transform (pitch, yaw AND roll —
+      // the YXZ rotation the board/body mesh use). No state (seated pivot,
+      // steering, glance, ride) may offset it from the head; only the fixed
+      // camera-in-wave sink guard below can lift it vertically, and that is
+      // reported explicitly (review hook camEyeSinkLift).
+      const camWorld = boardFramePointFull(bodyPose.eye, yaw, boardPitchTotal, boardRollTotal);
       camera.position.set(
         boardGroup.position.x + camWorld.x,
         boardGroup.position.y + camWorld.y,
         boardGroup.position.z + camWorld.z,
       );
-      // Camera-in-wave guard (display-only): while a crest passes the board
-      // the sampled surface under the eye can momentarily rise above the
-      // head line. Clamp the eye a hand's width above the local surface so
-      // the camera can never enter the sea mesh and fill the frame with the
-      // dark mesh interior (near-camera fragments are also discarded in the
-      // sea fragment shader as a second line of defence).
-      const camSurfaceY = heightAt(camera.position.x, camera.position.z, t) + 0.14;
-      if (camera.position.y < camSurfaceY) camera.position.y = camSurfaceY;
       // Gaze leads the body and board: the camera looks where the eyes look
       // (pose.gazeYaw / gazePitch), so a turning board visibly swings into
       // frame and looking down in RIDING shows the board and feet.
@@ -2989,6 +3042,33 @@ uniform float uIwNight;`;
       // rideBlend so the wave-frame riding camera is never disturbed.
       const proneFrame = (1 - bodySit) * (1 - popUpS);
       camPitch -= proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
+      // Head skeleton yaw synced to the camera yaw: the head mesh turns with
+      // the look (gaze / glance / turning body / riding frame) and the eye
+      // anchor is recomputed from the turned head frame, so the camera and
+      // the head can never disagree about where the head is looking. The
+      // camera position is then re-locked to the updated eye anchor.
+      syncHeadEyeToYaw(bodyPose, yaw, camYaw);
+      bodyPose.eyeY = bodyPose.eye.y;
+      bodyPose.eyeZ = bodyPose.eye.z;
+      humanBody.setPose(bodyPose);
+      const eyeWorld = boardFramePointFull(bodyPose.eye, yaw, boardPitchTotal, boardRollTotal);
+      camera.position.set(
+        boardGroup.position.x + eyeWorld.x,
+        boardGroup.position.y + eyeWorld.y,
+        boardGroup.position.z + eyeWorld.z,
+      );
+      // Camera-in-wave guard (display-only, THE ONLY allowed exception to the
+      // rigid eye lock): while a crest passes the board the sampled surface
+      // under the eye can momentarily rise above the head line. Lift the eye
+      // vertically a hand's width above the local surface so the camera can
+      // never enter the sea mesh; the lift is purely vertical and reported so
+      // the rigid-lock test can account for it.
+      const camSurfaceY = heightAt(camera.position.x, camera.position.z, t) + 0.14;
+      let sinkLift = 0;
+      if (camera.position.y < camSurfaceY) {
+        sinkLift = camSurfaceY - camera.position.y;
+        camera.position.y = camSurfaceY;
+      }
       const breathYaw = camYaw + Math.sin(t * 0.09) * 0.02;
       const lookVec = boardFrameLook(breathYaw, yaw, camPitch, seatPitch);
       const lookDir = lookDirScratch.set(lookVec.x, lookVec.y, lookVec.z);
@@ -3027,6 +3107,15 @@ uniform float uIwNight;`;
         kick: fovKick,
       });
       camera.updateMatrixWorld(true);
+      // Review-only readout of the rigid eye lock (zero except the vertical
+      // sink guard): consumed by tests/probes, inert in normal play.
+      if (reviewHook) {
+        (globalThis as Record<string, unknown>).__inwaveEyeLock = {
+          sinkLift: Number(sinkLift.toFixed(6)),
+          eyeWorld: [eyeWorld.x, eyeWorld.y, eyeWorld.z],
+          cam: [camera.position.x, camera.position.y, camera.position.z],
+        };
+      }
       }
 
       // ?review numeric hook: project the seated knee / thigh-mid anchors
@@ -3192,7 +3281,7 @@ uniform float uIwNight;`;
         applyArmPose(cycleParams, armMod);
         // Only the arm opposite the turn direction waves.
         const armWave = rig.side === waveArmSide ? waveArm : 0;
-        poseArmAndHand(rig, cycleParams, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, animDt, boardGroup, sit, armWave, wavePhase);
+        poseArmAndHand(rig, cycleParams, mov.turnRate, widthScale, mov.popUp, mov.waterRefY, waterAt, animDt, boardGroup, sit, armWave, wavePhase, armStabilizer);
 
         // Foam slots: 4 finger waterline puffs + 1 palm boil + 5 wake trail patches.
         const base = idx * 10;

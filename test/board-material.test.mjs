@@ -234,7 +234,7 @@ test("scene.ts wires the material response, wear layout and tail spray", async (
   assert.match(deckFn, /"#aa8452"/, "thin centre stringer");
   assert.match(deckFn, /rgba\(96,88,74,0\.10\)/, "faint wax speckle");
   assert.match(deckFn, /drawImage\(logoImg, 66, 258, 380, 95\)/, "small nose wordmark");
-  assert.match(deckFn, /"\/logo\.webp"/, "the only image remains the owner logo");
+  assert.match(deckFn, /"\.\/logo\.webp"/, "the only image remains the owner logo");
   assert.doesNotMatch(deckFn, /DECK_PALETTE|DECK_LAYOUT|DECK_WEAR|paintWaxOverlays/);
   assert.doesNotMatch(deckFn, /logo\.png|logo\.jpg|\.svg"|TextureLoader|normalMap|roughnessMap/);
   assert.doesNotMatch(scene, /new THREE\.TextureLoader\(/);

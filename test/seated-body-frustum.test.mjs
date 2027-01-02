@@ -269,7 +269,7 @@ test("one complete human body is mounted and hides the own head; camera reads th
   assert.match(sceneSrc, /humanBody\.setPose\(bodyPose\);/);
   assert.match(sceneSrc, /solveBodyPose\(bodyPose, legSitS, popUpS,/);
   // Camera = posed skeleton eye anchor (no independent eye-height literals).
-  assert.match(sceneSrc, /const camWorld = boardFramePoint\(bodyPose\.eye, yaw, seatPitch\);/);
+  assert.match(sceneSrc, /const camWorld = boardFramePointFull\(bodyPose\.eye, yaw, boardPitchTotal, boardRollTotal\);/);
   for (const legacy of [
     /const proneY\b/,
     /const proneZ\b/,

@@ -55,6 +55,18 @@ export interface LocomotionState {
   armRate: number;
   /** Thrust multiplier from the stroke curve (0 when not manually paddling). */
   propulsion: number;
+  /**
+   * Arm-first paddle drive chain (2027-01-02): the player's drag drives the
+   * ARM stroke first (cadence/phase above, immediate); the stroke's thrust
+   * then travels through a transport delay (`driveStage`: fast lag ~
+   * PADDLE_DELAY_TAU) and a low-pass integrator (`driveThrust`:
+   * PADDLE_INTEGRATE_TAU) before it becomes the board's target speed. Same
+   * for the lateral steering force (`steerStage` -> `steerDrive`).
+   */
+  driveStage: number;
+  driveThrust: number;
+  steerStage: number;
+  steerDrive: number;
   /** Set when the turn reaches its target this step (edge-disconnect signal). */
   turnCompleted: boolean;
 }
@@ -99,10 +111,28 @@ export interface LocomotionStepInput {
   turnBack?: boolean;
   /** Committed turn: keeps the full turn rate even after the pointer is released. */
   turnCommitted?: boolean;
+  /**
+   * Direct arm stroke throttle (0..1.15) from the raw drag input. When
+   * present, the ARM cadence/phase follow THIS immediately (hands move first);
+   * the board's thrust amplitude still uses the smoothed intent throttle and
+   * then the drive delay + low-pass integration. Omitted: intent.forward
+   * drives the cadence (keeps the pure movement-layer contract).
+   */
+  armThrottle?: number | undefined;
 }
 
 export const ACCEL_TAU = 1.25; // s, progressive paddle acceleration
 export const GLIDE_TAU = 2.0; // s, natural coasting deceleration
+/**
+ * Arm-first thrust chain: the stroke force (hands) acts first; the board
+ * receives it only after a transport delay stage and a low-pass integrator,
+ * so the hands visibly lead and the board starts moving late and smoothly.
+ * Both stages are first-order, exact in dt, unit DC gain (cruise unchanged).
+ */
+export const PADDLE_DELAY_TAU = 0.12; // s, transport delay stage (arms -> water)
+export const PADDLE_INTEGRATE_TAU = 0.42; // s, low-pass integration (water -> board)
+export const STEER_DELAY_TAU = 0.14; // s, lateral stroke force transport delay
+export const STEER_INTEGRATE_TAU = 0.48; // s, lateral stroke force integration
 export const YAW_TAU = 0.42; // s, board heading follows intent by inertia
 export const YAW_RELEASE_TAU = 0.18; // s, interrupt settles heading smoothly
 export const YAW_RELEASE_TARGET_TAU = 0.12; // s, target rate eases to zero on release
@@ -166,6 +196,10 @@ export function createLocomotion(): LocomotionState {
     strokeRate: 0,
     armRate: 0,
     propulsion: 0,
+    driveStage: 0,
+    driveThrust: 0,
+    steerStage: 0,
+    steerDrive: 0,
     turnCompleted: false,
   };
 }
@@ -180,6 +214,9 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   let targetSpeed = 0;
   // Manual paddle throttle (0 = no arm stroke this step).
   let paddleThrottle = 0;
+  // Manual paddle modes route through the arm-first thrust chain.
+  let manualDrive = false;
+  let manualScale = 1;
 
   if (assist) {
     targetSpeed = Math.max(0, assist.targetSpeed);
@@ -197,12 +234,13 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     );
   } else if (mode === "PADDLE") {
     paddleThrottle = clamp(intent.forward, 0, 1.15);
-    targetSpeed = paddleSpeed * paddleThrottle;
+    manualDrive = true;
+    manualScale = 1;
   } else if (mode === "POSITIONING") {
     // Diagonal paddle: forward component plus lateral steering by inertia.
     paddleThrottle = Math.min(1, Math.max(0, intent.forward) + 0.4 * Math.abs(intent.lateral));
-    targetSpeed = paddleSpeed * 0.85 * paddleThrottle;
-    targetYawRate = intent.lateral * maxTurn * 0.65;
+    manualDrive = true;
+    manualScale = 0.85;
   } else if (mode === "TURNING") {
     // Critically damped approach to the turn target: decelerates smoothly as
     // it arrives, so completion never snaps yaw or zeroes the rate abruptly.
@@ -230,20 +268,40 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
   // whenever the arms stop, so resuming continues the cycle seamlessly.
   // Assist drives (chase / riding / auto paddle) and wave drive are
   // prescribed whole-board drives, not arm strokes, so they stay unmodulated.
+  // ARM-FIRST CHAIN (owner feedback 2027-01-02): the drag input drives the
+  // arm stroke cadence/phase immediately (armThrottle = raw drag when given);
+  // the stroke power then goes through a transport delay + low-pass
+  // integrator before it becomes the board's target speed / steering. The
+  // arms are never gated by the board's speed or the smoothed intent.
+  const armCmd = clamp(input.armThrottle ?? paddleThrottle, 0, 1.15);
   let strokePhase = prev.strokePhase;
   let strokeRate = 0;
   let propulsion = 0;
-  if (paddleThrottle > 0) {
-    strokeRate = strokeCadence(paddleThrottle);
+  if (armCmd > 0) {
+    strokeRate = strokeCadence(armCmd);
     strokePhase = (strokePhase + dt * strokeRate) % 1;
     propulsion = strokePropulsion(strokePhase);
-    targetSpeed *= propulsion;
+  }
+  // Stroke power (arm amplitude x pull curve) at the indicative throttle.
+  const rawThrust = manualDrive && paddleThrottle > 0 && armCmd > 0 ? paddleThrottle * propulsion : 0;
+  const rawSteer = mode === "POSITIONING" ? intent.lateral * 0.65 : 0;
+  const kDelay = 1 - Math.exp(-dt / PADDLE_DELAY_TAU);
+  const kInteg = 1 - Math.exp(-dt / PADDLE_INTEGRATE_TAU);
+  const driveStage = prev.driveStage + (rawThrust - prev.driveStage) * kDelay;
+  const driveThrust = prev.driveThrust + (driveStage - prev.driveThrust) * kInteg;
+  const kSteerDelay = 1 - Math.exp(-dt / STEER_DELAY_TAU);
+  const kSteerInteg = 1 - Math.exp(-dt / STEER_INTEGRATE_TAU);
+  const steerStage = prev.steerStage + (rawSteer - prev.steerStage) * kSteerDelay;
+  const steerDrive = prev.steerDrive + (steerStage - prev.steerDrive) * kSteerInteg;
+  if (manualDrive) {
+    targetSpeed = paddleSpeed * manualScale * driveThrust;
+    if (mode === "POSITIONING") targetYawRate = steerDrive * maxTurn;
   }
   // Arm animation cadence command (AGENTS.md "Camera/arm decoupling +
   // gimbal"): while manually paddling it IS the input cadence above; an
   // assist may prescribe its own cadence (auto-chase hard paddle). The
   // board's speed / acceleration / inertia never enter this value.
-  const armRate = paddleThrottle > 0 ? strokeRate : assist ? (assist.armRate ?? 0) : 0;
+  const armRate = armCmd > 0 ? strokeRate : assist ? (assist.armRate ?? 0) : 0;
 
   // Wave propulsion carries the board once the catch window is active
   // (including the auto catch-paddle, which uses an assist drive).
@@ -329,6 +387,10 @@ export function stepLocomotion(prev: LocomotionState, input: LocomotionStepInput
     strokeRate,
     armRate,
     propulsion,
+    driveStage,
+    driveThrust,
+    steerStage,
+    steerDrive,
     turnCompleted,
   };
 }

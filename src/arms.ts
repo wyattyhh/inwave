@@ -1085,6 +1085,7 @@ export function poseArmAndHand(
   sit = 0,
   wave = 0,
   wavePhase = 0,
+  stabilizer: THREE.Matrix4 | null = null,
 ): void {
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
   const standS = THREE.MathUtils.smoothstep(popUp, STAND_POP_LO, STAND_POP_HI);
@@ -1120,6 +1121,12 @@ export function poseArmAndHand(
       rig.bones[i]!.matrix.copy(mMirrorTmp);
     }
   }
+  // Standing vestibular stabilization (src/standing-stability.ts): the arm
+  // rigs share the standing skeleton's shoulders, so they receive the same
+  // rigid board-local transform the stabilized torso does.
+  if (stabilizer) {
+    for (const bone of rig.bones) bone.matrix.premultiply(stabilizer);
+  }
   for (const bone of rig.bones) bone.matrixWorldNeedsUpdate = true;
 
   const side = rig.side;
@@ -1128,12 +1135,20 @@ export function poseArmAndHand(
     const tip = canonTips[k]!;
     rig.fingerBaseLocal[k]!.set(base.x * side, base.y, base.z);
     rig.fingerTipLocal[k]!.set(tip.x * side, tip.y, tip.z);
+    if (stabilizer) {
+      rig.fingerBaseLocal[k]!.applyMatrix4(stabilizer);
+      rig.fingerTipLocal[k]!.applyMatrix4(stabilizer);
+    }
     rig.fingerBaseWorld[k]!.copy(rig.fingerBaseLocal[k]!).applyMatrix4(boardGroup.matrixWorld);
     rig.fingerTipWorld[k]!.copy(rig.fingerTipLocal[k]!).applyMatrix4(boardGroup.matrixWorld);
   }
-  vTmp.set(canonPalm.x * side, canonPalm.y, canonPalm.z).applyMatrix4(boardGroup.matrixWorld);
+  vTmp.set(canonPalm.x * side, canonPalm.y, canonPalm.z);
+  if (stabilizer) vTmp.applyMatrix4(stabilizer);
+  vTmp.applyMatrix4(boardGroup.matrixWorld);
   rig.palmCenterWorld.copy(vTmp);
-  rig.wristWorld.set(vW.x * side, vW.y, vW.z).applyMatrix4(boardGroup.matrixWorld);
+  rig.wristWorld.set(vW.x * side, vW.y, vW.z);
+  if (stabilizer) rig.wristWorld.applyMatrix4(stabilizer);
+  rig.wristWorld.applyMatrix4(boardGroup.matrixWorld);
 
   for (const tr of rig.trail) tr.age += dt;
   const palmAboveWorld = rig.palmCenterWorld.y - waterY(rig.palmCenterWorld.x, rig.palmCenterWorld.z);

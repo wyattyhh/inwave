@@ -701,9 +701,14 @@ test("look: prone LINEUP / PADDLE steering and gaze are unchanged by lookSensiti
     t += DT;
   }
   assert.equal(state.mode, "POSITIONING");
-  // Baseline (before this lane) and after: a 1 s lateral 160 px prone drag
-  // turns the board +0.3145 rad off shore (-2.8271 / PI + 0.3145).
-  assert.ok(Math.abs(wrapAngle(state.locomotion.yaw - SHORE_YAW) - 0.3145) < 0.002, "prone lateral steer unchanged");
+  // Documented baseline: a 1 s lateral 160 px prone drag turns the board
+  // +0.0921 rad off shore. (Before the 2027-01-02 arm-first input chain the
+  // same drag gave +0.3145 rad with zero stroke-force lag; the steering force
+  // now travels through the same transport delay + low-pass integrator as
+  // forward thrust, so the 1 s angle is smaller while the steering invariant —
+  // lookSensitivity-independent, turns toward the drag, glance stays 0 — is
+  // unchanged and the board keeps turning after 1 s.)
+  assert.ok(Math.abs(wrapAngle(state.locomotion.yaw - SHORE_YAW) - 0.0921) < 0.002, "prone lateral steer unchanged");
   assert.equal(state.pose.glanceYaw, 0);
 });
 

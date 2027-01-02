@@ -1026,6 +1026,71 @@ export function boardFramePoint(
   };
 }
 
+/**
+ * Turn the posed head skeleton to the camera yaw and rebuild the eye anchor
+ * from the turned head frame. The head can rotate (gaze / glance / turning
+ * clear / riding frame) but the camera position stays exactly the eye anchor:
+ * headCenter is unchanged, headForward yaws about the board-local up axis by
+ * the world yaw difference, and eye = headCenter + headForward*EYE_OFFSET.forward
+ * + headUp*EYE_OFFSET.up. Returns the world-matching local head yaw.
+ */
+export function syncHeadEyeToYaw(
+  pose: Pick<FullBodyPose, "headCenter" | "headUp" | "headForward" | "eye">,
+  boardYaw: number,
+  camYaw: number,
+): number {
+  let d = (camYaw - boardYaw) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  const c = Math.cos(-d);
+  const s = Math.sin(-d);
+  const fx = pose.headForward.x * c + pose.headForward.z * s;
+  const fy = pose.headForward.y;
+  const fz = -pose.headForward.x * s + pose.headForward.z * c;
+  const fl = Math.hypot(fx, fy, fz) || 1;
+  pose.headForward.x = fx / fl;
+  pose.headForward.y = fy / fl;
+  pose.headForward.z = fz / fl;
+  pose.eye.x =
+    pose.headCenter.x + pose.headForward.x * EYE_OFFSET.forward + pose.headUp.x * EYE_OFFSET.up;
+  pose.eye.y =
+    pose.headCenter.y + pose.headForward.y * EYE_OFFSET.forward + pose.headUp.y * EYE_OFFSET.up;
+  pose.eye.z =
+    pose.headCenter.z + pose.headForward.z * EYE_OFFSET.forward + pose.headUp.z * EYE_OFFSET.up;
+  return d;
+}
+
+/**
+ * Exact board transform of a board-local point: the same YXZ rotation the
+ * scene applies to boardGroup (rotation.set(pitch, -yaw, roll, "YXZ")), i.e.
+ * world = Ry(-yaw) * Rx(pitch) * Rz(roll) * local. Used for the first-person
+ * camera so it sits exactly on the head mesh's eye anchor in every state
+ * (seated pivot, roll, carve lean), not an approximation that ignores roll.
+ */
+export function boardFramePointFull(
+  local: Vec3Like,
+  yaw: number,
+  pitch: number,
+  roll: number,
+): Vec3Like {
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  const x2 = local.x * cr - local.y * sr;
+  const y2 = local.x * sr + local.y * cr;
+  const z2 = local.z;
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const y1 = y2 * cp - z2 * sp;
+  const z1 = y2 * sp + z2 * cp;
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  return {
+    x: x2 * cy - z1 * sy,
+    y: y1,
+    z: x2 * sy + z1 * cy,
+  };
+}
+
 /** World look direction for a world yaw/down-positive pitch in the board pitch frame. */
 export function boardFrameLook(
   yaw: number,

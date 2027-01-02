@@ -1,20 +1,21 @@
 // Arm naturalness assertions (src/arm-stroke.ts) — owner feedback 2027-01-02:
-// "手臂动作解耦不太自然，继续优化". Structural decoupling from board speed
-// stays (see arm-stroke.test.mjs); these tests pin the natural motion dynamics
-// with measured thresholds from the baseline -> after comparison:
+// "手臂动作解耦不太自然，继续优化", then phone playtest 2027-01-02
+// "手臂解耦: 手部动作先行, 板才慢慢开始位移": hands must lead the board, so the
+// onset/rise were sped up (cadenceTau 0.045, blendTau 0.06) while keeping the
+// critically damped, no-snap, dt-exact character. Structural decoupling from
+// board speed stays (see arm-stroke.test.mjs). Measured on this tree:
 //
-//   channel                         baseline (old)     after (new)
-//   cadence step 0.70->1.25         0.55 cyc/s snap    0.061 cyc/s max/frame
-//   max phase ang. accel @60Hz      207.35 rad/s^2     22.97 rad/s^2
-//   max phase ang. accel @30/60/120 103.7/207/415      22.60/23.0/23.1
-//   start-from-rest 50% cadence     16.7 ms (snap)     133 ms (tanh-free
-//                                                      critically damped)
-//   start-from-rest 50% blend       167 ms             150 ms
-//   stop: phase coast after stop    0 cycles           0.25 cycles
-//   stop: max ang. decel @60Hz      471.24 rad/s^2     41.01 rad/s^2
-//   CHASE->RIDING cadence snap      1.25 cyc/s         0.109 cyc/s max/frame
-//   one-sided drift offset error    0.20 (stuck)       0.065 -> 0.005 in 6 s
-//   dt spread 30/60/120 (step)      2.7e-15            9.4e-16 (analytic)
+//   channel                         old baseline      now (arm-first)
+//   cadence step 0.70->1.25         0.55 cyc/s snap   0.094 cyc/s max/frame
+//   max phase ang. accel @60Hz      207.35 rad/s^2    35.42 rad/s^2
+//   max phase ang. accel @30/60/120 103.7/207/415     32.34/35.42/35.73
+//   start-from-rest 50% cadence     16.7 ms (snap)    83 ms (critically damped)
+//   start-from-rest 50% blend       167 ms            50 ms
+//   stop: phase coast after stop    0 cycles          0.25 cycles
+//   stop: max ang. decel @60Hz      471.24 rad/s^2    28.83 rad/s^2
+//   CHASE->RIDING cadence snap      1.25 cyc/s        0.076 cyc/s max/frame
+//   one-sided drift offset error    0.20 (stuck)      0.065 -> 0.005 in 6 s
+//   dt spread 30/60/120 (step)      2.7e-15           1e-16 (analytic)
 //
 // Thresholds leave margin around the measured values; they are not tuned to
 // the last digit, just tight enough to reject the old metronome behavior.
@@ -107,8 +108,8 @@ test("cadence step change accelerates smoothly and settles to the command (no me
   });
   const s = angleAccelStats(frames);
   // Old code snapped the whole 0.55 cycles/s step in one frame.
-  assert.ok(s.maxStep <= 0.08, `per-frame cadence change ${s.maxStep.toFixed(4)} <= 0.08 cycles/s`);
-  assert.ok(s.maxAngAccel <= 60, `max phase angular accel ${s.maxAngAccel.toFixed(2)} <= 60 rad/s^2 (baseline 207)`);
+  assert.ok(s.maxStep <= 0.12, `per-frame cadence change ${s.maxStep.toFixed(4)} <= 0.12 cycles/s`);
+  assert.ok(s.maxAngAccel <= 50, `max phase angular accel ${s.maxAngAccel.toFixed(2)} <= 50 rad/s^2 (old snap 207)`);
   assert.ok(s.minCadence >= -1e-9, "cadence never negative");
 
   // Step response: visible start within ~0.15 s, settled within ~0.3 s.
@@ -116,9 +117,9 @@ test("cadence step change accelerates smoothly and settles to the command (no me
   const t50 = timeTo(frames, 2.0, rightRate, lvl(0.5));
   const t90 = timeTo(frames, 2.0, rightRate, lvl(0.9));
   const t95 = timeTo(frames, 2.0, rightRate, lvl(0.95));
-  assert.ok(t50 <= 160, `50% of step at ${t50.toFixed(1)} ms <= 160 ms`);
-  assert.ok(t90 <= 330, `90% of step at ${t90.toFixed(1)} ms <= 330 ms`);
-  assert.ok(t95 <= 390, `95% of step at ${t95.toFixed(1)} ms <= 390 ms`);
+  assert.ok(t50 <= 110, `50% of step at ${t50.toFixed(1)} ms <= 110 ms`);
+  assert.ok(t90 <= 250, `90% of step at ${t90.toFixed(1)} ms <= 250 ms`);
+  assert.ok(t95 <= 300, `95% of step at ${t95.toFixed(1)} ms <= 300 ms`);
   assert.ok(t50 >= 60, `not instant: 50% of step at ${t50.toFixed(1)} ms >= 60 ms`);
 
   // Monotone rise (critically damped, no overshoot), settled at the command.
@@ -141,23 +142,23 @@ test("start from rest eases in: phase advances gently while amplitude rises (res
   );
   const first = frames.find((f) => f.t0 >= 0.5 - 1e-9);
   assert.ok(first.cur.right.rate > 0, "arms start moving on the first frame (responsive)");
-  assert.ok(first.cur.right.rate < 0.05, `first-frame cadence ${first.cur.right.rate.toFixed(4)} < 0.05 (eased)`);
-  assert.ok(first.cur.right.blend > 0 && first.cur.right.blend < 0.15, "blend eases in from rest");
+  assert.ok(first.cur.right.rate < 0.10, `first-frame cadence ${first.cur.right.rate.toFixed(4)} < 0.10 (eased, not a snap)`);
+  assert.ok(first.cur.right.blend > 0 && first.cur.right.blend < 0.30, "blend eases in from rest");
 
   const t50 = timeTo(frames, 0.5, rightRate, 0.5 * 1.25);
   const t90 = timeTo(frames, 0.5, rightRate, 0.9 * 1.25);
   const t95 = timeTo(frames, 0.5, rightRate, 0.95 * 1.25);
-  assert.ok(t50 <= 170, `50% cadence at ${t50.toFixed(1)} ms <= 170 ms`);
-  assert.ok(t90 <= 330, `90% cadence at ${t90.toFixed(1)} ms <= 330 ms`);
-  assert.ok(t95 <= 390, `95% cadence at ${t95.toFixed(1)} ms <= 390 ms`);
+  assert.ok(t50 <= 110, `50% cadence at ${t50.toFixed(1)} ms <= 110 ms`);
+  assert.ok(t90 <= 250, `90% cadence at ${t90.toFixed(1)} ms <= 250 ms`);
+  assert.ok(t95 <= 300, `95% cadence at ${t95.toFixed(1)} ms <= 300 ms`);
 
-  // Blend rise: responsive (~150 ms to half) and graceful (~600 ms to 95%).
+  // Blend rise: faster now (hands lead the board): ~50 ms to half, ~180 ms to 95%.
   const b50 = timeTo(frames, 0.5, rightBlend, 0.5);
   const b90 = timeTo(frames, 0.5, rightBlend, 0.9);
   const b95 = timeTo(frames, 0.5, rightBlend, 0.95);
-  assert.ok(b50 <= 200, `50% blend at ${b50.toFixed(1)} ms <= 200 ms`);
-  assert.ok(b90 <= 550, `90% blend at ${b90.toFixed(1)} ms <= 550 ms`);
-  assert.ok(b95 <= 700, `95% blend at ${b95.toFixed(1)} ms <= 700 ms`);
+  assert.ok(b50 <= 120, `50% blend at ${b50.toFixed(1)} ms <= 120 ms`);
+  assert.ok(b90 <= 250, `90% blend at ${b90.toFixed(1)} ms <= 250 ms`);
+  assert.ok(b95 <= 320, `95% blend at ${b95.toFixed(1)} ms <= 320 ms`);
   let prevBlend = 0;
   for (const f of frames) {
     if (f.t0 < 0.5 - 1e-9) continue;
@@ -237,12 +238,12 @@ test("resume after stop continues from the settled phase and ramps back up smoot
     Math.abs(wrapHalf(resume.cur.right.phase - resume.prev.right.phase)) <= 0.01,
     "phase continues from the settled phase (no resume jump)",
   );
-  assert.ok(resume.cur.right.rate < 0.05, "cadence restarts from rest, not the old command");
+  assert.ok(resume.cur.right.rate < 0.10, "cadence restarts from rest, not the old command");
   const s = angleAccelStats(frames.filter((f) => f.t0 >= 2.5 - 1e-9));
-  assert.ok(s.maxStep <= 0.13, `per-frame cadence change ${s.maxStep.toFixed(4)} <= 0.13 cycles/s on resume`);
-  assert.ok(s.maxAngAccel <= 60, `max ang accel ${s.maxAngAccel.toFixed(2)} <= 60 rad/s^2 on resume`);
+  assert.ok(s.maxStep <= 0.20, `per-frame cadence change ${s.maxStep.toFixed(4)} <= 0.20 cycles/s on resume`);
+  assert.ok(s.maxAngAccel <= 80, `max ang accel ${s.maxAngAccel.toFixed(2)} <= 80 rad/s^2 on resume`);
   const t50 = timeTo(frames, 2.5, rightRate, 0.5 * 1.25);
-  assert.ok(t50 <= 170, `resume 50% cadence at ${t50.toFixed(1)} ms <= 170 ms`);
+  assert.ok(t50 <= 120, `resume 50% cadence at ${t50.toFixed(1)} ms <= 120 ms`);
   assert.ok(Math.abs(advanceBetween(frames, 4.5, 5.0) / 0.5 - 1.25) <= 1e-3, "settles back to full cadence");
 });
 
@@ -307,8 +308,8 @@ test("dt correctness: 30/60/120 Hz agree and frame-rate spikes disappear", () =>
   // Old code: 103.7 / 207.4 / 414.7 rad/s^2 — a 4x frame-rate-dependent spike.
   const maxA = Math.max(accels[30], accels[60], accels[120]);
   const minA = Math.min(accels[30], accels[60], accels[120]);
-  assert.ok(maxA <= 60, `max angular accel ${maxA.toFixed(2)} <= 60 rad/s^2`);
-  assert.ok(maxA / minA <= 1.1, `angular accel frame-rate consistency ${minA.toFixed(2)}..${maxA.toFixed(2)} rad/s^2`);
+  assert.ok(maxA <= 50, `max angular accel ${maxA.toFixed(2)} <= 50 rad/s^2`);
+  assert.ok(maxA / minA <= 1.15, `angular accel frame-rate consistency ${minA.toFixed(2)}..${maxA.toFixed(2)} rad/s^2`);
 
   // Alternation coupling at fixed 30/60/120 Hz over 6 s.
   const couple = {};

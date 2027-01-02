@@ -519,10 +519,12 @@ test("after the kick-out the prone rider stays put until the player paddles back
   );
   assert.equal(state.paddleBack?.active ?? false, false, "no automatic paddle-back");
 
-  // Manual paddle: a forward drag strokes the prone surfer away.
+  // Manual paddle: a forward drag strokes the prone surfer away. The arm-first
+  // chain (2027-01-02) puts a transport delay + low-pass integrator between the
+  // stroke and the board, so allow 3 s for the same > 0.8 m displacement.
   const px = state.locomotion.x;
   const pz = state.locomotion.z;
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 180; i++) {
     state = stepSurfer(state, up(), DT, t, sim.field, DEFAULT_PARAMS).state;
     t += DT;
   }

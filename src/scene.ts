@@ -347,6 +347,12 @@ void main() {
   // breaking lip that makes the peel direction legible. Accumulated per
   // wave (smooth max), never taken from a per-pixel argmax.
   float frontSeam = 0.0;
+  // Crest spray (wb-crest-spray): smooth-max accumulators for the fine mist
+  // band and droplet grain thrown off the peel front (see iwCrestSpray in
+  // render/wave-glsl.ts). Smooth max so overlapping waves never tear the
+  // mist between neighbouring pixels.
+  float crestSprayMist = 0.0;
+  float crestSprayDrop = 0.0;
   // Foam texture coordinates, weighted by how much foam each wave
   // contributes here. A per-pixel argmax over the active waves tore the
   // whitewater into patches wherever two waves tied, so the texture
@@ -412,6 +418,16 @@ void main() {
     float bf = inf.y / 0.85;
     float seam = exp(-bf * bf) * clamp(sw.w + inf.w, 0.0, 1.0) * (1.0 - sw.z);
     frontSeam = smax(frontSeam, seam * vis, 0.10);
+    // Crest spray (wb-crest-spray): fine mist + droplets riding just ahead
+    // of this wave's peel front. Gated by the same alive state as the lip
+    // plus the break age ramp (no spray before the lip actually pitches);
+    // strength rises with face steepness (core.w) and peel speed (peel.z)
+    // inside iwCrestSpray.
+    float sprayAlive = alive * smoothstepGlsl(0.0, 1.2, uTime - misc.y);
+    vec2 sprayIn = iwCrestSpray(inf.y, along, core.w, peel.z, sprayAlive,
+      vWorld.xz, uTime, pixelWorld, vViewDist, nightAmt, lowSunAmt);
+    crestSprayMist = smax(crestSprayMist, sprayIn.x, 0.10);
+    crestSprayDrop = smax(crestSprayDrop, sprayIn.y, 0.06);
 
     // Foam frame: weighted means, never an argmax.
     float fw = sw.z;
@@ -739,6 +755,21 @@ void main() {
   float crestGrain = clamp(0.5 + (cf3 - 0.5) * 1.0 + (cf4 - 0.5) * 0.9, 0.0, 1.0);
   vec3 crestTint = mix(uFoam * 0.90, uFoam, mix(0.55, crestGrain, lodHi));
   col = mix(col, crestTint, crestTotal);
+
+  // Crest spray compositing (wb-crest-spray): the mist band rides just ahead
+  // of the peel front on the clean face, so it stays translucent and OFF the
+  // whitewater body - gated by (1 - foamAlpha) and the camera-in-foam guard
+  // it can never stack on the foam sheet or white out the frame, and its
+  // alpha caps keep the peel front legible through it. Night pulls the mist
+  // down to a cool, faint moonlit veil; a low sun adds a faint warm cast.
+  float sprayGate = (1.0 - foamAlpha) * (1.0 - 0.85 * camInFoam);
+  crestSprayMist *= sprayGate;
+  crestSprayDrop *= sprayGate;
+  vec3 sprayMistTone = mix(uFoam * 0.84, uFoam * vec3(0.38, 0.47, 0.66), nightAmt);
+  sprayMistTone = mix(sprayMistTone, sprayMistTone * vec3(1.12, 1.00, 0.82), lowSunAmt * 0.5);
+  vec3 sprayDropTone = mix(uFoam * 0.98, uFoam * vec3(0.42, 0.52, 0.74), nightAmt);
+  col = mix(col, sprayMistTone, crestSprayMist);
+  col = mix(col, sprayDropTone, crestSprayDrop);
 
   // Intersection foam where the sea meets the board waterline: follows the
   // board's world position and heading; 2.34m long, half-width 0.28m, broken

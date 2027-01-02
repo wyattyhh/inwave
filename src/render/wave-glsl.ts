@@ -775,6 +775,58 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   return vec4(foamAlpha, openHole, litRaw, fleckMix);
 }
 
+// Crest spray mist (wb-crest-spray, display-only, parity-exempt): the fine
+// wind-torn mist band plus a sparse droplet grain thrown off the peeling
+// crest front - the puff a pitching lip throws that the flat crest ridge
+// alone never showed. Strength rises with the wave's face steepness and its
+// peel speed (fast, critical sections throw hardest); the whole layer
+// auto-dims under moonlight. Every input arrives as a parameter so it
+// evaluates standalone in shader-parameter tests.
+//
+// Defaults are shipped constants (this slice does not add ?tune params):
+// the band hugs the front (roughly 3.2 m ahead .. 1.6 m behind), the mist
+// patch gate stays high enough that the band reads as torn haze rather than
+// a painted stripe, and the droplet grain is always masked by the mist band
+// (never free speckle on open water), so the layer cannot turn into snow.
+// Returns vec2(mistAlpha, dropletAlpha), both capped (<= 0.34 / 0.16) so
+// the peel front stays legible through the spray.
+vec2 iwCrestSpray(float behindFront, float along, float steep, float peelSpd,
+                  float alive, vec2 worldXZ, float t,
+                  float pixelWorld, float viewDist,
+                  float nightAmt, float lowSunAmt) {
+  if (alive < 0.004) return vec2(0.0);
+  // Energy: steepness drives most of it; a fast peel throws the lip harder
+  // than a slow mushy one (0.6 m/s barely lifts, ~3 m/s is full spray).
+  float spdN = smoothstep(0.6, 3.0, peelSpd);
+  float energy = (0.30 + 0.70 * clamp(steep, 0.0, 1.0)) * (0.35 + 0.65 * spdN);
+  if (energy < 0.02) return vec2(0.0);
+  // Band around the peel front: strongest in the half metre right ahead of
+  // the lip, torn open along the shoulder, gone behind the whitewater body.
+  float band = smoothstep(-3.2, -0.5, behindFront) * (1.0 - smoothstep(0.0, 1.6, behindFront));
+  // Torn mist patches, stretched along the crest and advected shoreward
+  // relative to the front (the -t terms): drifting haze, not a painted band.
+  float mistN = iwSceneNoise2(vec2(along * 0.30 + 3.7, behindFront * 0.55 - t * 0.5)) * 0.60 +
+    iwSceneNoise2(vec2(along * 0.95 - 1.3, behindFront * 1.25 + t * 0.22)) * 0.40;
+  float mist = band * energy * smoothstep(0.34, 0.66, mistN + 0.18 * band);
+  // Slow world-space drift so the haze breathes instead of scrolling rigidly.
+  float drift = iwSceneNoise2(vec2(worldXZ.x * 0.21 - t * 0.33, worldXZ.y * 0.27 + t * 0.26));
+  mist *= 0.62 + 0.48 * drift;
+  // Sparse droplet grain torn off the freshest mist: high-frequency, always
+  // masked by the mist band, LOD-faded like the whitewater flecks so it can
+  // never alias into a snow field at distance.
+  float lodHi = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 3.4);
+  float lodFle = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 7.6);
+  float dN = iwSceneNoise2(vec2(along * 2.6 + t * 1.3, behindFront * 2.4 - t * 2.1)) * 0.55 +
+    iwSceneNoise2(vec2(along * 5.6 - t * 1.7, behindFront * 5.0 + t * 1.1)) * 0.45 * lodFle;
+  float drop = smoothstep(0.64, 0.72, dN + 0.12 * mist + 0.06 * energy) * mist * lodHi;
+  // Far mist dissolves into the sea haze instead of striping the horizon;
+  // night auto-dims the whole layer to a faint moonlit veil.
+  float farFade = mix(1.0, 0.30, smoothstep(70.0, 180.0, viewDist));
+  float nightDim = mix(1.0, 0.50, clamp(nightAmt, 0.0, 1.0));
+  float k = farFade * nightDim;
+  return vec2(clamp(mist, 0.0, 0.34) * k, clamp(drop, 0.0, 0.16) * k);
+}
+
 // Foam patch texture (display-only): gentle large-scale tonal variation in
 // the older whitewater interior. The previous gate carved full dark-water
 // gaps that read as black holes / disconnected patchwork on the wave face;

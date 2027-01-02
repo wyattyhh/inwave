@@ -1136,7 +1136,20 @@ export function forecastToParams(f: SurfForecast, base: Params = DEFAULT_PARAMS)
 // Analytic surface sampling (mirrored by src/render/wave-glsl.ts)
 // ---------------------------------------------------------------------------
 
-function zeroSample(): WaveSample {
+function zeroSample(out?: WaveSample): WaveSample {
+  if (out) {
+    out.height = 0;
+    out.steepness = 0;
+    out.foam = 0;
+    out.face = 0;
+    out.crest = 0;
+    out.foamAge = 0;
+    out.behindFront = 0;
+    out.envelope = 0;
+    out.core = 0;
+    out.broken = 0;
+    return out;
+  }
   return {
     height: 0,
     steepness: 0,
@@ -1167,17 +1180,21 @@ function zeroSample(): WaveSample {
  * peel front and keeps depth monotone along the crest, so no interior minimum
  * (saddle) can arise from summed envelope factors.
  */
-export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample {
+export function sampleWave(w: Wave, x: number, z: number, t: number, out?: WaveSample): WaveSample {
+  // `out` lets hot callers (scene board/body height probes, 20+ queries per
+  // frame) reuse one scratch object; the returned values are identical, only
+  // the allocation is skipped. No `out` -> fresh object, as before.
+  const result: WaveSample = out ?? ({} as WaveSample);
   const s = WAVE_SHAPE;
   const r = REEF;
   const c = waveSpeed(w);
   const wavelength = c * w.period;
   const crestZ = c * (t - w.arrival);
   const d = z - crestZ;
-  if (Math.abs(d) >= wavelength * s.truncRatio) return zeroSample();
+  if (Math.abs(d) >= wavelength * s.truncRatio) return zeroSample(result);
   const formStart = w.breakStart - LIFECYCLE.formLead;
   const lifeStart = formStart - LIFECYCLE.approachLead;
-  if (t < lifeStart || t > w.endTime) return zeroSample();
+  if (t < lifeStart || t > w.endTime) return zeroSample(result);
 
   const peelSpeed = Math.max(w.peelSpeed, 0.05);
   const along = w.peelDir * (x - w.peakX);
@@ -1329,18 +1346,17 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
 
   const visibility =
     waveVisibilityFade(crestZ, w) * waveTruncationFade(d, wavelength) * (w.capFade ?? 1);
-  return {
-    height: height * visibility,
-    steepness: steepness * visibility,
-    foam: foam * visibility,
-    face: face * visibility,
-    crest: crest * visibility,
-    foamAge,
-    behindFront,
-    envelope: ratio,
-    core: ks,
-    broken,
-  };
+  result.height = height * visibility;
+  result.steepness = steepness * visibility;
+  result.foam = foam * visibility;
+  result.face = face * visibility;
+  result.crest = crest * visibility;
+  result.foamAge = foamAge;
+  result.behindFront = behindFront;
+  result.envelope = ratio;
+  result.core = ks;
+  result.broken = broken;
+  return result;
 }
 export interface FieldSample {
   height: number;
@@ -1952,9 +1968,29 @@ export class WaveField {
   private capWeights = new Map<string, number>();
   private capPrevCandidates = new Set<string>();
   private capLastT: number | null = null;
+  /** Bumped whenever the wave stream is rebuilt (constructor / setParams change). */
+  private scheduleGeneration = 0;
+  /**
+   * Same-t memo for activeWavesAt. One rendered frame calls the field 20+
+   * times at the identical t (gameplay step + every board/body height probe),
+   * and the method is the most expensive field query (scans, sort, Set/Map).
+   * Every call with the same t recomputed identical state, so the first call
+   * computes and later same-(t, protectedId, generation) calls return the
+   * already-computed list. Callers already receive the shared listedBuf, so
+   * returning the same buffer across a frame changes nothing observable.
+   */
+  private memoT: number | null = null;
+  private memoProtectedId: string | null = null;
+  private memoGeneration = -1;
+  private memoResult: readonly Wave[] | null = null;
   /** Reused scratch buffers for activeWavesAt (no per-tick allocations). */
   private readonly activeBuf: { w: Wave; idx: number; score: number }[] = [];
   private readonly listedBuf: Wave[] = [];
+  /** Scratch sample reused by sampleHeight (never escapes the call). */
+  private readonly heightScratch: WaveSample = {
+    height: 0, steepness: 0, foam: 0, face: 0, crest: 0,
+    foamAge: 0, behindFront: 0, envelope: 0, core: 0, broken: 0,
+  };
 
   constructor(params: Params, seed: string | number = "inwave") {
     this.params = { ...params };
@@ -1972,6 +2008,9 @@ export class WaveField {
       OPENING.firstArrival,
     );
     this.waves = [];
+    this.scheduleGeneration++;
+    this.memoT = null;
+    this.memoResult = null;
   }
 
   setParams(p: Params): void {
@@ -2022,18 +2061,26 @@ export class WaveField {
    * MAX_ACTIVE_WAVES. Cap-cull fade weights prevent any wave from popping.
    */
   activeWavesAt(t: number, protectedWave?: Wave | string | null): readonly Wave[] {
-    this.ensureUntil(t + 120);
-    for (const w of this.waves) w.capFade = 1;
-    const active = this.activeBuf;
-    active.length = 0;
-    const cap = WAVE_CAP;
-    const seawardEdge = WAVE_VISIBILITY.seawardEdge;
     const protectedId =
       typeof protectedWave === "string"
         ? protectedWave
         : protectedWave
           ? protectedWave.id
           : this.protectedWaveId;
+    if (
+      this.memoT === t &&
+      this.memoGeneration === this.scheduleGeneration &&
+      this.memoProtectedId === protectedId &&
+      this.memoResult !== null
+    ) {
+      return this.memoResult;
+    }
+    this.ensureUntil(t + 120);
+    for (const w of this.waves) w.capFade = 1;
+    const active = this.activeBuf;
+    active.length = 0;
+    const cap = WAVE_CAP;
+    const seawardEdge = WAVE_VISIBILITY.seawardEdge;
     for (let i = 0; i < this.waves.length; i++) {
       const w = this.waves[i]!;
       if (t < waveStartTime(w) || t > w.endTime) continue;
@@ -2101,6 +2148,10 @@ export class WaveField {
       const db = Math.abs(waveCrestZ(b, t));
       return da - db || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     });
+    this.memoT = t;
+    this.memoProtectedId = protectedId;
+    this.memoGeneration = this.scheduleGeneration;
+    this.memoResult = listed;
     return listed;
   }
 
@@ -2129,6 +2180,22 @@ export class WaveField {
       }
     }
     return { height, steepness, foam, face, crest, foamAge, behindFront, core };
+  }
+
+  /**
+   * Height-only aggregate over the active wave list, allocation-free.
+   * The scene's board/body probes query the surface 20+ times per frame and
+   * read only `.height`; reusing one scratch WaveSample removes that GC churn
+   * without touching the sampled equation. Same height as `.sample(x, z, t).height`.
+   */
+  sampleHeight(x: number, z: number, t: number): number {
+    const active = this.activeWavesAt(t);
+    let height = 0;
+    const scratch = this.heightScratch;
+    for (const w of active) {
+      height += sampleWave(w, x, z, t, scratch).height;
+    }
+    return height;
   }
 
   /** World-fixed geometry snapshots for every active wave at time t. */

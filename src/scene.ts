@@ -79,7 +79,8 @@ import {
 } from "./board-deck.ts";
 import {
   MAX_WAVES,
-  packWaves,
+  packWavesInto,
+  packWavesScratch,
   rideFeedbackGlsl,
   seaDisplayGlsl,
   seaHeightGlsl,
@@ -1424,6 +1425,14 @@ export function createScene(
 
   const handSplashUniform = Array.from({ length: 20 }, () => new THREE.Vector4());
   const bodySplashUniform = Array.from({ length: 8 }, () => new THREE.Vector4());
+  // Per-frame scratch: the wave-uniform packing and the landmark params copy
+  // are refilled every frame; preallocating them here removes one full params
+  // spread + four Float32Array allocations per frame (GC churn on phones).
+  const wavePackScratch = packWavesScratch();
+  const landmarkParamsScratch: Params = { ...params };
+  // Camera-frame scratch vectors (refilled every frame, never retained).
+  const camLocalScratch = new THREE.Vector3();
+  const lookDirScratch = new THREE.Vector3();
   const seaUniforms = {
     uTime: { value: 0 },
     uHandSplash: { value: handSplashUniform },
@@ -2271,9 +2280,10 @@ export function createScene(
       seaUniforms.uStarAlpha.value = palette.starAlpha;
 
       // Upload the same active wave list the CPU surface queries sample, so
-      // the rendered surface and CPU queries stay identical.
-      const waves = field.activeWavesAt(t).slice(0, MAX_WAVES);
-      const packed = packWaves(waves);
+      // the rendered surface and CPU queries stay identical. packWavesInto
+      // caps at MAX_WAVES itself, so the list can be packed directly into the
+      // reusable scratch (no per-frame slice/array allocations).
+      const packed = packWavesInto(field.activeWavesAt(t), wavePackScratch);
       seaUniforms.uWaveCount.value = packed.count;
       for (let i = 0; i < MAX_WAVES; i++) {
         const o = i * 4;
@@ -2290,10 +2300,9 @@ export function createScene(
       // orientation references in every view; the dusk dissolve (driven by
       // the low-sun boost inside landmarkHazeAmount) still swallows them on
       // cue, and the ?tune landmarkHaze slider keeps its meaning.
-      landmarkField.update(palette, {
-        ...currentParams,
+      landmarkField.update(palette, Object.assign(landmarkParamsScratch, currentParams, {
         landmarkHaze: Math.min(currentParams.landmarkHaze * 0.72, 0.5),
-      });
+      }));
       // A param-key rebuild re-creates the landmark children, so re-apply the
       // island readability scale every frame (no-op unless it was reset).
       applyIslandScale();
@@ -2357,7 +2366,7 @@ export function createScene(
       seaUniforms.uBoardYaw.value = yaw;
 
       const heightAt = (x: number, z: number, atTime = t): number =>
-        seaHeight(x, z, atTime, currentParams.seaHeave) + field.sample(x, z, atTime).height * waveFade;
+        seaHeight(x, z, atTime, currentParams.seaHeave) + field.sampleHeight(x, z, atTime) * waveFade;
       const boardCos = Math.cos(yaw);
       const boardSin = Math.sin(yaw);
       const boardMode = view ? view.mode : "LINEUP";
@@ -2730,7 +2739,7 @@ export function createScene(
       const headBob = Math.sin(t * 0.7) * 0.010 * (0.35 + 0.65 * bodySit)
         + Math.sin(t * 1.13 + 1.3) * 0.004 * bodySit
         + Math.sin(t * 2.3) * 0.005 * popUpS + strokeBob;
-      const camLocal = new THREE.Vector3(
+      const camLocal = camLocalScratch.set(
         Math.sin(bodyDelta) * 0.06 +
           rideLean * RIDE_CAMERA.lateralShift * rideBlend,
         eyeY + headBob + trimShift * 0.02 * popUp,
@@ -2810,7 +2819,7 @@ export function createScene(
       let liveRideFrame: RideFrame | null = null;
       if (view && !monkeyMode && rideBlend > 0.001) {
         const rideWave = view.rideWaveId
-          ? waves.find((w) => w.id === view.rideWaveId) ?? null
+          ? field.activeWavesAt(t).find((w) => w.id === view.rideWaveId) ?? null
           : null;
         if (rideWave) {
           const camInput = {
@@ -2873,7 +2882,7 @@ export function createScene(
       camPitch -= proneFrame * 0.085 * (1 - THREE.MathUtils.smoothstep(rideBlend, 0, 1));
       const breathYaw = camYaw + Math.sin(t * 0.09) * 0.02;
       const lookVec = boardFrameLook(breathYaw, yaw, camPitch, seatPitch);
-      const lookDir = new THREE.Vector3(lookVec.x, lookVec.y, lookVec.z);
+      const lookDir = lookDirScratch.set(lookVec.x, lookVec.y, lookVec.z);
       camera.up.set(0, 1, 0);
       camera.lookAt(
         camera.position.x + lookDir.x,

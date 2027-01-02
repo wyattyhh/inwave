@@ -7,17 +7,22 @@
 //   1. Swipe = look only. A swipe never rotates the body, the board heading,
 //      the route or the velocity directly. It only moves the look direction.
 //   2. The look is proportional to the swipe distance ("划多少转多少"): double
-//      the swipe, double the look, before the documented clamp. The response
-//      is linear and dt-corrected (three equal first-order stages), so it is
-//      smooth and jitter free at 30/60/120 Hz and never overshoots. There is
-//      no fixed step size and no auto re-centre: the look stays where the
-//      player left it until the next swipe.
-//   3. The body and the route align SLOWLY toward the look. The alignment
-//      rate is derived from the board profile and the wave condition (a 7'8"
-//      funboard is slow, a shortboard is quicker, a steeper/faster wave
-//      quickens it) — never a hard constant. Every step is clamped to that
-//      rate, so a huge swipe or a frame-time spike can never snap the
-//      heading.
+//      the swipe, double the look, before the documented clamp. Sensitivity
+//      is the tunable `lookSensitivity` (rad per reference swipe width, so
+//      ?tune can change it live). The response is direct (the swipe offset
+//      is not pre-filtered) and runs through three equal tiny linear stages
+//      (lookTau): strictly homogeneous/linear, monotone, no overshoot and
+//      within 1-2 frames at 30/60/120 Hz, dt-corrected. There is no dead zone
+//      subtraction, no fixed step size and no auto re-centre: 4-8 px micro
+//      swipes turn the look proportionally and it stays where the player
+//      left it until the next swipe.
+//   3. The body and the route align toward the look at a config-derived rate
+//      that feels responsive but never snaps: the rate comes from the board
+//      profile and the wave condition (a 7'8" funboard is slow, a shortboard
+//      is quicker, a steeper/faster wave quickens it) — never a hard constant.
+//      Every step is clamped to that rate, so a huge swipe or a frame-time
+//      spike can never snap the heading; the acceleration ramp keeps the
+//      turn a smooth arc and brakes gently onto the target (no overshoot).
 //   4. The kick-out is the only turn-driven exit. It needs the route
 //      ALIGNED with the look (inside the alignment tolerance) AND the
 //      over-turn held past the exit angle for the grace window. A misaligned
@@ -36,22 +41,33 @@ import { wrapAngle } from "./state-machine.ts";
 
 export const STEERING = {
   /**
-   * Look angle gained per reference width of swipe (rad). Proportional:
-   * a swipe of n reference widths turns the look n * lookGain.
+   * Default look angle gained per reference width of swipe (rad). Proportional:
+   * a swipe of n reference widths turns the look n * lookGain. This is the
+   * fallback default; live tuning uses `params.lookSensitivity` (default 2.4,
+   * kept in sync by a test). 2.4 rad / ref width ≈ 137 deg per full reference
+   * swipe (38% of the phone portrait short side, ~148 px on a 390 px phone):
+   * a 10 px micro swipe moves ~9 deg, and the 2.0 rad kick-out exit angle
+   * needs ~0.83 reference widths (~123 px). Short enough to reach, long enough
+   * that an over-turn is deliberate.
    */
   lookGain: 2.4,
   /** Hard clamp on the look offset from the ride line (rad). */
   lookMax: 2.6,
   /**
-   * Look smoothing time constant (s). The response is a three-stage cascade
-   * of equal first-order lags: linear, dt-corrected, monotone (no overshoot)
-   * and C2-smooth (position, velocity and acceleration stay continuous).
-   * It is fast enough that the camera answers a swipe while it happens, slow
-   * enough that the pan never snaps.
+   * Look response time constant (s) of the three equal linear stages. This is
+   * a near-direct tracking filter (≈5.3*tau to 90% in continuous time ≈ 21 ms;
+   * 60 Hz step reaches ~95% on the first frame, 120 Hz ~90% by the second
+   * frame): linear/homogeneous (strictly proportional), monotone (no
+   * overshoot) and C2-smooth so per-event pointer steps never show as a hard
+   * corner. It replaces the old 0.12 s cascade that trailed the finger.
    */
-  lookTau: 0.12,
-  /** Swipe low-pass time constant (s): absorbs finger jitter, stays linear. */
-  swipeTau: 0.05,
+  lookTau: 0.004,
+  /**
+   * Swipe low-pass time constant (s). 0 = direct: the swipe offset goes to
+   * the look target untouched, so there is no input lag before the look
+   * filter and every swipe distance maps exactly (划多少转多少).
+   */
+  swipeTau: 0,
   /**
    * Alignment tolerance (rad): the route counts as ALIGNED with the look when
    * it is inside this. The kick-out gate requires the alignment.
@@ -65,16 +81,24 @@ export const STEERING = {
   maxStepDt: 0.25,
   /**
    * Time the route takes to reach (and to leave) the alignment rate (s).
-   * The alignment velocity is continuous, so the route never steps and the
-   * body - which chases the route through its own smoothing filter - never
-   * has to catch a sudden change.
+   * The alignment velocity is continuous (accel = rate / routeTau), so the
+   * route never steps and the body - which chases the route through its own
+   * smoothing filter - never has to catch a sudden change. Kept short so a
+   * typical look reaches 90% alignment inside 0.25-0.5 s while the ramp still
+   * reads as a natural carve arc rather than a snap.
    */
-  routeTau: 0.28,
+  routeTau: 0.1,
   /**
    * Reference alignment rate (rad/s) before the board and wave factors. The
    * final rate is always derived: alignRateRef * boardFactor * waveFactor.
+   * Measured (test wave steepness 0.8, peel 0.5 -> waveFactor 1.1): funboard
+   * 2.057, shortboard 2.420, longboard 1.500 rad/s; default forecast sea
+   * state (waveFactor 1.125): funboard 2.104, shortboard 2.475. A typical
+   * 0.6 rad look reaches 90% route in 0.317 s and 90% body in 0.500 s on the
+   * funboard (was 0.983 s / 1.133 s at the old 0.7 reference), and the board
+   * (carve cap 1.7 * turnRate) follows in 0.650 s without snapping.
    */
-  alignRateRef: 0.7,
+  alignRateRef: 2.2,
   /** Wave factor: base + steepness gain + peel-speed gain. */
   waveBase: 0.8,
   waveSteepGain: 0.4,
@@ -93,7 +117,7 @@ export interface SteeringState {
   lookTarget: number;
   /** Look offset captured when the current swipe started (rad). */
   pressLook: number;
-  /** Low-passed signed swipe offset, in reference widths. */
+  /** Signed swipe offset from the press point, in reference widths (direct by default). */
   swipe: number;
   /** True while a swipe (pointer down) was active on the previous step. */
   swiping: boolean;
@@ -114,7 +138,7 @@ export interface SteeringState {
   aligned: boolean;
   /** Seconds the over-turn has been held past the exit angle (s). */
   overHold: number;
-  /** Internal linear look cascade stages (dt-corrected, never overshoot). */
+  /** Linear look cascade stages (dt-corrected, never overshoot). */
   s1: number;
   s2: number;
   s3: number;
@@ -132,6 +156,11 @@ export interface SteeringInput {
   wave: WaveCondition;
   /** Over-turn threshold in look angle (rad) — the kick-out exit angle. */
   exitAngle: number;
+  /**
+   * Look sensitivity in rad per reference swipe width (params.lookSensitivity).
+   * Omitted in direct layer calls: falls back to STEERING.lookGain.
+   */
+  lookSensitivity?: number | undefined;
   /**
    * Optional route target override (rad), used by the kick-out manoeuvre to
    * hold the nose over the shoulder/back. The route still moves at the
@@ -197,12 +226,19 @@ export function alignmentRate(board: BoardProfile, wave: WaveCondition): number 
 
 /**
  * The look target a swipe asks for: the look held when the swipe started plus
- * the swipe distance turned at the documented gain, clamped to the look range.
- * Pure, so the proportionality of the look is directly testable.
+ * the swipe distance turned at the documented sensitivity (rad per reference
+ * swipe width), clamped to the look range. Pure, so the proportionality of
+ * the look is directly testable.
  */
-export function lookTargetFor(pressLook: number, swipeWidths: number): number {
+export function lookTargetFor(
+  pressLook: number,
+  swipeWidths: number,
+  sensitivity: number = STEERING.lookGain,
+): number {
+  const gain =
+    Number.isFinite(sensitivity) && sensitivity > 0 ? sensitivity : STEERING.lookGain;
   return clamp(
-    pressLook + swipeWidths * STEERING.lookGain,
+    pressLook + swipeWidths * gain,
     -STEERING.lookMax,
     STEERING.lookMax,
   );
@@ -211,9 +247,14 @@ export function lookTargetFor(pressLook: number, swipeWidths: number): number {
 /** One step of the standing steering model. Pure, dt-corrected. */
 export function stepSteering(prev: SteeringState, input: SteeringInput): SteeringState {
   const dt = Math.max(0, input.dt);
+  const sensitivity =
+    input.lookSensitivity !== undefined && Number.isFinite(input.lookSensitivity) && input.lookSensitivity > 0
+      ? input.lookSensitivity
+      : STEERING.lookGain;
 
-  // --- Swipe low-pass (linear, so the look stays proportional) ------------
-  const kSwipe = 1 - Math.exp(-dt / STEERING.swipeTau);
+  // --- Swipe input: direct (swipeTau 0) or a linear low-pass --------------
+  // Linear either way, so the look stays proportional to the swipe distance.
+  const kSwipe = STEERING.swipeTau > 0 ? 1 - Math.exp(-dt / STEERING.swipeTau) : 1;
   const swipe = prev.swipe + (input.swipeWidths - prev.swipe) * kSwipe;
 
   // --- Look target: relative to the look held when the swipe started -------
@@ -224,7 +265,7 @@ export function stepSteering(prev: SteeringState, input: SteeringInput): Steerin
   let lookTarget = prev.lookTarget;
   if (input.swiping) {
     if (!prev.swiping) pressLook = prev.look;
-    lookTarget = lookTargetFor(pressLook, swipe);
+    lookTarget = lookTargetFor(pressLook, swipe, sensitivity);
   }
 
   // --- Look response: three equal linear stages (no overshoot, dt-correct) -
@@ -246,7 +287,10 @@ export function stepSteering(prev: SteeringState, input: SteeringInput): Steerin
   const accel = rate / STEERING.routeTau;
   const err = wrapAngle(routeTarget - prev.route);
   // The fastest speed that can still be braked to a stop at the target.
-  const brake = Math.sqrt(2 * accel * Math.abs(err));
+  // The half-step term accounts for the discrete step (velocity changes
+  // before the position does), so the route brakes onto the target without
+  // overshooting it even at low frame rates.
+  const brake = Math.max(0, Math.sqrt(2 * accel * Math.abs(err)) - 0.5 * accel * stepDt);
   const desiredVel = Math.sign(err) * Math.min(rate, brake);
   const maxDv = accel * stepDt;
   const routeVel = prev.routeVel + clamp(desiredVel - prev.routeVel, -maxDv, maxDv);

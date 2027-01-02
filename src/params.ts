@@ -52,6 +52,15 @@ export interface Params {
   catchGenerosity: number; // dimensionless multiplier on catch windows (hidden tuning)
   gazeYawRange: number; // radians
   gazePitchRange: number; // radians
+  /**
+   * Standing/chase look sensitivity: radians of camera look per reference
+   * swipe width (38% of the short viewport side, ~148 px on a 390 px phone
+   * portrait). The look angle is strictly proportional to the swipe distance
+   * (划多少转多少): 2.4 rad ≈ 137 deg per full reference width, so a 10 px
+   * micro swipe turns ~9 deg and the 2.0 rad over-turn exit needs ~0.83
+   * reference widths. Tuned live in ?tune ("Looking around").
+   */
+  lookSensitivity: number; // rad per reference swipe width
   pushOverHeight: number; // metres; larger oncoming waves trigger turtle-roll
   // Sound
   soundVolume: number; // procedural ocean sound level 0..1
@@ -182,6 +191,9 @@ export const DEFAULT_PARAMS: Params = {
   catchGenerosity: 1,
   gazeYawRange: 0.9,
   gazePitchRange: 0.55,
+  // Matches STEERING.lookGain (asserted by test/look-steering.test.mjs):
+  // 2.4 rad ≈ 137 deg per reference swipe width; strictly linear look.
+  lookSensitivity: 2.4,
   // ~1.3 x the typical 1.25 m swell face height: paddling out stays mostly
   // push-overs; only the biggest set waves (~1.7 m) flip you.
   pushOverHeight: 1.7,

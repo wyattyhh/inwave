@@ -96,13 +96,22 @@ const inputUpLeft = (): DragFrame => frame(-180, -180);
  */
 const SCRIPT_REF_PX = referenceDistance(SCRIPT_VIEWPORT);
 const lookBackInput = (sign: number) => (phaseT: number, state: SurferState): DragFrame => {
+  // Release any press still held from the previous step so this look is a
+  // fresh swipe from the current (centred) look. With the 1-frame look the
+  // previous step's counter-swipe has already settled on its exact target, so
+  // continuing the same press would leave the look unchanged.
+  if (phaseT <= 0) return idleFrame();
   if (phaseT < 0.3) return frame(sign * 60, 0);
   if (phaseT < 0.35) return idleFrame(); // release the press before re-aiming
   const steering = state.riding?.steering;
   // The counter-swipe is sized ONCE, from the look held when the press
   // started: a swipe is measured from the press point, so its size must not
-  // change while the press is held.
-  const base = phaseT < 0.4 ? (steering?.look ?? 0) : (steering?.pressLook ?? 0);
+  // change while the press is held. On the first frame of the new press the
+  // finger is not down yet (swiping false): use the look held right now; once
+  // the press is active use the captured pressLook. (The old phaseT-window
+  // version relied on the look still being mid-flight; with the 1-frame look
+  // response the counter-swipe has already landed on the next frame.)
+  const base = steering?.swiping ? steering.pressLook : (steering?.look ?? 0);
   const px = (-base / STEERING.lookGain) * SCRIPT_REF_PX;
   return frame(Math.max(-260, Math.min(260, px)), 0);
 };
@@ -279,8 +288,12 @@ function recordMetrics(m: PhaseMetrics, s: SurferState, t: number, params: Param
   for (const [name, value] of finite) {
     if (!Number.isFinite(value)) noteViolation(m, `t=${fmt(t, 2)} non-finite ${name}=${String(value)}`);
   }
-  if (Math.abs(loco.yawRate) > params.turnRate + 1e-6) {
-    noteViolation(m, `t=${fmt(t, 2)} yawRate ${fmt(loco.yawRate)} exceeds turnRate ${fmt(params.turnRate)}`);
+  // Riding carves up to turnRate * RIDE.maxYawRateScale (zone-scaled) so the
+  // board can follow the faster body/route alignment; every other mode stays
+  // inside turnRate.
+  const yawRateCap = s.mode === "RIDING" ? params.turnRate * RIDE.maxYawRateScale : params.turnRate;
+  if (Math.abs(loco.yawRate) > yawRateCap + 1e-6) {
+    noteViolation(m, `t=${fmt(t, 2)} yawRate ${fmt(loco.yawRate)} exceeds ${s.mode === "RIDING" ? "riding carve cap" : "turnRate"} ${fmt(yawRateCap)}`);
   }
   if (loco.speed < -1e-9) {
     noteViolation(m, `t=${fmt(t, 2)} negative speed ${fmt(loco.speed)}`);

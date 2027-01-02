@@ -3,10 +3,11 @@
 // inertia).
 //
 // Owner steering model (2027-01-01 16:12, AGENTS.md "Steering model",
-// supersedes the sustained-gaze turn): while standing, a swipe moves the
-// LOOK only. The look offset is proportional to the swipe distance and is
-// smoothed linearly; the body and the route follow that look SLOWLY at a
-// rate derived from the board + wave configuration (see src/steering.ts). The
+// supersedes the sustained-gaze turn; responsiveness updated 2027-01-02):
+// while standing, a swipe moves the LOOK only. The look offset is strictly
+// proportional to the swipe distance (lookSensitivity) with a ~1-frame
+// linear response; the body and the route align toward that look at a rate
+// derived from the board + wave configuration (see src/steering.ts). The
 // only turn-driven exit is the deliberate over-turn kick-out: it needs the
 // route aligned with the look inside the alignment tolerance AND the
 // over-turn held past the exit angle through the kickoutGrace window. A
@@ -71,8 +72,24 @@ export const RIDE = {
   lineThreshold: 0.25,
   /** Heading steering gain (rad/s per rad of heading error) and rate scale. */
   steerGain: 2.6,
-  maxYawRateScale: 1.0,
-  yawTau: 0.45,
+  /**
+   * Riding carve rate scale on params.turnRate (zone-scaled): the standing
+   * board may carve up to 1.7 * turnRate (~2.38 rad/s in the pocket, 1.71 on
+   * the shoulder) so the faster body/route alignment can be matched by the
+   * nose without the board falling behind the rider's line. Still hard-capped
+   * and acceleration-limited in movement.ts (4.5 * turnRate = 6.3 rad/s^2),
+   * so the carve stays a smooth arc.
+   */
+  maxYawRateScale: 1.7,
+  /**
+   * Board heading rate-follow time constant (s): the board carves after the
+   * body/route with its own inertia (assist steering is critically damped in
+   * movement.ts). 0.10 s keeps the nose within a beat of the body on a typical
+   * look without snapping to the command; the board's yaw rate is still
+   * hard-capped (maxYawRateScale * params.turnRate, zone-scaled) and its rate
+   * of change by the locomotion acceleration limit.
+   */
+  yawTau: 0.1,
   accelTau: 0.7,
   decelTau: 1.25,
   trimTau: 0.3,
@@ -169,10 +186,13 @@ export const RIDE = {
   cueTau: 0.12,
   /**
    * Cancelled over-turn recovery: the look came back inside the exit angle
-   * while the route was still past it, so the board unwinds back onto the
-   * face instead of coasting over the back into lost-face. The recovery is
-   * bounded; afterwards normal gentle exits resume. The route still unwinds
-   * at the config-derived alignment rate — the recovery never snaps it.
+   * while the route was still past it, so the board unwinds back toward the
+   * look instead of coasting over the back into lost-face. At the 2027-01-02
+   * alignment rate the unwind from a cancelled over-turn takes ~1.5 s (old
+   * slow rate: ~3.5 s); this window still guards the hand-over from face-loss
+   * exits, keeps the recovery pump bonus, and is bounded; afterwards normal
+   * gentle exits resume. The route still moves at the config-derived
+   * alignment rate — the recovery never snaps it.
    */
   recoverTime: 4.5,
   /** Front-foot pump speed bonus while recovering back onto the face (m/s). */
@@ -709,9 +729,6 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
     // A standing swipe moves the LOOK only. The body and the route follow
     // that look slowly, at a rate derived from the board + wave configuration
     // (src/steering.ts). Nothing here turns the board directly.
-    const defaultOffset = -peelDir * RIDE.takeoffAngle * takeoffW;
-    const autoYaw = wrapAngle(SHORE_YAW + defaultOffset);
-
     if (kickOut) kickOut.time += dt;
 
     // One step of the steering model: the smoothed look (proportional to the
@@ -733,17 +750,28 @@ export function stepRide(prev: RideState, ctx: RideContext): RideResult {
       board: ctx.boardProfile ?? DEFAULT_BOARD_PROFILE,
       wave: waveConditionFromWave(wave),
       exitAngle: RIDE.kickoutExitAngle,
+      lookSensitivity: ctx.params.lookSensitivity,
       // Once the kick-out is confirmed the route is held over the
       // shoulder/back; it still moves at the alignment rate, never in a snap.
-      // While a cancelled over-turn unwinds, the route returns to the
-      // automatic ride line so the board rejoins the face.
+      // A cancelled over-turn simply keeps following the player's look
+      // (which is back inside the exit angle); the bounded recoverTime window
+      // still holds off face-loss exits while the faster route unwinds.
       routeTarget: prev.kickOut
         ? prev.kickOut.dir * RIDE.kickoutTurn
-        : recoverTime > 0
-          ? 0
-          : undefined,
+        : undefined,
     });
     steeringState = steering;
+
+    // Automatic angled takeoff line (neutral default heading). It is NOT
+    // summed on top of the player's look: it fades out as the route engages,
+    // so |route + auto * fade| <= max(takeoffAngle, |route|). A same-side
+    // look holds the takeoff line until the look passes it, then follows the
+    // look; an opposing look turns the board back through the line smoothly.
+    // (With the faster alignment, adding the takeoff angle on top of a
+    // shoulder look drove the board past the look and off the face.)
+    const takeoffAuto = -peelDir * RIDE.takeoffAngle * takeoffW;
+    const takeoffFade = Math.max(0, 1 - Math.abs(steering.route) / RIDE.takeoffAngle);
+    const autoYaw = wrapAngle(SHORE_YAW + takeoffAuto * takeoffFade);
 
     // The route (and with it the body) follows the look.
     turnOffset = steering.route;

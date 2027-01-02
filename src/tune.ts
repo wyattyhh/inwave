@@ -47,7 +47,7 @@ export const TUNE_GROUP_INFO: Readonly<Record<(typeof TUNE_GROUPS)[number], stri
   "Wave shape": "What each wave is like: size, speed, and how long the rideable wall holds up.",
   "Sea & view": "Open-water swell motion, sun glitter, and render sharpness.",
   "Paddling & turning": "How fast you move, how long the turn hold takes, and how forgiving catching a wave feels.",
-  "Looking around": "How far you can turn your head to keep an eye on a coming wave.",
+  "Looking around": "How sensitive the look is to a swipe, and how far you can turn your head to watch a coming wave.",
   "The chase": "The automatic paddle once you have committed to a wave.",
   "Distant shore": "The shore, headland and island on the horizon.",
   "Sound & light": "Ocean volume, and how night and sunset look.",
@@ -115,6 +115,7 @@ export const TUNE_CONTROLS: readonly TuneControl[] = [
   // Looking around
   { key: "gazeYawRange", label: "Head turn range (rad)", group: "Looking around", min: 0.3, max: 1.4, step: 0.02, hint: "How far you can look left and right." },
   { key: "gazePitchRange", label: "Look up/down range (rad)", group: "Looking around", min: 0.2, max: 1.1, step: 0.02 },
+  { key: "lookSensitivity", label: "Look swipe sensitivity (rad)", group: "Looking around", min: 0.8, max: 4.5, step: 0.05, hint: "How far the look turns per full reference-width swipe (radians). The look angle stays strictly proportional to swipe distance: higher = a shorter swipe turns further, lower = finer control." },
   { key: "glanceMaxYaw", label: "Look-back range (rad)", group: "Looking around", min: 0.4, max: 2.2, step: 0.02, hint: "Over-the-shoulder glance while chasing a wave." },
   { key: "glanceBias", label: "Auto head bias (rad)", group: "Looking around", min: 0, max: 0.4, step: 0.01, hint: "Your head leans slightly toward the nearest incoming peak." },
   // The chase

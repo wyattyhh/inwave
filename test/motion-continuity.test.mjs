@@ -287,7 +287,12 @@ const BOUNDS = {
   glanceYaw: { maxV: 4.05, maxA: 82, maxJ: 2100 },
   baseGaze: { maxV: 1.55, maxA: 7.0, maxJ: 270 },
   bodyYaw: { maxV: 1.8, maxA: 10.0, maxJ: 460 },
-  boardYaw: { maxV: 1.42, maxA: 3.0, maxJ: 50 },
+  // Board carve (owner 2027-01-02): the riding board follows the faster
+  // body/route alignment with yawTau 0.10 s and a carve rate cap of
+  // 1.7 * turnRate; its angular acceleration is still bounded by the
+  // locomotion law (4.5 * turnRate = 6.3 rad/s^2). Measured in this loop:
+  // maxA 4.46-4.49 rad/s^2, maxJ 83-101 rad/s^3 (was 3.0 / 50 before).
+  boardYaw: { maxV: 1.42, maxA: 6.4, maxJ: 110 },
   gazePitch: { maxV: 1.0, maxA: 12.0, maxJ: 360 },
   popUp: { maxV: 0.8, maxA: 2.0, maxJ: 25 },
   lift: { maxV: 0.8, maxA: 2.0, maxJ: 25 },
@@ -341,7 +346,10 @@ test("full loop motion stays continuous under variable frame times", () => {
     glanceYaw: { maxV: 4.05, maxA: 130, maxJ: 5000 },
     baseGaze: { maxV: 1.55, maxA: 12, maxJ: 900 },
     bodyYaw: { maxV: 1.85, maxA: 16, maxJ: 1300 },
-    boardYaw: { maxV: 1.42, maxA: 4.0, maxJ: 180 },
+    // Measured under uneven frame times: boardYaw maxA 6.43, maxJ 278
+    // (finite differences over unequal intervals inflate both; the control
+    // limits are 6.3 rad/s^2 and the yaw-rate follow time constants).
+    boardYaw: { maxV: 1.42, maxA: 8.0, maxJ: 320 },
     gazePitch: { maxV: 1.0, maxA: 16, maxJ: 800 },
     popUp: { maxV: 0.8, maxA: 3.0, maxJ: 180 },
     lift: { maxV: 0.8, maxA: 3.0, maxJ: 180 },

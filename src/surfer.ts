@@ -39,7 +39,7 @@
 //
 // Pure TS: no DOM, no Three.js.
 
-import { DEAD_ZONE_PX, type DragFrame } from "./input.ts";
+import type { DragFrame } from "./input.ts";
 import { createIntent, stepIntent, type IntentState } from "./intent.ts";
 import {
   resolveState,
@@ -87,6 +87,8 @@ import {
   amplifiedLook,
   angleOffset,
   chaseLook,
+  linearChaseGlance,
+  linearLook,
   nearestApproachingPeak,
   peakHeadBias,
   seatedTurnGaze,
@@ -522,11 +524,12 @@ function stepRidingSurfer(
   const sample = wave ? sampleWave(wave, prev.locomotion.x, prev.locomotion.z, t) : null;
 
   // After pop-up every drag direction only moves the LOOK: a horizontal drag
-  // turns the look proportionally to the swipe distance, a vertical drag tilts
-  // it up/down (owner control scheme). The board keeps its automatic ride
-  // line until the body and route slowly align to the look; a swipe down
-  // (the prone sit-up / pivot sector) must never lie the rider down or sit
-  // them up while standing on the wave.
+  // turns the look strictly proportionally to the swipe distance
+  // (lookSensitivity, ~1-frame response), a vertical drag tilts it up/down
+  // (owner control scheme). The board keeps its automatic ride line while
+  // the body and route align to the look at the config-derived rate; a swipe
+  // down (the prone sit-up / pivot sector) must never lie the rider down or
+  // sit them up while standing on the wave.
   const active = input.active;
   const lookY = active ? input.dirY * input.distance : 0;
   // Standing eye line sits a little below the horizon so the board nose
@@ -536,12 +539,12 @@ function stepRidingSurfer(
     -0.12,
     1.2,
   );
-  // Lateral swipe distance in reference widths (owner steering model). The
-  // dead zone is a threshold, not a subtraction, so the look stays exactly
-  // proportional to the swipe distance above it.
+  // Lateral swipe distance in reference widths (owner steering model,
+  // 2027-01-02). No dead-zone gate or subtraction: the look stays strictly
+  // proportional to the swipe distance so 4-8 px micro swipes nudge the look
+  // by a few degrees and double the swipe doubles the look.
   const swipePx = active ? input.dx : 0;
-  const swipeWidths =
-    active && input.refPx > 0 && Math.abs(swipePx) >= DEAD_ZONE_PX ? swipePx / input.refPx : 0;
+  const swipeWidths = active && input.refPx > 0 ? swipePx / input.refPx : 0;
 
   const ridePrev = prev.riding ?? createRideState(t);
   const rideResult = stepRide(ridePrev, {
@@ -1565,9 +1568,17 @@ export function stepSurfer(
       ? BASE_GAZE_PITCH + (SIT_GAZE_PITCH - BASE_GAZE_PITCH) * clamp(1 - lieTime / 0.65, 0, 1)
       : BASE_GAZE_PITCH;
     const activeDrag = input.active && input.action !== "turn";
-    if (activeDrag) {
-      // Swipe left/right is a head look-back ONLY: use the glance channel and
-      // never the board-angle channel, so the takeoff line stays on profile.
+    if (activeDrag && mode === "CHASE") {
+      // CHASE look-back (owner 2027-01-02): head look ONLY, strictly linear in
+      // the raw swipe distance (lookSensitivity rad per reference width, no
+      // dead zone, no ease curve, no intent lag) and micro-adjustable. The
+      // board-angle channel is never touched: the takeoff line stays on
+      // profile. The subtle automatic peak bias is kept and fades toward the
+      // cap so it never pulls a committed look-back off the wave.
+      const lookWidths = input.refPx > 0 ? input.dx / input.refPx : 0;
+      glanceTarget = linearChaseGlance(lookWidths, bias, params.lookSensitivity, maxYaw);
+    } else if (activeDrag) {
+      // LIE_DOWN (prone kick start, out of the CHASE scope): unchanged glance.
       const cl = chaseLook(offsetX, bias, maxYaw, maxAngle);
       glanceTarget = cl.glance;
     } else {
@@ -1589,6 +1600,12 @@ export function stepSurfer(
     desiredYaw = locomotion.yaw;
     bodyTargetYaw = locomotion.yaw;
     gazePitchTarget = BASE_GAZE_PITCH;
+    // TAKEOFF look (owner 2027-01-02): horizontal drag turns the camera look
+    // linearly with the same lookSensitivity and standing look range as
+    // RIDING (no dead zone, micro-adjustable). Head/camera only: the board
+    // heading and body stay untouched during the pop-up.
+    const lookWidths = input.active && input.refPx > 0 ? input.dx / input.refPx : 0;
+    glanceTarget = linearLook(lookWidths, params.lookSensitivity, STEERING.lookMax);
   }
 
   // --- Hold-progress / pivot pose feedback ---------------------------------

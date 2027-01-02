@@ -227,7 +227,7 @@ test("scene.ts wires the material response, wear layout and tail spray", async (
   // wax speckle, rail buff and the small nose wordmark; no board-identity
   // panel/rails/board-deck dependency, no texture files or photoreal maps.
   assert.doesNotMatch(scene, /board-deck/);
-  const deckFnMatch = /function makeDeckTexture\(\)[\s\S]*?\n}\n/.exec(scene);
+  const deckFnMatch = /function makeDeckTexture\(\)[\s\S]*?\r?\n}\r?\n/.exec(scene);
   assert.ok(deckFnMatch, "makeDeckTexture not found");
   const deckFn = deckFnMatch[0];
   assert.match(deckFn, /"#eee0c2"/, "rolled-back ivory deck base");

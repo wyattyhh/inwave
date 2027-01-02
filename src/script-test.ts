@@ -1885,10 +1885,15 @@ export const FULL_LOOP_SCRIPT: ScriptDefinition = {
         state: "CHASE",
         checks: [
           {
+            // Owner 2027-01-02: CHASE look is the fast linear look channel
+            // (90% within 1-2 frames, <= 35 ms), so by the end of the 0.3 s
+            // release step the gaze is already back forward on the automatic
+            // peak bias (measured -0.186 rad here; the old slow tracker was
+            // still mid-arc inside 0.2..1.25 rad).
             label: "gaze eases forward off the shoulder",
             test: (s) => {
               const off = gazeOverBoard(s);
-              return off >= 0.2 && off <= 1.25;
+              return off >= -0.35 && off <= 0.35;
             },
           },
           {

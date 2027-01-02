@@ -244,10 +244,12 @@ test("exit angle is calibrated in the 110-130 degree band and a brief swipe only
   // A brief swipe (0.3 s) moves the LOOK at once (owner 2027-01-02: look
   // response ≤ 1-2 frames at 60 Hz) and the body/route only follow at the
   // config-derived alignment rate, so nothing snaps. Measured after the
-  // responsiveness change (60 Hz, 1-width swipe): look 98.9% of target on
-  // frame 1, route 0.531 rad at 0.3 s (bound 2.057*0.3 = 0.617), body
-  // 0.235 rad, board still on the automatic takeoff line (0.000 rad off the
-  // idle twin because route < takeoffAngle keeps the animated takeoff line).
+  // responsiveness change + two-stage body follower merge (60 Hz, 1-width
+  // swipe): look 98.9% of target on frame 1; at 0.3 s route 0.531 rad (bound
+  // 2.057*0.3 = 0.617), body 0.278 rad (lags the route, ~90% follower response
+  // 0.33 s for a 0.3 rad route, 0.45 s for 0.6 rad), board 0.000/0.132 rad
+  // (right stays on the automatic takeoff line; left fades it) — both gentle
+  // and far behind the 2.4 rad look.
   const wave = makeWave();
   const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(wave));
   let boardOffMax = 0;
@@ -315,9 +317,14 @@ test("exit angle is calibrated in the 110-130 degree band and a brief swipe only
   }
   // Measured over the 0.3 s one-width swipe: board ≤ 0.132 rad (the cutback
   // side fades the takeoff line so the target moves, the board follows by
-  // inertia at its bounded rate), body ≤ 0.24 rad. Both are small, bounded by
-  // the alignment rate and far behind the 2.4 rad look.
+  // inertia at its bounded rate), body 0.278 rad. Both are small, bounded by
+  // the alignment rate (body <= 2.057 * 0.3 = 0.617 and <= the route 0.531)
+  // and far behind the 2.4 rad look.
   assert.ok(boardOffMax < 0.2, `board moves only gently over a brief swipe (${boardOffMax.toFixed(4)})`);
+  assert.ok(
+    bodyOffMax <= bound * 0.3 + 1e-6,
+    `body stays inside the alignment-rate bound (${bodyOffMax.toFixed(4)} <= ${(bound * 0.3).toFixed(4)})`,
+  );
   assert.ok(bodyOffMax > 0.05 && bodyOffMax < 0.3, `body leads the board gently (${bodyOffMax.toFixed(3)} rad)`);
 });
 

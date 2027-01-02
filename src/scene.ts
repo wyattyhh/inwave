@@ -313,6 +313,9 @@ void main() {
   float nightAmt = smoothstep(0.45, 0.92, uStarAlpha);
   float lowSunAmt = (1.0 - smoothstep(0.05, 0.45, uSunDir.y)) * (1.0 - nightAmt);
   vec3 lightVec = normalize(mix(vec3(-0.45, 0.62, 0.64), normalize(uSunDir), clamp(max(nightAmt * 0.85, lowSunAmt * 0.55), 0.0, 1.0)));
+  vec2 sunH2 = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
+  // Day/dusk sunlight strength for the sun path; fades out with the moon.
+  float sunBeamAmt = (1.0 - nightAmt) * smoothstep(-0.12, 0.02, uSunDir.y);
 
   // Per-pixel analytic wave masks from the exact equations in wave.ts
   // (generated GLSL mirror), so the peel-front edge between clean face and
@@ -519,8 +522,13 @@ void main() {
   // tone instead of only the steepest approaching section.
   float faceMask = clamp(faceField * (0.85 + 0.35 * slopeFace) * (1.0 + 0.22 * proneAmt), 0.0, 1.0);
   float faceBlend = smoothstep(0.06, 0.56, faceMask);
+  // Which way the wave face turns relative to the sun/moon azimuth: the
+  // sun-facing flank lifts while the lee flank falls into shade.
+  float faceFacing = clamp(dot(normalize(vec2(nGeo.x, nGeo.z) + vec2(1e-5)), sunH2), -1.0, 1.0);
+  float faceRelief = iwFaceReliefWeight(faceFacing, sunHigh, lowSunAmt, nightAmt);
   float crestLiftFace = smoothstep(0.15, 4.0, vHeight);
   float wallGrad = clamp(crestLiftFace * 0.40 + slopeFace * 0.32 + (facetLight - 0.55) * 0.50
+    + faceFacing * 0.14 * max(sunHigh, max(lowSunAmt * 0.8, nightAmt * 0.35))
     + proneAmt * 0.14 * clamp(slopeFace + crestLiftFace, 0.0, 1.0), 0.0, 1.0);
   float faceLift = smoothstep(mix(0.08, 0.06, proneAmt), mix(0.92, 0.78, proneAmt), wallGrad);
   vec3 faceDarkBase = uFaceDark * mix(vec3(0.20, 0.16, 0.17), vec3(0.24, 0.20, 0.20), sunHigh) * (1.0 + lowSunAmt * 2.4) * seaTint;
@@ -533,6 +541,7 @@ void main() {
   // rim on the crest instead of by washing the whole face out.
   faceLipTint = mix(faceLipTint, deepTone * 1.30, 0.30);
   vec3 faceTone = mix(faceDarkBase, faceLipTint, faceLift);
+  faceTone *= faceRelief;
   // Silhouette guarantee: the wall is never brighter than the open water
   // in front of it, at any hour. The floor keeps the night wall from
   // collapsing into black.
@@ -596,7 +605,6 @@ void main() {
   float swellCrest = smoothstep(0.52, 1.06, swellN);
   float swellTrough = smoothstep(0.42, 1.02, -swellN);
   float swellTex = mix(0.78, 1.22, c0);
-  vec2 sunH2 = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
   float swellFacing = clamp(dot(normalize(swellGrad + vec2(1e-6, 1e-6)), sunH2), -1.0, 1.0);
   // Pale teal crest, never foam-white: this is water catching the light,
   // not breaking water, so it must never compete with the whitewater.
@@ -814,8 +822,8 @@ void main() {
   // Twin reflection streaks removed entirely. Normal-driven sun/moon paths,
   // sunPath/tightSpec glitter and fresnel*faceBlend reflection were split by
   // wave-face normals into two parallel rails to the horizon after pop-up.
-  // Only one uniform time-of-day wash and one non-splitting natural glitter
-  // field remain; neither takes the surface normal, faceBlend or geoSlope.
+  // The coherent sun and moon paths below use only the sea plane + light
+  // azimuth + camera xz, so each stays one column and cannot split.
   col = mix(col, vec3(0.48, 0.27, 0.09), lowSunAmt * 0.045 * (1.0 - foamAlpha));
   // Night body lift: the old flat (0.030,0.048,0.070) wash was what turned
   // the deep sea grey-blue. A tiny blue-biased lift keeps the water body
@@ -825,6 +833,18 @@ void main() {
     mix(1.0, 0.55, nightAmt) *
     (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
   col = mix(col, uGlitter, glintAmount);
+  // Single coherent sun path: one column from the sun azimuth toward the
+  // camera, broken into drifting glints. Same geometric construction as the
+  // moon path below (no surface normal, faceBlend or geoSlope), so it cannot
+  // split into twin rails. Warm gold at noon, amber-rose under a low sun.
+  // Near noon the horizontal sun vector degenerates; blend to a fixed
+  // front-right azimuth so the path stays continuous instead of popping.
+  float beamLen = length(uSunDir.xz);
+  vec2 beamDir = mix(vec2(0.42, -0.91), uSunDir.xz / max(beamLen, 1e-4), smoothstep(0.02, 0.16, beamLen));
+  float sunColumn = iwSunColumnWeight(vWorld.x, vWorld.z, cameraPosition.x, cameraPosition.z, beamDir.x, beamDir.y, uTime, vViewDist, sunBeamAmt, lowSunAmt, uGlitterStrength) *
+    (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
+  vec3 sunBeamTone = mix(vec3(1.0, 0.95, 0.80), vec3(1.0, 0.56, 0.24), lowSunAmt * 0.85);
+  col += sunBeamTone * sunColumn * mix(0.42, 0.62, lowSunAmt);
   // Single coherent moon path: one column from the moon azimuth toward the
   // camera, broken into drifting glints by anisotropic noise. Uses only the
   // world plane + moon horizontal direction (no surface normal, faceBlend or
@@ -833,12 +853,16 @@ void main() {
     (1.0 - clamp(foamAlpha + waterlineFoam + rideFoam, 0.0, 1.0));
   col += vec3(0.62, 0.78, 1.0) * moonPath * 0.62;
 
-  // Distant horizon haze only, kept darker than the sky so no cream horizon
-  // sheet. It breathes with the landmark haze by time of day: denser and a
-  // touch warmer under a low sun (matching the dusk coast dissolve), thinner
-  // at night so the shore silhouette keeps an edge against the horizon.
-  float fog = smoothstep(150.0, 340.0, vViewDist) * mix(0.36, 0.5, lowSunAmt) * (1.0 - 0.35 * nightAmt);
-  vec3 fogTone = min(uSkyHorizon * vec3(0.32, 0.46, 0.5), vec3(0.22, 0.32, 0.36));
+  // Distant sea atmospheric haze: mid-distance water softens first, then the
+  // far water dissolves toward the horizon tone so it recedes instead of
+  // holding a hard band. Kept darker than the sky so no cream horizon sheet.
+  // It breathes with the landmark haze by time of day: denser and a touch
+  // warmer under a low sun, thinner at night so the shore silhouette keeps an
+  // edge against the horizon.
+  float fog = iwSeaHazeWeight(vViewDist, lowSunAmt, nightAmt);
+  float farHaze = smoothstep(90.0, 320.0, vViewDist);
+  vec3 fogTone = uSkyHorizon * mix(vec3(0.44, 0.52, 0.55), vec3(0.72, 0.78, 0.80), farHaze);
+  fogTone = min(fogTone, vec3(0.50, 0.60, 0.64));
   fogTone = mix(fogTone, uGlitter * vec3(0.30, 0.30, 0.24), lowSunAmt * 0.4);
   // Sunset beauty pass: far water toward the low sun picks up the horizon
   // ember (guarded against degenerate horizontal directions so no NaN can

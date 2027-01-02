@@ -891,5 +891,74 @@ float iwMoonPathWeight(float px, float pz, float camX, float camZ,
   float w = (soft + glint * 0.62 + core * 0.28) * gate * nearFade * farFade;
   return clamp(w * clamp(nightAmt, 0.0, 1.0) * clamp(strength, 0.0, 2.0), 0.0, 0.85);
 }
+
+// Single coherent sun reflection path (display-only, parity-exempt).
+// Same geometric construction as the moon path: the mirror column on the sea
+// plane toward the sun azimuth, built purely from world/camera xz and the
+// light's horizontal direction. It takes no surface normal, wave-face mask or
+// slope input, so it cannot split into twin rails. Anisotropic
+// world-space noise stretches the glints across the column, and a low-sun
+// boost widens it slightly so the warm sunset path reads as one graceful
+// ribbon of light rather than a hard stripe.
+float iwSunColumnWeight(float px, float pz, float camX, float camZ,
+                        float sunX, float sunZ, float t, float viewDist,
+                        float sunAmt, float lowSunAmt, float strength) {
+  float sl = sqrt(sunX * sunX + sunZ * sunZ);
+  if (sl < 0.0001) return 0.0;
+  float sx = sunX / sl;
+  float sz = sunZ / sl;
+  float fx = px - camX;
+  float fz = pz - camZ;
+  float dist = max(sqrt(fx * fx + fz * fz), 0.001);
+  float dx = fx / dist;
+  float dz = fz / dist;
+  float facing = dx * sx + dz * sz;
+  float azSide = dx * sz - dz * sx;
+  float halfW = 0.052 + 0.026 * smoothstep(18.0, 120.0, viewDist) + 0.014 * clamp(lowSunAmt, 0.0, 1.0);
+  float lateral = abs(azSide);
+  float gate = (1.0 - smoothstep(halfW * 0.55, halfW * 1.85, lateral)) *
+               smoothstep(0.15, 0.55, facing);
+  if (gate < 0.001) return 0.0;
+  float lat = azSide * dist;
+  float nearFade = smoothstep(2.0, 8.5, viewDist);
+  float farFade = 1.0 - smoothstep(110.0, 260.0, viewDist);
+  float lod = 1.0 - smoothstep(35.0, 150.0, viewDist);
+  float p1 = iwNoise2(vec2(lat * 0.42 + t * 0.28, dist * 1.35 - t * 1.18));
+  float p2 = mix(0.5, iwNoise2(vec2(lat * 0.98 - t * 0.30, dist * 3.25 - t * 1.82)), lod);
+  float p3 = mix(0.5, iwNoise2(vec2(lat * 2.15 + t * 0.52, dist * 6.60 - t * 2.55)), lod);
+  float q1 = smoothstep(0.06, 0.48, p1);
+  float q2 = smoothstep(0.06, 0.48, p2);
+  float q3 = smoothstep(0.06, 0.48, p3);
+  float frag = q1 * 0.44 + q2 * 0.36 + q3 * 0.20;
+  float glint = smoothstep(0.22, 0.56, frag);
+  float core = smoothstep(0.52, 0.78, frag);
+  float soft = 0.11 * (0.35 + 0.65 * q1);
+  float w = (soft + glint * 0.58 + core * 0.24) * gate * nearFade * farFade;
+  return clamp(w * clamp(sunAmt, 0.0, 1.0) * clamp(strength, 0.0, 2.0), 0.0, 0.80);
+}
+
+// Wave-face lit/shade separation (display-only, parity-exempt). facing is
+// the face's horizontal normal dotted with the sun azimuth (-1 lee flank ..
+// +1 sun-facing flank). Returns a flat tonal multiplier: sun-facing water
+// lifts, the shaded backside falls, with the contrast easing at night so
+// moonlight keeps a gentle but readable split.
+float iwFaceReliefWeight(float facing, float sunHigh, float lowSunAmt, float nightAmt) {
+  float split = clamp(facing, -1.0, 1.0);
+  float strength = max(sunHigh, max(lowSunAmt * 0.90, nightAmt * 0.45));
+  return clamp(1.0 + split * 0.36 * strength, 0.62, 1.38);
+}
+
+// Distant sea atmospheric haze weight (display-only, parity-exempt). Layered
+// so mid-distance water starts softening first and far water dissolves toward
+// the horizon instead of holding a hard band; night haze is thinner so the
+// moonlit horizon keeps its depth.
+float iwSeaHazeWeight(float viewDist, float lowSunAmt, float nightAmt) {
+  float mid = smoothstep(35.0, 150.0, viewDist);
+  float far = smoothstep(90.0, 310.0, viewDist);
+  float w = mid * 0.14 + far * 0.58;
+  w *= mix(1.0, 0.78, clamp(nightAmt, 0.0, 1.0));
+  w *= mix(1.0, 1.14, clamp(lowSunAmt, 0.0, 1.0));
+  return clamp(w, 0.0, 0.82);
+}
 `;
 }

@@ -11,7 +11,10 @@ import {
   ISLAND_PROFILE,
   ISLAND_RIDGE,
   LANDMARK_BASE,
+  LH_BEACON_HALO,
+  LH_SCALE,
   LIGHTHOUSE_BEACON_COLOR,
+  beaconIntensity,
   landmarkColor,
   landmarkNight,
   landmarkPlacements,
@@ -27,6 +30,11 @@ import { range, rngFromSeed } from "./rng.ts";
 
 type Vec3 = [number, number, number];
 
+function sm(a: number, b: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
 class Builder {
   private pos: number[] = [];
   private col: number[] = [];
@@ -38,9 +46,21 @@ class Builder {
     }
   }
 
+  /** Triangle with per-vertex colours (shading inside one flat material). */
+  triV(a: Vec3, b: Vec3, c: Vec3, ca: Rgb, cb: Rgb, cc: Rgb): void {
+    this.pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    this.col.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
+  }
+
   quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, color?: Rgb): void {
     this.tri(a, b, c, color);
     this.tri(a, c, d, color);
+  }
+
+  /** Quad with per-vertex colours at the four corners. */
+  quadV(a: Vec3, b: Vec3, c: Vec3, d: Vec3, ca: Rgb, cb: Rgb, cc: Rgb, cd: Rgb): void {
+    this.triV(a, b, c, ca, cb, cc);
+    this.triV(a, c, d, ca, cc, cd);
   }
 
   /** Axis-aligned box with its base at y = cy. */
@@ -120,6 +140,46 @@ const HEADLAND_PROFILE = [
 ] as const;
 
 /**
+ * Wet-rock vertex tint for the lighthouse headland: the flanks darken toward
+ * the waterline (spray-soaked stone) and ease to the dry platform tone above,
+ * with a faint angular banding so the rock reads as stone rather than
+ * cardboard. The tints multiply the animated material colour, so the shading
+ * holds at noon, dusk and night and visually bolts the rock into the sea.
+ */
+function rockVertexTint(v: HeadlandVertex): Rgb {
+  const yWorld = v.y * LH_SCALE.y;
+  const dry = sm(2.2, 6.5, yWorld);
+  const band = 0.94 + 0.06 * Math.sin(Math.atan2(v.z, v.x) * 3.1 + yWorld * 0.6);
+  const t = Math.min(1, (0.58 + 0.42 * dry) * band);
+  return [t, t, Math.min(1, t * 1.04)];
+}
+
+/**
+ * Procedural radial falloff for the beacon halo (no external assets: a 64x64
+ * RGBA grid generated at startup). Alpha is a smooth ramp from full at the
+ * centre to zero at the rim, so the additive quads read as one soft bloom.
+ */
+function makeHaloTexture(size = 64): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  const half = (size - 1) / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const d = Math.hypot((x - half) / half, (y - half) / half);
+      const t = Math.max(0, 1 - d);
+      const a = t * t * (3 - 2 * t);
+      const i = (y * size + x) * 4;
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
+      data[i + 3] = Math.round(a * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
  * Rock headland: a flat wave-cut top, a broken mid ring and an underwater
  * base ring, so the platform reads as a rock that grows out of the sea and
  * carries the lighthouse instead of a slab floating over the water.
@@ -130,16 +190,23 @@ function buildLighthouseRock(spec: HeadlandSpec): THREE.BufferGeometry {
   const cx = spec.cx;
   const cz = spec.cz;
   const at = (v: HeadlandVertex): Vec3 => [cx + v.x, v.y, cz + v.z];
+  // Per-vertex wet/dry tints: the summit stays dry, the flanks darken toward
+  // the waterline and the underwater base is the darkest band of all, so the
+  // mass visibly grows out of the sea instead of touching it at one line.
+  const centreTint = rockVertexTint({ x: 0, y: spec.centerY, z: 0 });
+  const rimT = spec.rim.map(rockVertexTint);
+  const midT = spec.mid.map(rockVertexTint);
+  const baseT = spec.base.map(rockVertexTint);
   // Flat summit: a fan from the high centre out to the irregular, lower rim.
   const centre: Vec3 = [cx, spec.centerY, cz];
   for (let i = 0; i < n; i++) {
-    b.tri(centre, at(spec.rim[i]!), at(spec.rim[(i + 1) % n]!));
+    b.triV(centre, at(spec.rim[i]!), at(spec.rim[(i + 1) % n]!), centreTint, rimT[i]!, rimT[(i + 1) % n]!);
   }
   // Flanks: rim -> mid -> base ring.
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
-    b.quad(at(spec.rim[i]!), at(spec.rim[j]!), at(spec.mid[j]!), at(spec.mid[i]!));
-    b.quad(at(spec.mid[i]!), at(spec.mid[j]!), at(spec.base[j]!), at(spec.base[i]!));
+    b.quadV(at(spec.rim[i]!), at(spec.rim[j]!), at(spec.mid[j]!), at(spec.mid[i]!), rimT[i]!, rimT[j]!, midT[j]!, midT[i]!);
+    b.quadV(at(spec.mid[i]!), at(spec.mid[j]!), at(spec.base[j]!), at(spec.base[i]!), midT[i]!, midT[j]!, baseT[j]!, baseT[i]!);
   }
   return b.build();
 }
@@ -181,7 +248,7 @@ function shoreEdgeWobble(x: number, sz: number): number {
   return (0.55 * Math.sin(x * 0.021 + 0.7) + 0.35 * Math.sin(x * 0.052 + 2.1)) * 1.4 * sz;
 }
 
-function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder): THREE.Group {
+function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder, lampsOut: Builder): THREE.Group {
   const sz = Math.max(0.2, shoreSize);
   const z0 = shoreDistance;
   const xMin = -340;
@@ -371,12 +438,12 @@ function buildShore(shoreDistance: number, shoreSize: number, lightsOut: Builder
   add(palms, materials.palm);
   // Timber pier on the right side of the shore: a focal silhouette running
   // out over the water, with warm lanterns at night.
-  group.add(buildPier(pierLayout(shoreDistance, shoreSize), lightsOut));
+  group.add(buildPier(pierLayout(shoreDistance, shoreSize), lightsOut, lampsOut));
   return group;
 }
 
 /** Timber pier: deck slab, paired pilings to the seabed, lantern posts. */
-function buildPier(spec: PierSpec, lightsOut: Builder): THREE.Group {
+function buildPier(spec: PierSpec, lightsOut: Builder, lampsOut: Builder): THREE.Group {
   const b = new Builder();
   const len = spec.zStart - spec.zEnd;
   const deckH = 0.45;
@@ -399,13 +466,15 @@ function buildPier(spec: PierSpec, lightsOut: Builder): THREE.Group {
     b.box(spec.x + half, spec.deckY, pz, 0.16, postH, 0.16);
   }
   // Lantern posts: slim mast up from the deck edge with a small cross arm.
+  // The panes go to the lamp channel: like the lighthouse lantern, pier lamps
+  // are lit at dusk (beaconIntensity), not only once full night falls.
   for (const l of spec.lanterns) {
     const mastH = l.y - spec.deckY;
     b.box(l.x, spec.deckY, l.z, 0.16, mastH, 0.16);
-    // Lantern pane quad into the shared night-lights geometry.
+    // Lantern pane quad into the shared lamp geometry.
     const w = 0.5;
     const h = 0.45;
-    lightsOut.quad(
+    lampsOut.quad(
       [l.x - w / 2, l.y - h / 2, l.z - 0.3],
       [l.x + w / 2, l.y - h / 2, l.z - 0.3],
       [l.x + w / 2, l.y + h / 2, l.z - 0.3],
@@ -446,7 +515,7 @@ function buildHeadland(size: number): THREE.Group {
   return group;
 }
 
-function buildIsland(size: number, lightsOut: Builder): THREE.Group {
+function buildIsland(size: number, lightsOut: Builder, lampsOut: Builder, glowOut: Builder): THREE.Group {
   const sz = Math.max(0.2, size);
   const b = new Builder();
   const W = 86 * sz;
@@ -475,6 +544,13 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   const headlandMesh = new THREE.Mesh(buildLighthouseRock(lh.headland), materials.rock);
   headlandMesh.frustumCulled = false;
   const rock = new Builder();
+  // Terrace and boulders carry their own slight stone-to-stone tint (the rock
+  // material is vertex-coloured), so the built plinth and the strewn boulders
+  // read as separate stones bedded in one rock mass instead of one flat fill.
+  const stoneTint = (cx: number, cz: number): Rgb => {
+    const t = 0.8 + 0.15 * (Math.sin(cx * 37.7 + cz * 17.3) * 0.5 + 0.5);
+    return [t, t, t];
+  };
   rock.box(
     lh.headland.terrace.cx,
     lh.headland.terrace.cy,
@@ -482,8 +558,11 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
     lh.headland.terrace.w,
     lh.headland.terrace.h,
     lh.headland.terrace.d,
+    stoneTint(lh.headland.terrace.cx, lh.headland.terrace.cz),
   );
-  for (const b of lh.headland.boulders) rock.box(b.cx, b.cy, b.cz, b.w, b.h, b.d);
+  for (const b of lh.headland.boulders) {
+    rock.box(b.cx, b.cy, b.cz, b.w, b.h, b.d, stoneTint(b.cx, b.cz));
+  }
   const terraceMesh = new THREE.Mesh(rock.build(), materials.rock);
   terraceMesh.frustumCulled = false;
   // White tower and the keeper's cottage share one whitewashed material.
@@ -507,19 +586,44 @@ function buildIsland(size: number, lightsOut: Builder): THREE.Group {
   );
   const capMesh = new THREE.Mesh(cap.build(), materials.lighthouseCap);
   capMesh.frustumCulled = false;
-  // Warm lantern pane and cottage window: the only lit faces at night.
+  // Warm lantern pane (lit from dusk, see beaconIntensity) and the keeper's
+  // cottage window (full dark, with the shore windows) are separate channels.
   const bw = lh.beacon.w;
   const bh = lh.beacon.h;
   const bx = lh.beacon.x;
   const by = lh.beacon.y;
   const bz = lh.beacon.z;
-  lightsOut.quad(
+  lampsOut.quad(
     [bx - bw / 2, by, bz],
     [bx + bw / 2, by, bz],
     [bx + bw / 2, by + bh, bz],
     [bx - bw / 2, by + bh, bz],
     LIGHTHOUSE_BEACON_COLOR,
   );
+  // Restrained night halo: two soft radial quads centred on the lantern pane,
+  // additive and capped by LH_BEACON_HALO.maxOpacity, so the lamp blooms
+  // gently into the haze without reading as a searchlight beam.
+  const paneCentreY = by + bh / 2;
+  const haloQuad = (wWorld: number, hWorld: number, strength: number): void => {
+    // The halo is specified in post-stretch world metres (like the tower);
+    // convert to island-local units so the island group's stretch lands it.
+    const hw = wWorld / LH_SCALE.x / 2;
+    const hh = hWorld / LH_SCALE.y / 2;
+    const z = bz + 0.1 / LH_SCALE.x;
+    glowOut.quad(
+      [bx - hw, paneCentreY - hh, z],
+      [bx + hw, paneCentreY - hh, z],
+      [bx + hw, paneCentreY + hh, z],
+      [bx - hw, paneCentreY + hh, z],
+      [
+        LIGHTHOUSE_BEACON_COLOR[0] * strength,
+        LIGHTHOUSE_BEACON_COLOR[1] * strength,
+        LIGHTHOUSE_BEACON_COLOR[2] * strength,
+      ],
+    );
+  };
+  haloQuad(LH_BEACON_HALO.core.w, LH_BEACON_HALO.core.h, LH_BEACON_HALO.core.strength);
+  haloQuad(LH_BEACON_HALO.bloom.w, LH_BEACON_HALO.bloom.h, LH_BEACON_HALO.bloom.strength);
   const ww = lh.window.w;
   const wh = lh.window.h;
   const wx0 = lh.window.x;
@@ -552,7 +656,7 @@ const materials = {
   island: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   islandMid: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   islandBack: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
-  rock: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+  rock: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, vertexColors: true }),
   lighthouse: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lighthouseCap: new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
   lights: new THREE.MeshBasicMaterial({
@@ -563,7 +667,33 @@ const materials = {
     depthWrite: false,
     side: THREE.DoubleSide,
   }),
+  // Lamps lit at dusk (lighthouse lantern, pier lanterns): one channel so the
+  // coast lights come on in a believable order — lamps at sunset, windows at
+  // full dark.
+  beacon: new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  }),
+  // Restrained additive halo around the lighthouse lantern: a procedural
+  // radial falloff, opacity capped by LH_BEACON_HALO.maxOpacity, so the lamp
+  // blooms into the night haze without becoming a searchlight beam.
+  beaconGlow: new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    map: makeHaloTexture(),
+  }),
 };
+
+export { materials as landmarkMaterials };
 
 function setColor(
   material: THREE.MeshBasicMaterial,
@@ -591,6 +721,9 @@ export function createLandmarkField(): LandmarkField {
   let island: THREE.Group | null = null;
   let shoreLights: THREE.Mesh | null = null;
   let islandLights: THREE.Mesh | null = null;
+  let shoreLamps: THREE.Mesh | null = null;
+  let islandLamps: THREE.Mesh | null = null;
+  let islandGlowMesh: THREE.Mesh | null = null;
 
   const clear = (): void => {
     for (const child of [...group.children]) {
@@ -605,17 +738,25 @@ export function createLandmarkField(): LandmarkField {
     island = null;
     shoreLights = null;
     islandLights = null;
+    shoreLamps = null;
+    islandLamps = null;
+    islandGlowMesh = null;
   };
 
   const rebuild = (params: Params): void => {
     clear();
     const p = landmarkPlacements(params);
     const shoreLightBuilder = new Builder();
-    shore = buildShore(p.shore.distance, params.shoreSize, shoreLightBuilder);
+    const shoreLampBuilder = new Builder();
+    shore = buildShore(p.shore.distance, params.shoreSize, shoreLightBuilder, shoreLampBuilder);
     shoreLights = new THREE.Mesh(shoreLightBuilder.build(), materials.lights);
     shoreLights.frustumCulled = false;
     shoreLights.renderOrder = 2;
     shore.add(shoreLights);
+    shoreLamps = new THREE.Mesh(shoreLampBuilder.build(), materials.beacon);
+    shoreLamps.frustumCulled = false;
+    shoreLamps.renderOrder = 2;
+    shore.add(shoreLamps);
     group.add(shore);
 
     headland = buildHeadland(params.headlandSize);
@@ -624,13 +765,23 @@ export function createLandmarkField(): LandmarkField {
     group.add(headland);
 
     const islandLightBuilder = new Builder();
-    island = buildIsland(params.islandSize, islandLightBuilder);
+    const islandLampBuilder = new Builder();
+    const islandGlowBuilder = new Builder();
+    island = buildIsland(params.islandSize, islandLightBuilder, islandLampBuilder, islandGlowBuilder);
     island.position.set(p.island.x, 0, p.island.z);
     island.rotation.y = p.island.facingYaw;
     islandLights = new THREE.Mesh(islandLightBuilder.build(), materials.lights);
     islandLights.frustumCulled = false;
     islandLights.renderOrder = 2;
     island.add(islandLights);
+    islandLamps = new THREE.Mesh(islandLampBuilder.build(), materials.beacon);
+    islandLamps.frustumCulled = false;
+    islandLamps.renderOrder = 2;
+    island.add(islandLamps);
+    islandGlowMesh = new THREE.Mesh(islandGlowBuilder.build(), materials.beaconGlow);
+    islandGlowMesh.frustumCulled = false;
+    islandGlowMesh.renderOrder = 3;
+    island.add(islandGlowMesh);
     group.add(island);
   };
 
@@ -687,6 +838,17 @@ export function createLandmarkField(): LandmarkField {
       materials.lights.visible = opacity > 0.01;
       if (shoreLights) shoreLights.visible = materials.lights.visible;
       if (islandLights) islandLights.visible = materials.lights.visible;
+      // Lamps (lighthouse lantern, pier lanterns) are lit from dusk on, and
+      // the lighthouse carries a restrained additive halo through the night.
+      const lamp = beaconIntensity(palette) * lights;
+      materials.beacon.opacity = Math.min(1, lamp * 0.95);
+      materials.beacon.visible = materials.beacon.opacity > 0.01;
+      const glow = beaconIntensity(palette) * lights * LH_BEACON_HALO.maxOpacity;
+      materials.beaconGlow.opacity = glow;
+      materials.beaconGlow.visible = glow > 0.01;
+      if (shoreLamps) shoreLamps.visible = materials.beacon.visible;
+      if (islandLamps) islandLamps.visible = materials.beacon.visible;
+      if (islandGlowMesh) islandGlowMesh.visible = materials.beaconGlow.visible;
     },
   };
 }

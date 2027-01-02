@@ -13,10 +13,10 @@
 //   3. Does the schedule ever leave the sea empty for too long (lull cap)?
 //
 // The spawn view constants mirror the player's prone idle camera in
-// src/scene.ts (prone framing: FOV 68 + 3.5 deg landscape, 84 + 18 deg
-// portrait, eye 0.45 m above the deck, looking seaward at -z). The test
-// test/opening-wave.test.mjs re-checks those numbers against the scene
-// source so the two cannot drift apart.
+// src/scene.ts (prone framing: FOV 68 + 3.5 deg landscape, 84 + 22 deg
+// portrait, eye = the prone skeleton eye anchor from src/body-pose.ts,
+// looking seaward at -z). The test test/opening-wave.test.mjs re-checks those
+// numbers against the scene/skeleton sources so the two cannot drift apart.
 
 import { LIFECYCLE, sampleWave, waveCrestZ, waveSpeed, type Wave } from "./wave.ts";
 
@@ -36,22 +36,23 @@ export interface SpawnView {
  * The prone idle spawn views.
  *
  * `fovDeg` mirrors src/scene.ts: the prone framing is
- * `camera.aspect < 1 ? 84 : 68` plus `proneWiden` (3.5 landscape, 18 portrait).
+ * `camera.aspect < 1 ? 84 : 68` plus `proneWiden` (3.5 landscape, 22 portrait).
  * The spawn view faces the open sea (-z): waves arrive from -z and travel
  * shoreward (+z), and the idle prone gaze (yaw 0) looks down -z.
  */
 export const SPAWN_VIEW_LANDSCAPE: SpawnView = {
   x: 0,
   z: 0,
-  eyeY: 0.45,
+  // Prone skeleton eye anchor (src/body-pose.ts proneBodyPose(false, 0).eye.y).
+  eyeY: 0.443,
   fovDeg: 71.5,
 };
 
 export const SPAWN_VIEW_PORTRAIT: SpawnView = {
   x: 0,
   z: 0,
-  eyeY: 0.45,
-  fovDeg: 102,
+  eyeY: 0.443,
+  fovDeg: 106,
 };
 
 /** Default spawn view: the landscape (narrower) frustum — the stricter one. */

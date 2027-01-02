@@ -306,15 +306,24 @@ test("the crest profile has no saddle: no dip between two crests", () => {
   }
 });
 
-test("the spawn view constants still match the player's prone camera", () => {
+test("the spawn view constants still match the player's prone camera", async () => {
   // The measurement is only meaningful if the view it uses is the view the
-  // player has: read the framing numbers straight out of src/scene.ts.
+  // player has: the prone eye is the skeleton eye anchor (body-pose.ts) and
+  // the framing numbers come straight out of src/scene.ts.
+  const { proneBodyPose } = await import("../src/body-pose.ts");
   const scene = readFileSync(new URL("../src/scene.ts", import.meta.url), "utf8");
-  const eye = /const proneY = ([0-9.]+)/.exec(scene);
+  const proneEye = proneBodyPose(false, 0).eye;
   const fov = /const nonRideFov = \(camera\.aspect < 1 \? ([0-9]+) : ([0-9]+)\) \+ proneWiden/.exec(scene);
   const widen = /const proneWiden = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\)/.exec(scene);
-  assert.ok(eye && fov && widen, "could not read the prone framing out of scene.ts");
-  assert.equal(SPAWN_VIEW.eyeY, Number(eye[1]), "spawn eye height drifted from the scene");
+  assert.ok(fov && widen, "could not read the prone framing out of scene.ts");
+  assert.ok(
+    Math.abs(SPAWN_VIEW.eyeY - proneEye.y) < 1e-4,
+    `spawn eye height ${SPAWN_VIEW.eyeY} drifted from the prone skeleton eye ${proneEye.y.toFixed(4)}`,
+  );
+  assert.ok(
+    Math.abs(SPAWN_VIEW_PORTRAIT.eyeY - proneEye.y) < 1e-4,
+    "portrait spawn eye height drifted from the prone skeleton eye",
+  );
   assert.equal(
     SPAWN_VIEW_LANDSCAPE.fovDeg,
     Number(fov[2]) + Number(widen[2]),

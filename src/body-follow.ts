@@ -194,10 +194,14 @@ export interface BodyFollowFrame {
 }
 
 const SPRING_MAX_SUBSTEP = 1 / 90;
-const ARM_TAU_UP = 0.1;
-const ARM_TAU_DOWN = 0.32;
-const ROLL_TAU = 0.16;
-const KICKOUT_TAU = 0.14;
+// 2027-01-02 body-response retune (owner: faster, more responsive, still
+// graceful): the arm brace engages promptly with the carve and eases out
+// without lingering; roll / hip shift / knee compression follow the turn
+// intensity within a carve beat (~0.2 s to 90%) instead of trailing it.
+const ARM_TAU_UP = 0.06;
+const ARM_TAU_DOWN = 0.2;
+const ROLL_TAU = 0.09;
+const KICKOUT_TAU = 0.1;
 
 export function createBodyFollow(): BodyFollowState {
   return {
@@ -350,6 +354,10 @@ export function stepBodyFollow(
   next.legsYaw = legs;
   next.roll = roll;
   next.hipShift = hipShift;
+  // (The carve knee compression is part of the smoothed state too; it used to
+  // be left out of the state write, so it re-approached from zero every frame
+  // and never built past one step's worth of compression.)
+  next.kneeCompress = clamp(kneeCompress, 0, cfg.kneeCompress);
   next.paddleAsym = paddleAsym;
   next.brace = brace;
   next.kickOut = kickOutBlend;

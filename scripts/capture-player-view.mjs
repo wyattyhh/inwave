@@ -37,9 +37,9 @@ import { createServer } from "node:http";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const ROOT = resolve(new URL("..", import.meta.url).pathname);
+const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -78,15 +78,28 @@ function findChrome() {
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
     "/usr/bin/google-chrome",
-  ].filter(Boolean);
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ...(process.platform === "win32"
+      ? [
+          join(process.env.ProgramFiles ?? "C:\\Program Files", "Google\\Chrome\\Application\\chrome.exe"),
+          join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Google\\Chrome\\Application\\chrome.exe"),
+          join(process.env.LOCALAPPDATA ?? "", "Google\\Chrome\\Application\\chrome.exe"),
+          join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Microsoft\\Edge\\Application\\msedge.exe"),
+          join(process.env.ProgramFiles ?? "C:\\Program Files", "Microsoft\\Edge\\Application\\msedge.exe"),
+          join(process.env.LOCALAPPDATA ?? "", "Microsoft\\Edge\\Application\\msedge.exe"),
+        ]
+      : []),
+  ].filter((c) => typeof c === "string" && c.length > 0);
   for (const c of candidates) if (existsSync(c)) return c;
-  throw new Error("No Chromium binary found; set INWAVE_CHROME");
+  throw new Error("No Chromium/Chrome/Edge binary found; set INWAVE_CHROME to the browser executable");
 }
 
 function findPolicy() {
   const path = process.env.INWAVE_CHROME_POLICY ??
-    "/var/lib/hatch-browser/rootfs-base/usr/share/hatch/chromium/webgl-allowed-domains.txt";
-  if (!existsSync(path)) return null;
+    (process.platform === "linux"
+      ? "/var/lib/hatch-browser/rootfs-base/usr/share/hatch/chromium/webgl-allowed-domains.txt"
+      : "");
+  if (!path || !existsSync(path)) return null;
   return { path, sha: createHash("sha256").update(readFileSync(path)).digest("hex") };
 }
 

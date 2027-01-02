@@ -441,6 +441,56 @@ with the merge report.
 - Gotchas: hand waterline contact foam is a separate effect and stays visible
   when arms rest on the rails; it is not the board foam ring.
 
+## Whitewater density + lifecycle (S3)
+- Player: looks at a broken wave: the whitewater reads as one dense, long
+  whitewater zone with lace holes and texture (not sparse transparent foam),
+  stays visible far down the wave through the closeout, and decays gradually
+  instead of vanishing or reverting to calm green.
+- Drive: `node scripts/whitewater-density-probe.mjs` (current) and
+  `node scripts/whitewater-density-probe.mjs --baseline` (pre-S3 model +
+  lifecycle through the same sample set); `node --test
+  test/whitewater-density.test.mjs` (probe targets + baseline improvement +
+  scene wiring + CPU/GLSL foam parity + closeout display alpha); continuity
+  remains in `test/wave-continuity.test.mjs`, `test/p08-wave-continuity-ride.test.mjs`;
+  waterline/streak invariants in `test/sea-reflection-foam.test.mjs`.
+- Proof (measured 2027-01-02, branch `visual/whitewater-density`, base
+  `deaa9e0`): the probe compiles the exact rendered GLSL helper
+  `iwWhitewaterAlpha` from `seaDisplayGlsl()` through `test/glsl-eval.mjs`
+  and feeds it the CPU wave equation `sampleWave` state from production
+  seeded schedules: 3 seeds (`inwave`, `naive-player`, `seed-3`), every
+  good/exceptional wave arriving in 0-240 s (15 waves), 8 along positions in
+  `[1, min(shoulderLength, 40)]` m, 10 across-crest offsets over the foam
+  footprint (base dzGate >= 0.20), foam ages 0.8-16 s, kept where
+  `broken >= 0.9`, wave visibility >= 0.5, `t <= endTime`; display inputs
+  `pixelWorld=0.04`, noon (`lowSunAmt=0`), prone (`proneAmt=1`), n=11270.
+  - Mean alpha **0.249 -> 0.633** (target 0.45-0.85); std **0.329 -> 0.253**
+    (>= 0.12); alpha > 0.5 on **25.3% -> 72.5%** (>= 55%); alpha > 0.1 on
+    **42.6% -> 95.0%** (>= 85%); openHole > 0.5 on **42.4% -> 13.7%**
+    (<= 20%); flat white (alpha >= 0.85) **5.4% -> 12.6%** (< 35%).
+  - Age ordering strict and long-lived: fresh mean **0.440 -> 0.733**, mid
+    **0.223 -> 0.600**, old (> 9.5 s) **0.133 -> 0.576** (>= 0.30).
+  - Lifecycle: `WAVE_SHAPE.foamVeilAge` 9.5 -> 8, `foamFadeSpan` 1.9 -> 10
+    (veil fade zero end 18.05 s -> 80 s), generated in `waveFieldGlsl()`
+    (`smoothstepGlsl(8.0, 80.0, foamAge)`), CPU/GLSL foam parity <= 1e-5
+    sampled through 4-16 s; old foam keeps ~0.96 veil at 16 s (was ~0.15).
+    Closeout continuity stays: >= 5 boards travel past `closeEnd`, max
+    per-frame foam jump <= 0.02, exactly zero at the per-wave fade end, and
+    display alpha mean stays >= 0.20 at closeEnd + 5 boards over audited
+    production closeouts (min sampled closeEnd mean 0.48, +5 boards 0.29
+    across 46 audited waves/12 seeds).
+  - Display model extracted to `iwWhitewaterAlpha` (`seaDisplayGlsl()`,
+    returns `vec4(foamAlpha, openHole, litRaw, fleckMix)`) using scalar
+    mirrors of the scene's `hash21`/`noise2` (`iwSceneHash21`/
+    `iwSceneNoise2`); `src/scene.ts` calls it, so the probe measures the exact
+    rendered coverage/alpha formula. Fine froth grain folded into `litRaw`
+    so surface grain is preserved without a fifth return channel.
+- Gotchas: acceptance is the deterministic alpha/hole model, not screenshot
+  iteration (repo verification economy: Lucy/Wyatt check one preview and
+  player-view feel). The truncation-fade foam jump bound in
+  `test/wave-continuity.test.mjs` moved 0.003 -> 0.005 because the
+  long-lived veil keeps ~2x more foam at that age (measured 0.0017 -> 0.0036,
+  same ~7% relative step, geometry bound unchanged).
+
 ## Performance / mobile
 - Player: opens on mid-range phone, portrait, touch drag only.
 - Drive: build size check + perf harness; real-device check when available.

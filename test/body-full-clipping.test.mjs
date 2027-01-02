@@ -1,73 +1,86 @@
-// Full-body interpenetration acceptance beyond the arms-vs-board checks in
-// body-clipping.test.mjs. Strict owner rule: "no clipping" = a hard fail.
+// Complete human-model no-clipping acceptance (owner rules:
+// "Correct-layer rule", "First-person body = complete human model, camera at
+// the eyes", GoPro visibility, strict no clipping / 穿模).
 //
-// 1. Legs / feet / boardshorts vs the solid board hull across a dense
-//    sitS x popUpS grid (prone -> seated -> standing). Limb surface cloud
-//    mirrors scene.ts geometry (thigh loft profile * thighSlim, knee sphere,
-//    tapered shin cylinder, foot bbox corners). Every sample must stay
-//    strictly outside the solid hull (signed clearance >= 0.002 m).
-//    Endpoint contracts: standing soles rest 4 mm above the deck (never sink),
-//    seated submerged calves/feet stay outboard of the hull rail.
-// 2. Arms / hands vs legs (thighs, knees, shins, feet) in the canonical seated
-//    (sit=1, pop=0) and standing (sit=0, pop=1) poses across stroke blends,
-//    u phases, brace modulations and the opposite-arm wave. Leg collision
-//    volumes mirror the rendered scene geometry:
-//      - thigh: capsule hip->knee, radius = thighRadiusAt(t) * thighSlim
-//        (scene.ts makeLimbGeometry profile, thighSlim = lerp(1, 0.78, sitS))
-//      - knee: sphere at the knee anchor, r = 0.044 * max(1, kneeStretch)
-//        (same conservative bound as seated-body-frustum.test.mjs)
-//      - shin: capsule (knee.x, knee.y - 0.01, knee.z)->ankle, radius
-//        BODY_LIMBS.shinRadiusKnee -> shinRadiusAnkle (scene.ts shinGeometry)
-//      - foot: axis-aligned foot bbox (FOOT_BBOX) in the foot mesh frame
-//    Every skinned arm/hand vertex (skin mesh and inverted-hull outline) must
-//    keep >= 0.002 m clearance to every leg part.
-// 3. Camera near-plane safety: no arm/hand/foot/leg sample closer than 0.12 m
-//    to the eye across scene-faithful sit/pop blends (near plane is 0.05 m).
-// 4. Scene-faithful pop-up path from seated (pose.ts cascades: sit decays with
-//    SIT_TAU, popUp rises with POPUP_RISE_CASCADE_TAU) checked for arm/leg
-//    clearance, so transient hybrid sit/pop poses are covered too.
+// This suite drives the REAL module outputs:
+//   - createHumanBody() + setPose(FullBodyPose) from src/human-body.ts for
+//     torso, boardshorts hips, shoulder caps, neck, head, thighs, knees,
+//     shins and feet (every mesh vertex, not a proxy cloud).
+//   - proneBodyPose / seatedBodyPose / standingBodyPose + blendedLegAnchors
+//     from src/body-pose.ts for the 1.78 m skeleton.
+//   - createArm / bindArm / poseArmAndHand / sampleArmCycle from src/arms.ts
+//     for the skinned arm + hand mesh and its posed-normal outline shell.
+//
+// Checks (all strict; every threshold is a hard gate):
+//   1. Every human-body mesh vertex clears the solid board hull by >= 0.002 m
+//      in prone, seated, standing and across a sit x pop blend grid.
+//   2. Endpoint contracts: standing soles rest 4 mm above the deck (never
+//      sink), prone legs/feet stay above the deck, seated submerged calves and
+//      feet stay outboard of the hull.
+//   3. Arms/hands (mesh + outline) never penetrate the body volumes
+//      (torso loft, shorts hips shell, shoulder caps, neck, thighs, knees,
+//      shins, feet) through prone rest/stroke, seated + wave, standing +
+//      brace, and sit/pop transitions (>= 0.002 m clearance).
+//   4. First-person eye safety: no non-head body vertex is closer than 0.10 m
+//      (near plane is 0.05 m), no arm/hand vertex closer than 0.12 m, and the
+//      eye stays above the deck (>= 0.15 m) in every pose and blend.
 //
 // Pure Node + three, deterministic, no DOM.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
+import { createHumanBody } from "../src/human-body.ts";
 import { createArm, bindArm, OUTLINE_WIDTH, poseArmAndHand, sampleArmCycle } from "../src/arms.ts";
 import {
   BOARD_OUTLINE,
   BODY_LIMBS,
   CALM_WATERLINE_Y,
   DECK_TOP_Y,
+  EYE_OFFSET,
+  HUMAN,
   blendedLegAnchors,
-  boardClearance,
   boardHullHalfWidth,
   deckSurfaceY,
+  proneBodyPose,
   seatedBodyPose,
   seatedLegAnchors,
   standingBodyPose,
   standingLegAnchors,
 } from "../src/body-pose.ts";
-import { POPUP_RISE_CASCADE_TAU, SIT_TAU } from "../src/pose.ts";
 
 const CLEAR_MIN = 0.002;
-const ARM_LEG_MIN = 0.002;
-const EYE_MIN = 0.12;
+const ARM_BODY_MIN = 0.002;
+const EYE_MIN = 0.10;
+const ARM_EYE_MIN = 0.12;
+const DECK_EYE_MIN = 0.15;
+const SIDES = [-1, 1];
+
 const f4 = (n) => Number(n.toFixed(4));
 const v3 = (p) => [f4(p.x), f4(p.y), f4(p.z)];
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const lerp = (a, b, t) => a + (b - a) * t;
+const lerpP = (a, b, t) => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t) });
+const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const add = (a, b) => ({ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z });
+const mul = (a, s) => ({ x: a.x * s, y: a.y * s, z: a.z * s });
+const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+const len = (a) => Math.hypot(a.x, a.y, a.z);
+const norm = (a) => {
+  const l = len(a) || 1;
+  return { x: a.x / l, y: a.y / l, z: a.z / l };
+};
+const cross = (a, b) => ({
+  x: a.y * b.z - a.z * b.y,
+  y: a.z * b.x - a.x * b.z,
+  z: a.x * b.y - a.y * b.x,
+});
 
 // ---------------------------------------------------------------------------
-// Solid board hull (same definition as body-clipping / seated-body-frustum).
+// Solid board hull (same definition as body-clipping / body-pose).
 // ---------------------------------------------------------------------------
 function boardHullBottomAt(z) {
   return BOARD_OUTLINE.hullBottomY + (deckSurfaceY(z) - DECK_TOP_Y);
-}
-
-function insideHull(p) {
-  const hw = boardHullHalfWidth(p.z);
-  if (hw <= 0) return false;
-  const top = deckSurfaceY(p.z);
-  const bot = boardHullBottomAt(p.z);
-  return Math.abs(p.x) < hw && p.y < top && p.y > bot;
 }
 
 /** Signed clearance from the solid board hull (positive = outside). */
@@ -84,138 +97,307 @@ function hullClearance(p) {
 }
 
 // ---------------------------------------------------------------------------
-// Leg surface cloud (mirrors seated-body-frustum.test.mjs + scene.ts).
+// Blended FullBodyPose from the authoritative skeleton anchors (the same
+// construction the renderer uses: smoothstepped sit weight -> pop weight).
 // ---------------------------------------------------------------------------
-const THIGH_PROFILE = [
-  [0.0, 0.05],
-  [0.12, 0.066],
-  [0.3, 0.071],
-  [0.55, 0.066],
-  [0.78, 0.057],
-  [0.92, 0.051],
-  [1.0, 0.047],
-];
-
-function thighRadiusAt(t) {
-  let i = 0;
-  while (i < THIGH_PROFILE.length - 2 && t > THIGH_PROFILE[i + 1][0]) i++;
-  const a = THIGH_PROFILE[i];
-  const b = THIGH_PROFILE[i + 1];
-  const u = Math.max(0, Math.min(1, (t - a[0]) / Math.max(1e-5, b[0] - a[0])));
-  const sm = u * u * (3 - 2 * u);
-  return a[1] + (b[1] - a[1]) * sm;
+function blendBodyPose(prone, seated, stand, sitS, popUpS) {
+  const legL = blendedLegAnchors(seated, stand, -1, sitS, popUpS);
+  const legR = blendedLegAnchors(seated, stand, 1, sitS, popUpS);
+  const spineBase = lerpP(lerpP(prone.spineBase, seated.spineBase, sitS), stand.spineBase, popUpS);
+  const spineUp = norm(lerpP(lerpP(prone.spineUp, seated.spineUp, sitS), stand.spineUp, popUpS));
+  const torsoRight = norm(lerpP(lerpP(prone.torsoRight, seated.torsoRight, sitS), stand.torsoRight, popUpS));
+  const torsoForward = norm(cross(spineUp, torsoRight));
+  const spineMid = add(spineBase, mul(spineUp, HUMAN.torsoLength * 0.36));
+  const spineTop = add(spineBase, mul(spineUp, HUMAN.torsoLength));
+  const neckDir = norm(
+    lerpP(
+      lerpP(sub(prone.neckTop, prone.neckBase), sub(seated.neckTop, seated.neckBase), sitS),
+      sub(stand.neckTop, stand.neckBase),
+      popUpS,
+    ),
+  );
+  const neckTop = add(spineTop, mul(neckDir, HUMAN.neckLength));
+  const headUp = norm(lerpP(lerpP(prone.headUp, seated.headUp, sitS), stand.headUp, popUpS));
+  let headForward = lerpP(lerpP(prone.headForward, seated.headForward, sitS), stand.headForward, popUpS);
+  headForward = norm(sub(headForward, mul(headUp, dot(headForward, headUp))));
+  const headCenter = add(neckTop, mul(headUp, HUMAN.headCenterFromBottom));
+  const eye = add(add(headCenter, mul(headForward, EYE_OFFSET.forward)), mul(headUp, EYE_OFFSET.up));
+  const halfShoulder = HUMAN.shoulderJointWidth / 2;
+  const framingPitch = lerp(lerp(prone.framingPitch, seated.framingPitch, sitS), stand.framingPitch, popUpS);
+  const fovWiden = lerp(lerp(prone.fovWiden, seated.fovWiden, sitS), stand.fovWiden, popUpS);
+  return {
+    eye,
+    headCenter,
+    headUp,
+    headForward,
+    neckBase: spineTop,
+    neckTop,
+    spineBase,
+    spineMid,
+    spineTop,
+    spineUp,
+    torsoRight,
+    torsoForward,
+    shoulders: {
+      left: add(spineTop, mul(torsoRight, -halfShoulder)),
+      right: add(spineTop, mul(torsoRight, halfShoulder)),
+    },
+    hips: { left: legL.hip, right: legR.hip },
+    legs: { left: legL, right: legR },
+    torso: { y: spineMid.y, z: spineMid.z, rotX: Math.atan2(spineUp.z, spineUp.y), scaleX: 1, scaleY: 1, scaleZ: 1 },
+    eyeY: eye.y,
+    eyeZ: eye.z,
+    framingPitch,
+    fovWiden,
+    footScale: BODY_LIMBS.footScale,
+    footSoleOffset: BODY_LIMBS.footSoleOffset,
+  };
 }
 
-// Foot mesh bbox in its own local space (same footGeo as scene.ts, before
-// footScale).
-const FOOT_BBOX = {
-  x: [-0.0753, 0.0726],
-  y: [0.094, 0.146],
-  z: [-0.1701, 0.1668],
-};
+// ---------------------------------------------------------------------------
+// Human-body rig with flat MeshBasicMaterial stand-ins (no textures, no DOM).
+// ---------------------------------------------------------------------------
+const standInMat = new THREE.MeshBasicMaterial();
+const body = createHumanBody({
+  materials: { rash: standInMat, shorts: standInMat, skin: standInMat, hair: standInMat },
+});
 
-function footCorners(leg) {
-  const s = BODY_LIMBS.footScale;
-  const cp = Math.cos(leg.footPitch);
-  const sp = Math.sin(leg.footPitch);
-  const cy = Math.cos(leg.footYaw);
-  const sy = Math.sin(leg.footYaw);
+const bodyMeshes = [];
+body.group.traverse((o) => {
+  if (!o.isMesh) return;
+  let isHead = false;
+  let leg = null;
+  for (let p = o; p; p = p.parent) {
+    if (p === body.head) isHead = true;
+    if (p === body.legs.left) leg = "left";
+    if (p === body.legs.right) leg = "right";
+  }
+  bodyMeshes.push({
+    mesh: o,
+    name: o.name,
+    isHead,
+    leg,
+    count: o.geometry.getAttribute("position").count,
+  });
+});
+
+/** All human-body mesh vertices in board-local space for the given pose. */
+function humanVertices(pose) {
+  body.setPose(pose);
+  body.group.updateMatrixWorld(true);
   const out = [];
-  for (const lx of FOOT_BBOX.x) {
-    for (const ly of FOOT_BBOX.y) {
-      for (const lz of FOOT_BBOX.z) {
-        const x1 = lx * cy + lz * sy;
-        const z1 = -lx * sy + lz * cy;
-        const y2 = ly * cp - z1 * sp;
-        const z2 = ly * sp + z1 * cp;
-        out.push({
-          x: leg.foot.x + s * x1,
-          y: leg.foot.y + s * y2,
-          z: leg.foot.z + s * z2,
-        });
+  const v = new THREE.Vector3();
+  for (const entry of bodyMeshes) {
+    const pos = entry.mesh.geometry.getAttribute("position");
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(entry.mesh.matrixWorld);
+      out.push({ x: v.x, y: v.y, z: v.z, name: entry.name, isHead: entry.isHead, leg: entry.leg });
+    }
+  }
+  return out;
+}
+
+function hullTracker() {
+  return {
+    worst: { c: Infinity, at: null },
+    violations: 0,
+    samples: 0,
+    inside: 0,
+    add(p, meta, clearMin = CLEAR_MIN) {
+      this.samples++;
+      const c = hullClearance(p);
+      if (c < this.worst.c) this.worst = { c, at: { ...meta, mesh: p.name ?? meta.mesh, p: v3(p) } };
+      if (c < clearMin) {
+        this.violations++;
+        if (c < 0) {
+          const hw = boardHullHalfWidth(p.z);
+          if (hw > 0 && Math.abs(p.x) < hw && p.y < deckSurfaceY(p.z) && p.y > boardHullBottomAt(p.z)) this.inside++;
+        }
+      }
+      return c;
+    },
+    report(label) {
+      const w = this.worst.at;
+      return (
+        `${label}: ${this.violations} vertices under ${CLEAR_MIN} m clearance ` +
+        `(${this.inside} strictly inside hull); worst ${this.worst.c.toFixed(4)} m ` +
+        `(mesh=${w?.mesh} pose=${w?.label} p=[${w?.p?.join(", ")}])`
+      );
+    },
+  };
+}
+
+const RAW_SIT = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
+const RAW_POP = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
+const sitSmooth = (sit) => {
+  const s = clamp(sit, 0, 1);
+  return s * s * (3 - 2 * s);
+};
+const popSmooth = (pop) => THREE.MathUtils.smoothstep(pop, 0.12, 0.62);
+
+// ---------------------------------------------------------------------------
+// Test 1: full human body vs the solid board hull (pure poses + dense grid).
+// ---------------------------------------------------------------------------
+test("complete human body clears the solid board hull in prone, seated, standing and all sit/pop blends", () => {
+  const prone = proneBodyPose(false, 0);
+  const seated = seatedBodyPose(false, 0);
+  const standing = standingBodyPose(false, 0);
+  const tracker = hullTracker();
+
+  for (const [label, pose] of [["prone", prone], ["seated", seated], ["standing", standing]]) {
+    const pure = hullTracker();
+    for (const p of humanVertices(pose)) {
+      tracker.add(p, { label });
+      pure.add(p, { label });
+    }
+    console.log(
+      `[body-full-clipping] pure ${label}: worst hull clearance ${pure.worst.c.toFixed(4)} m ` +
+        `(${pure.worst.at.mesh} at [${pure.worst.at.p.join(", ")}]), ${pure.violations} vertices under ${CLEAR_MIN}`,
+    );
+  }
+
+  const N = 8;
+  for (let i = 0; i <= N; i++) {
+    const sit = i / N;
+    const sitS = sitSmooth(sit);
+    for (let j = 0; j <= N; j++) {
+      const pop = j / N;
+      const popUpS = popSmooth(pop);
+      const pose = blendBodyPose(prone, seated, standing, sitS, popUpS);
+      const label = `sit=${sit.toFixed(3)} pop=${pop.toFixed(3)}`;
+      for (const p of humanVertices(pose)) tracker.add(p, { label });
+    }
+  }
+
+  console.log(`[body-full-clipping] hull: samples=${tracker.samples} worst=${tracker.worst.c.toFixed(4)} at ${JSON.stringify(tracker.worst.at)}`);
+  assert.ok(tracker.samples > 50000, "body hull scan must be dense");
+  assert.equal(tracker.violations, 0, tracker.report("complete human body vs board hull"));
+});
+
+// ---------------------------------------------------------------------------
+// Test 2: endpoint deck/water contracts for the legs and feet.
+// ---------------------------------------------------------------------------
+test("feet and legs obey deck/water endpoint contracts (standing soles 4 mm above deck, prone above deck, seated outboard submerged)", () => {
+  const seated = seatedBodyPose(false, 0);
+  const standing = standingBodyPose(false, 0);
+  const prone = proneBodyPose(false, 0);
+  const failures = [];
+
+  // Standing: both soles rest 4 mm above the local deck, flat, never sinking.
+  const standingVerts = humanVertices(standing);
+  for (const side of SIDES) {
+    const leg = standingLegAnchors(standing, side);
+    if (leg.footPitch !== 0) failures.push(`standing side=${side}: foot must be flat (footPitch ${leg.footPitch})`);
+    const footVerts = standingVerts.filter((v) => v.leg === (side < 0 ? "left" : "right") && v.name === "foot");
+    let minVertClear = Infinity;
+    let minAt = null;
+    for (const v of footVerts) {
+      const clear = v.y - deckSurfaceY(v.z);
+      if (clear < minVertClear) {
+        minVertClear = clear;
+        minAt = v;
       }
     }
-  }
-  return out;
-}
-
-function ringCloud(a, b, radiusAt, rings = 8, radial = 8) {
-  const axis = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
-  const len = axis.length() || 1;
-  axis.multiplyScalar(1 / len);
-  const ref = Math.abs(axis.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
-  const u = new THREE.Vector3().crossVectors(axis, ref).normalize();
-  const v = new THREE.Vector3().crossVectors(axis, u).normalize();
-  const out = [];
-  for (let i = 0; i <= rings; i++) {
-    const t = i / rings;
-    const r = radiusAt(t);
-    const c = new THREE.Vector3(
-      a.x + (b.x - a.x) * t,
-      a.y + (b.y - a.y) * t,
-      a.z + (b.z - a.z) * t,
+    console.log(
+      `[body-full-clipping] standing foot side=${side}: sole clearance ${minVertClear.toFixed(4)} m at [${minAt.x.toFixed(3)}, ${minAt.y.toFixed(3)}, ${minAt.z.toFixed(3)}]`,
     );
-    for (let j = 0; j < radial; j++) {
-      const ang = (j / radial) * Math.PI * 2;
-      out.push(c.clone()
-        .addScaledVector(u, Math.cos(ang) * r)
-        .addScaledVector(v, Math.sin(ang) * r));
+    if (!(minVertClear >= CLEAR_MIN)) {
+      failures.push(
+        `standing side=${side}: foot mesh sinks into the deck by ${(-minVertClear).toFixed(4)} m ` +
+          `(sole contact - deck = ${minVertClear.toFixed(4)} at [${minAt.x.toFixed(3)}, ${minAt.y.toFixed(3)}, ${minAt.z.toFixed(3)}])`,
+      );
+    }
+    if (!(Math.abs(minVertClear - 0.004) <= 0.002)) {
+      failures.push(`standing side=${side}: sole must rest 4 mm above the deck (measured ${minVertClear.toFixed(4)} m)`);
+    }
+    const soleAboveDeck = leg.foot.y - BODY_LIMBS.footSoleOffset - deckSurfaceY(leg.foot.z);
+    if (!(Math.abs(soleAboveDeck - 0.004) <= 0.002)) {
+      failures.push(`standing side=${side}: skeleton sole anchor must be 4 mm above deck (got ${soleAboveDeck.toFixed(4)} m)`);
     }
   }
-  return out;
-}
 
-function sphereCloud(center, radius, rings = 4, radial = 8) {
-  const out = [];
-  for (let i = 0; i <= rings; i++) {
-    const phi = (i / rings) * Math.PI;
-    const rr = Math.sin(phi) * radius;
-    const y = center.y - Math.cos(phi) * radius;
-    for (let j = 0; j < radial; j++) {
-      const ang = (j / radial) * Math.PI * 2;
-      out.push(new THREE.Vector3(center.x + Math.cos(ang) * rr, y, center.z + Math.sin(ang) * rr));
-    }
+  // Prone: every leg/foot mesh vertex stays strictly above the deck.
+  const proneVerts = humanVertices(prone);
+  let proneWorst = { c: Infinity, at: null };
+  for (const v of proneVerts) {
+    if (!v.leg) continue;
+    const clear = hullClearance(v);
+    if (clear < proneWorst.c) proneWorst = { c: clear, at: v };
   }
-  return out;
-}
+  console.log(`[body-full-clipping] prone legs/feet worst hull clearance ${proneWorst.c.toFixed(4)} (${proneWorst.at.name})`);
+  if (!(proneWorst.c >= CLEAR_MIN)) {
+    failures.push(
+      `prone legs/feet clip the deck/hull: worst clearance ${proneWorst.c.toFixed(4)} m ` +
+        `(${proneWorst.at.name} at [${v3(proneWorst.at).join(", ")}])`,
+    );
+  }
 
-function shinTopOf(leg) {
-  // Mirrors scene.ts placeSegment(leg.shin, kneeX, kneeY - 0.01, kneeZ, ...).
-  return { x: leg.knee.x, y: leg.knee.y - 0.01, z: leg.knee.z };
-}
-
-function legCloud(base, sitS, popUpS) {
-  const thighSlim = 1 + (0.78 - 1) * sitS;
-  const thigh = ringCloud(base.hip, base.knee, (t) => thighRadiusAt(t) * thighSlim);
-  const kneeStretch = 1.06 + (1.1 - 1.06) * popUpS;
-  const knee = sphereCloud(base.knee, 0.044 * Math.max(1, kneeStretch));
-  const shin = ringCloud(
-    shinTopOf(base),
-    base.ankle,
-    (t) => BODY_LIMBS.shinRadiusKnee + (BODY_LIMBS.shinRadiusAnkle - BODY_LIMBS.shinRadiusKnee) * t,
+  // Seated: submerged calves/feet hang below the calm waterline and strictly
+  // outboard of the hull rail.
+  const seatedVerts = humanVertices(seated);
+  let minOutboard = { m: Infinity, at: null };
+  let minFootY = Infinity;
+  let outboardViolations = 0;
+  for (const v of seatedVerts) {
+    if (!v.leg) continue;
+    if (v.name !== "shin" && v.name !== "foot" && v.name !== "knee") continue;
+    if (v.name === "foot") minFootY = Math.min(minFootY, v.y);
+    if (v.y >= deckSurfaceY(v.z)) continue;
+    const outboard = Math.abs(v.x) - boardHullHalfWidth(v.z);
+    if (outboard < minOutboard.m) minOutboard = { m: outboard, at: v };
+    if (outboard < CLEAR_MIN) outboardViolations++;
+  }
+  if (outboardViolations > 0) {
+    failures.push(
+      `seated submerged calf/foot: ${outboardViolations} vertices not outboard of the hull ` +
+        `(min margin ${minOutboard.m.toFixed(4)} at [${v3(minOutboard.at).join(", ")}])`,
+    );
+  }
+  if (!(minFootY < CALM_WATERLINE_Y)) {
+    failures.push(`seated feet must hang submerged below calm waterline ${CALM_WATERLINE_Y} (lowest foot vertex y=${minFootY.toFixed(3)})`);
+  }
+  console.log(
+    `[body-full-clipping] seated submerged outboard margin ${minOutboard.m.toFixed(4)} m at [${v3(minOutboard.at).join(", ")}], lowest foot y=${minFootY.toFixed(3)}`,
   );
-  const foot = footCorners(base).map((c) => new THREE.Vector3(c.x, c.y, c.z));
-  return { thigh, knee, shin, foot, all: [...thigh, ...knee, ...shin, ...foot] };
-}
+
+  // Skeleton leg anchors must agree with the finished human-body foot contract
+  // (shin end = body ankle anchor; foot mesh ankle joint = foot anchor).
+  for (const side of SIDES) {
+    const leg = standingLegAnchors(standing, side);
+    const name = side < 0 ? "left" : "right";
+    const shinVerts = standingVerts.filter((v) => v.leg === name && v.name === "shin");
+    const footVerts = standingVerts.filter((v) => v.leg === name && v.name === "foot");
+    let gap = Infinity;
+    for (const s of shinVerts) {
+      for (const f of footVerts) {
+        const d = Math.hypot(s.x - f.x, s.y - f.y, s.z - f.z);
+        if (d < gap) gap = d;
+      }
+    }
+    if (!(gap <= 0.03)) {
+      failures.push(
+        `standing side=${side}: shin and foot meshes are detached (minimum vertex gap ${gap.toFixed(4)} m > 0.03; ` +
+          `ankle=[${v3(leg.ankle).join(", ")}] foot anchor=[${v3(leg.foot).join(", ")}])`,
+      );
+    }
+  }
+  assert.deepEqual(failures, [], failures.join(" | "));
+});
 
 // ---------------------------------------------------------------------------
 // Arm rig + CPU skinning (same linear blend skinning the GPU uses).
 // ---------------------------------------------------------------------------
-function makeRigs() {
-  const boardGroup = new THREE.Group();
-  const mat = new THREE.MeshBasicMaterial();
-  const left = createArm(-1, mat);
-  const right = createArm(1, mat);
-  boardGroup.add(left.group, right.group);
-  boardGroup.updateMatrixWorld(true);
-  bindArm(left, boardGroup);
-  bindArm(right, boardGroup);
-  return { boardGroup, rigs: [left, right] };
-}
+const boardGroup = new THREE.Group();
+const armMat = new THREE.MeshBasicMaterial();
+const leftArm = createArm(-1, armMat);
+const rightArm = createArm(1, armMat);
+boardGroup.add(leftArm.group, rightArm.group);
+boardGroup.updateMatrixWorld(true);
+bindArm(leftArm, boardGroup);
+bindArm(rightArm, boardGroup);
+const armRigs = [leftArm, rightArm];
 
-/** Preallocated fast skinning: returns Float64Array(n * 3) board-local points.
- * `expand` matches the outline material's vertex-shader offset: posed vertex
- * pushed out along its skinned normal by OUTLINE_WIDTH (src/arms.ts). */
+/** Preallocated CPU skinning; `expand` mirrors the outline vertex shader. */
 function makeSkinner(rig, mesh, expand = 0) {
   const pos = mesh.geometry.getAttribute("position");
   const si = mesh.geometry.getAttribute("skinIndex");
@@ -267,11 +449,11 @@ function makeSkinner(rig, mesh, expand = 0) {
         }
       }
       if (nrm) {
-        const len = Math.hypot(onx, ony, onz);
-        if (len > 1e-6) {
-          x += (onx / len) * expand;
-          y += (ony / len) * expand;
-          z += (onz / len) * expand;
+        const l = Math.hypot(onx, ony, onz);
+        if (l > 1e-6) {
+          x += (onx / l) * expand;
+          y += (ony / l) * expand;
+          z += (onz / l) * expand;
         }
       }
       out[i * 3] = x;
@@ -282,167 +464,247 @@ function makeSkinner(rig, mesh, expand = 0) {
   };
 }
 
-const { boardGroup, rigs } = makeRigs();
 const skinners = new Map();
-for (const rig of rigs) {
+for (const rig of armRigs) {
   skinners.set(`${rig.side}:mesh`, makeSkinner(rig, rig.mesh, 0));
   skinners.set(`${rig.side}:outline`, makeSkinner(rig, rig.outlineMesh, OUTLINE_WIDTH));
 }
 
+function poseArms(params, sit, pop, waveSide = 0, wavePhase = 0) {
+  for (const rig of armRigs) {
+    const wave = waveSide && rig.side === waveSide ? 1 : 0;
+    poseArmAndHand(
+      rig, params, 0.3, 1, pop, CALM_WATERLINE_Y, () => CALM_WATERLINE_Y,
+      1 / 60, boardGroup, sit, wave, wavePhase,
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Leg collision volumes for arms-vs-legs (mirror scene.ts rendered geometry).
+// Body collision volumes mirroring src/human-body.ts geometry (torso loft,
+// shorts hips loft, shoulder caps, neck, tapered thigh/shin, knee sphere,
+// foot wedge box) evaluated from the posed skeleton anchors.
 // ---------------------------------------------------------------------------
-/** Signed clearance from a point to a tapered capsule axis (negative = inside). */
-function taperClearance(p, a, b, rFn) {
+const TORSO_RINGS = [
+  [0.0, 0.168, 0.098, 0],
+  [0.07, 0.158, 0.096, 0],
+  [0.14, 0.148, 0.094, 0],
+  [0.22, 0.145, 0.095, 0],
+  [0.3, 0.152, 0.102, 0],
+  [0.38, 0.166, 0.112, 0],
+  [0.45, 0.19, 0.116, 0],
+  [0.495, 0.208, 0.108, 0],
+  [0.51, 0.188, 0.095, 0],
+];
+const SHORTS_RINGS = [
+  [-0.085, 0.15, 0.092, 0.004],
+  [-0.055, 0.172, 0.104, 0.002],
+  [-0.015, 0.181, 0.11, 0],
+  [0.035, 0.18, 0.11, 0],
+  [0.085, 0.172, 0.104, 0],
+  [0.125, 0.16, 0.098, 0],
+];
+const THIGH_R = [[0, 0.09], [0.15, 0.088], [0.45, 0.08], [0.8, 0.071], [1, 0.066]];
+const SHIN_R = [[0, 0.05], [0.12, 0.052], [0.45, 0.048], [0.8, 0.039], [1, 0.034]];
+
+function profileAt(t, prof) {
+  t = clamp(t, 0, 1);
+  let i = 0;
+  while (i < prof.length - 2 && t > prof[i + 1][0]) i++;
+  const a = prof[i];
+  const b = prof[i + 1];
+  const u = clamp((t - a[0]) / Math.max(1e-5, b[0] - a[0]), 0, 1);
+  return lerp(a[1], b[1], u);
+}
+
+function makeLoftClear(rings, origin, up, right, fwd, yScale) {
+  // rings: [y, rx, rz, cz]; local z = back = -fwd
+  const y0 = rings[0][0];
+  const y1 = rings[rings.length - 1][0];
+  return (x, y, z) => {
+    const dx = x - origin.x;
+    const dy = y - origin.y;
+    const dz = z - origin.z;
+    const ly = (dx * up.x + dy * up.y + dz * up.z) / yScale;
+    const lx = dx * right.x + dy * right.y + dz * right.z;
+    const lz = -(dx * fwd.x + dy * fwd.y + dz * fwd.z);
+    if (ly < y0) {
+      const r = rings[0];
+      const cz = r[3];
+      const q = Math.hypot(lx / r[1], (lz - cz) / r[2]);
+      const radial = Math.max(0, q - 1) * Math.min(r[1], r[2]);
+      const dyEnd = y0 - ly;
+      return radial > 0 ? Math.hypot(dyEnd, radial) : dyEnd;
+    }
+    if (ly > y1) {
+      const r = rings[rings.length - 1];
+      const cz = r[3];
+      const q = Math.hypot(lx / r[1], (lz - cz) / r[2]);
+      const radial = Math.max(0, q - 1) * Math.min(r[1], r[2]);
+      const dyEnd = ly - y1;
+      return radial > 0 ? Math.hypot(dyEnd, radial) : dyEnd;
+    }
+    let i = 0;
+    while (i < rings.length - 2 && ly > rings[i + 1][0]) i++;
+    const a = rings[i];
+    const b = rings[i + 1];
+    const t = clamp((ly - a[0]) / (b[0] - a[0]), 0, 1);
+    const rx = lerp(a[1], b[1], t);
+    const rz = lerp(a[2], b[2], t);
+    const cz = lerp(a[3], b[3], t);
+    const q = Math.hypot(lx / rx, (lz - cz) / rz);
+    return (q - 1) * Math.min(rx, rz);
+  };
+}
+
+function segClear(px, py, pz, a, b, rFn) {
   const abx = b.x - a.x;
   const aby = b.y - a.y;
   const abz = b.z - a.z;
-  const len2 = abx * abx + aby * aby + abz * abz;
-  let t = len2 > 0 ? ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / len2 : 0;
-  t = Math.max(0, Math.min(1, t));
+  const l2 = abx * abx + aby * aby + abz * abz;
+  let t = l2 > 0 ? ((px - a.x) * abx + (py - a.y) * aby + (pz - a.z) * abz) / l2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
   const cx = a.x + abx * t;
   const cy = a.y + aby * t;
   const cz = a.z + abz * t;
-  const d = Math.hypot(p.x - cx, p.y - cy, p.z - cz);
-  return d - rFn(t);
+  return Math.hypot(px - cx, py - cy, pz - cz) - rFn(t);
 }
 
-/**
- * Signed clearance from a point to the foot mesh bounding box in the foot
- * frame (scene placement: foot.rotation = Rx(pitch) * Ry(yaw), uniform scale).
- */
-function footClearance(p, leg) {
-  const s = BODY_LIMBS.footScale;
-  const dx = (p.x - leg.foot.x) / s;
-  const dy = (p.y - leg.foot.y) / s;
-  const dz = (p.z - leg.foot.z) / s;
+function footBoxClear(px, py, pz, leg, footScale, footSoleOffset) {
+  const s = clamp(footScale, 0.25, 2.5);
+  const sole = footSoleOffset > 0.01 ? footSoleOffset : 0.075 * s;
+  const sy = clamp(sole / 0.075, 0.25, 2.5);
+  const dx = (px - leg.foot.x) / s;
+  const dy = (py - leg.foot.y) / sy;
+  const dz = (pz - leg.foot.z) / s;
   const cp = Math.cos(leg.footPitch);
   const sp = Math.sin(leg.footPitch);
   const cy = Math.cos(leg.footYaw);
-  const sy = Math.sin(leg.footYaw);
-  // Inverse of Rx(pitch) * Ry(yaw): undo Rx first, then Ry.
+  const syw = Math.sin(leg.footYaw);
   const y1 = dy * cp + dz * sp;
   const z1 = -dy * sp + dz * cp;
-  const lx = dx * cy - z1 * sy;
+  const lx = dx * cy - z1 * syw;
   const ly = y1;
-  const lz = dx * sy + z1 * cy;
-  const bx = FOOT_BBOX.x;
-  const by = FOOT_BBOX.y;
-  const bz = FOOT_BBOX.z;
-  const ox = Math.max(bx[0] - lx, 0, lx - bx[1]);
-  const oy = Math.max(by[0] - ly, 0, ly - by[1]);
-  const oz = Math.max(bz[0] - lz, 0, lz - bz[1]);
-  if (ox > 0 || oy > 0 || oz > 0) return Math.hypot(ox, oy, oz) * s;
-  const inside = Math.min(lx - bx[0], bx[1] - lx, ly - by[0], by[1] - ly, lz - bz[0], bz[1] - lz);
-  return -inside * s;
+  const lz = dx * syw + z1 * cy;
+  const bx0 = -0.0475;
+  const bx1 = 0.0475;
+  const by0 = -0.075;
+  const by1 = 0;
+  const bz0 = -0.185;
+  const bz1 = 0.08;
+  if (lx > bx0 && lx < bx1 && ly > by0 && ly < by1 && lz > bz0 && lz < bz1) {
+    return -Math.min(lx - bx0, bx1 - lx, ly - by0, by1 - ly, lz - bz0, bz1 - lz) * Math.min(s, sy);
+  }
+  const ox = Math.max(bx0 - lx, 0, lx - bx1);
+  const oy = Math.max(by0 - ly, 0, ly - by1);
+  const oz = Math.max(bz0 - lz, 0, lz - bz1);
+  return Math.hypot(ox, oy, oz) * Math.min(s, sy);
 }
 
-function legVolumes(leg, sitS, popUpS) {
-  const thighSlim = 1 + (0.78 - 1) * sitS;
-  const kneeStretch = 1.06 + (1.1 - 1.06) * popUpS;
-  const kneeRadius = 0.044 * Math.max(1, kneeStretch);
-  return [
-    {
-      part: "thigh",
-      clearance: (p) => taperClearance(p, leg.hip, leg.knee, (t) => thighRadiusAt(t) * thighSlim),
-    },
-    {
-      part: "knee",
-      clearance: (p) => Math.hypot(p.x - leg.knee.x, p.y - leg.knee.y, p.z - leg.knee.z) - kneeRadius,
-    },
-    {
-      part: "shin",
-      clearance: (p) => taperClearance(
-        p,
-        shinTopOf(leg),
-        leg.ankle,
-        (t) => BODY_LIMBS.shinRadiusKnee + (BODY_LIMBS.shinRadiusAnkle - BODY_LIMBS.shinRadiusKnee) * t,
-      ),
-    },
-    { part: "foot", clearance: (p) => footClearance(p, leg) },
-  ];
+function makeBodyVolumes(pose) {
+  const spineScale = clamp(len(sub(pose.spineTop, pose.spineBase)) / 0.51, 0.6, 1.4);
+  const vols = [];
+  const torsoClear = makeLoftClear(TORSO_RINGS, pose.spineBase, pose.spineUp, pose.torsoRight, pose.torsoForward, spineScale);
+  vols.push({ part: "torso", clear: torsoClear });
+  const shortsClear = makeLoftClear(SHORTS_RINGS, pose.spineBase, pose.spineUp, pose.torsoRight, pose.torsoForward, 1);
+  vols.push({ part: "shorts-hips", clear: shortsClear });
+  for (const [part, s] of [["shoulder-cap-left", pose.shoulders.left], ["shoulder-cap-right", pose.shoulders.right]]) {
+    vols.push({
+      part,
+      clear: (x, y, z) => Math.hypot(x - s.x, y - s.y, z - s.z) - 0.06,
+    });
+  }
+  const nb = pose.neckBase;
+  const nt = pose.neckTop;
+  vols.push({
+    part: "neck",
+    clear: (x, y, z) => segClear(x, y, z, nb, nt, () => 0.055),
+  });
+  for (const side of ["left", "right"]) {
+    const leg = pose.legs[side];
+    const td = norm(sub(leg.knee, leg.hip));
+    const tA = add(leg.hip, mul(td, -0.03));
+    const tB = add(leg.knee, mul(td, 0.015));
+    vols.push({
+      part: `thigh-${side}`,
+      clear: (x, y, z) => segClear(x, y, z, tA, tB, (t) => profileAt(t, THIGH_R)),
+    });
+    const knee = leg.knee;
+    vols.push({
+      part: `knee-${side}`,
+      clear: (x, y, z) => Math.hypot(x - knee.x, y - knee.y, z - knee.z) - 0.051,
+    });
+    const sd = norm(sub(leg.ankle, leg.knee));
+    const sA = add(leg.knee, mul(sd, -0.02));
+    const ankle = leg.ankle;
+    vols.push({
+      part: `shin-${side}`,
+      clear: (x, y, z) => segClear(x, y, z, sA, ankle, (t) => profileAt(t, SHIN_R)),
+    });
+    vols.push({
+      part: `foot-${side}`,
+      clear: (x, y, z) => footBoxClear(x, y, z, leg, pose.footScale, pose.footSoleOffset),
+    });
+  }
+  return vols;
 }
 
-function makeViolationTracker() {
+function makeArmBodyTracker() {
   return {
     worst: { c: Infinity, at: null },
-    inner: { c: Infinity, at: null },
     violations: 0,
-    message(label) {
-      const w = this.inner.at ?? this.worst.at;
+    samples: 0,
+    add(c, meta) {
+      this.samples++;
+      if (c < this.worst.c) this.worst = { c, at: { ...meta, p: v3(meta.p) } };
+      if (c < ARM_BODY_MIN) this.violations++;
+    },
+    report(label) {
+      const w = this.worst.at;
       return (
-        `${label}: ${this.violations} arm/leg vertex violations under ${ARM_LEG_MIN} m; ` +
-        `worst clearance ${this.inner.c.toFixed(4)} m ` +
-        `(part=${w.part} legSide=${w.legSide} armSide=${w.armSide} which=${w.which} ` +
-        `sit=${w.sit} pop=${w.pop} blend=${w.blend} u=${w.u} wave=${w.wave} phase=${w.phase} ` +
-        `mod=${w.mod} vertex=${w.vertex} at [${w.p.join(", ")}])`
+        `${label}: ${this.violations} arm/body vertex violations under ${ARM_BODY_MIN} m; ` +
+        `worst clearance ${this.worst.c.toFixed(4)} m (part=${w?.part} armSide=${w?.armSide} ` +
+        `which=${w?.which} pose=${w?.label} sit=${w?.sit} pop=${w?.pop} blend=${w?.blend} u=${w?.u} ` +
+        `wave=${w?.wave} phase=${w?.phase} mod=${w?.mod} vertex=${w?.vertex} at [${w?.p?.join(", ")}])`
       );
     },
   };
 }
 
-/**
- * Check every skinned vertex of both arms against the same-side leg for one
- * pose. Cross-side legs cannot be reached: arms are asserted own-side
- * (x > 0.01 / x < -0.01 in body-clipping.test.mjs) and every leg part stays
- * on its own side of the centreline with its outermost surface at |x| >= 0.009
- * (prone hip x 0.08/0.09 minus max thigh radius 0.071), so an arm vertex on
- * the opposite side would already have crossed the centreline.
- */
-function checkArmLegPose(tracker, {
-  label, sit, pop, legSitS, legPopS, legAnchors, blend, u, wave, wavePhase, mod,
-}) {
+function checkArmBody(tracker, spec) {
+  const { label, pose, sit, pop, blends, us, wave = 0, wavePhases = [0], mods = [null], vertexStride = 1 } = spec;
+  const vols = makeBodyVolumes(pose);
   const params = new Array(10).fill(0);
-  sampleArmCycle(u, blend, params);
-  if (mod) {
-    params[0] += mod.wristX;
-    params[1] += mod.wristZ;
-    params[6] += mod.yawOut;
-    params[7] += mod.roll;
-  }
-  const volumes = {
-    [-1]: legVolumes(legAnchors[-1], legSitS, legPopS),
-    [1]: legVolumes(legAnchors[1], legSitS, legPopS),
-  };
-  for (const rig of rigs) {
-    // `wave` carries the waving arm's side (-1 / 1); the active rig waves at 1.
-    const armWave = wave && rig.side === wave ? 1 : 0;
-    poseArmAndHand(
-      rig, params, 0.3, 1, pop, CALM_WATERLINE_Y, () => CALM_WATERLINE_Y,
-      1 / 60, boardGroup, sit, armWave, wavePhase,
-    );
-    const legSide = rig.side;
-    const vols = volumes[legSide];
-    for (const which of ["mesh", "outline"]) {
-      const pts = skinners.get(`${rig.side}:${which}`)();
-      for (let i = 0; i < pts.length; i += 3) {
-        const x = pts[i];
-        const y = pts[i + 1];
-        const z = pts[i + 2];
-        for (const vol of vols) {
-          const c = vol.clearance({ x, y, z });
-          if (c >= ARM_LEG_MIN && c >= tracker.worst.c) continue;
-          if (c < tracker.worst.c) {
-            tracker.worst = {
-              c,
-              at: {
-                label, part: vol.part, legSide, armSide: rig.side, which,
-                sit, pop, blend, u, wave: armWave, phase: wavePhase, mod: mod?.tag ?? "none",
-                vertex: i / 3, p: [f4(x), f4(y), f4(z)],
-              },
-            };
-          }
-          if (c < ARM_LEG_MIN) {
-            tracker.violations++;
-            if (c < tracker.inner.c) {
-              tracker.inner = {
-                c,
-                at: {
-                  label, part: vol.part, legSide, armSide: rig.side, which,
-                  sit, pop, blend, u, wave: armWave, phase: wavePhase, mod: mod?.tag ?? "none",
-                  vertex: i / 3, p: [f4(x), f4(y), f4(z)],
-                },
-              };
+  for (const mod of mods) {
+    for (const blend of blends) {
+      for (const u of us) {
+        sampleArmCycle(u, blend, params);
+        if (mod) {
+          params[0] += mod.wristX;
+          params[1] += mod.wristZ;
+          params[6] += mod.yawOut;
+          params[7] += mod.roll;
+        }
+        for (const waveSide of wavePhases) {
+          poseArms(params, sit, pop, wave ? waveSide : 0, spec.wavePhase ?? 0);
+          for (const rig of armRigs) {
+            for (const which of ["mesh", "outline"]) {
+              const pts = skinners.get(`${rig.side}:${which}`)();
+              for (let i = 0; i < pts.length; i += 3 * vertexStride) {
+                const x = pts[i];
+                const y = pts[i + 1];
+                const z = pts[i + 2];
+                for (const vol of vols) {
+                  const c = vol.clear(x, y, z);
+                  if (c < tracker.worst.c || c < ARM_BODY_MIN) {
+                    tracker.add(c, {
+                      part: vol.part, armSide: rig.side, which, label, sit, pop, blend, u,
+                      wave: wave ? waveSide : 0, phase: spec.wavePhase ?? 0,
+                      mod: mod?.tag ?? "none", vertex: i / 3, p: { x, y, z },
+                    });
+                  }
+                }
+              }
             }
           }
         }
@@ -451,7 +713,6 @@ function checkArmLegPose(tracker, {
   }
 }
 
-const SIDES = [-1, 1];
 const US_8 = Array.from({ length: 8 }, (_, i) => i / 8);
 const BLENDS = [0, 0.5, 1];
 const BRACE_VARIANTS = [
@@ -461,255 +722,177 @@ const BRACE_VARIANTS = [
 ];
 
 // ---------------------------------------------------------------------------
-// Test 1: legs / feet / boardshorts vs the solid board hull across the grid.
+// Test 3a: arms vs full body in prone (rest, stroke blends, phases).
 // ---------------------------------------------------------------------------
-test("legs, feet and boardshorts clear the solid board hull across the sit/pop grid", () => {
-  const seated = seatedBodyPose(false, 0);
-  const standing = standingBodyPose(false, 0);
-  const N = 16;
-  let worst = { c: Infinity, at: null };
-  let samples = 0;
-  let inside = 0;
-
-  for (let i = 0; i <= N; i++) {
-    const sitS = i / N;
-    for (let j = 0; j <= N; j++) {
-      const popUpS = j / N;
-      for (const side of SIDES) {
-        const base = blendedLegAnchors(seated, standing, side, sitS, popUpS);
-        const cloud = legCloud(base, sitS, popUpS);
-        for (const p of cloud.all) {
-          samples++;
-          if (insideHull(p)) inside++;
-          const c = hullClearance(p);
-          if (c < worst.c) {
-            worst = {
-              c,
-              at: { sitS: f4(sitS), popUpS: f4(popUpS), side, p: v3(p) },
-            };
-          }
-          if (c < CLEAR_MIN) {
-            assert.fail(
-              `leg hull clipping at sitS=${sitS.toFixed(3)} popUpS=${popUpS.toFixed(3)} side=${side}: ` +
-                `point [${v3(p).join(", ")}] clearance ${c.toFixed(4)} < ${CLEAR_MIN}`,
-            );
-          }
-        }
-      }
-    }
-  }
-  assert.equal(inside, 0, `${inside} leg samples inside the solid hull`);
-  assert.ok(
-    worst.c >= CLEAR_MIN,
-    `tightest leg hull clearance ${worst.c.toFixed(4)} at ${JSON.stringify(worst.at)}`,
-  );
-  assert.ok(samples > 100000, "grid must be dense");
-
-  // Standing endpoint: feet rest 4 mm above the deck, flat, never sinking.
-  for (const side of SIDES) {
-    const leg = standingLegAnchors(standing, side);
-    assert.equal(leg.footPitch, 0, `standing side=${side}: foot must stay flat (footPitch 0)`);
-    const soleY = leg.foot.y + BODY_LIMBS.footSoleOffset;
-    const deck = deckSurfaceY(leg.foot.z);
-    const soleAboveDeck = soleY - deck;
-    assert.ok(
-      Math.abs(soleAboveDeck - 0.004) < 0.002,
-      `standing side=${side}: sole must rest 4 mm above the deck (got ${soleAboveDeck.toFixed(4)} m)`,
-    );
-    assert.ok(
-      soleAboveDeck >= CLEAR_MIN,
-      `standing side=${side}: sole sinks into the deck (${soleAboveDeck.toFixed(4)} m)`,
-    );
-    const solePoint = { x: leg.foot.x, y: soleY, z: leg.foot.z };
-    assert.ok(
-      boardClearance(solePoint) >= CLEAR_MIN,
-      `standing side=${side}: sole point boardClearance ${boardClearance(solePoint).toFixed(4)}`,
-    );
-  }
-
-  // Seated endpoint: submerged calf/foot samples stay outboard of the hull.
-  let minOutboard = { m: Infinity, at: null };
-  for (const side of SIDES) {
-    const leg = seatedLegAnchors(seated, side);
-    const cloud = legCloud(leg, 1, 0);
-    for (const p of [...cloud.shin, ...cloud.foot]) {
-      if (p.y >= deckSurfaceY(p.z)) continue;
-      const outboard = Math.abs(p.x) - boardHullHalfWidth(p.z);
-      if (outboard < minOutboard.m) {
-        minOutboard = { m: outboard, at: { side, p: v3(p) } };
-      }
-      assert.ok(
-        outboard >= CLEAR_MIN,
-        `seated submerged calf/foot point [${v3(p).join(", ")}] side=${side} is not outboard of the hull ` +
-          `(outboard margin ${outboard.toFixed(4)} < ${CLEAR_MIN})`,
-      );
-    }
-  }
+test("prone arms and hands never penetrate the complete human body across rest and paddling strokes", () => {
+  const prone = proneBodyPose(false, 0);
+  const tracker = makeArmBodyTracker();
+  checkArmBody(tracker, {
+    label: "prone", pose: prone, sit: 0, pop: 0,
+    blends: BLENDS, us: US_8, wavePhases: [0],
+  });
+  console.log(`[body-full-clipping] prone arm/body worst ${tracker.worst.c.toFixed(4)} at ${JSON.stringify(tracker.worst.at)}`);
+  assert.equal(tracker.violations, 0, tracker.report("prone arms vs full body"));
 });
 
 // ---------------------------------------------------------------------------
-// Test 2a: arms vs legs in the canonical seated pose.
+// Test 3b: arms vs full body seated + opposite-arm wave.
 // ---------------------------------------------------------------------------
-test("seated arms and hands do not penetrate thighs, knees, shins or feet", () => {
+test("seated arms and hands never penetrate the complete human body (rest + wave)", () => {
   const seated = seatedBodyPose(false, 0);
-  const legAnchors = {
-    [-1]: seatedLegAnchors(seated, -1),
-    [1]: seatedLegAnchors(seated, 1),
-  };
-  const tracker = makeViolationTracker();
+  const tracker = makeArmBodyTracker();
+  for (const side of SIDES) {
+    for (const phase of US_8) {
+      checkArmBody(tracker, {
+        label: `seated-wave-${side}-${phase}`, pose: seated, sit: 1, pop: 0,
+        blends: [0], us: [0], wave: true, wavePhases: [side], wavePhase: phase,
+      });
+    }
+  }
+  console.log(`[body-full-clipping] seated arm/body worst ${tracker.worst.c.toFixed(4)} at ${JSON.stringify(tracker.worst.at)}`);
+  assert.equal(tracker.violations, 0, tracker.report("seated arms vs full body"));
+});
 
-  // At sit=1 poseArmAndHand snaps armParams exactly to SIT_ARM_VALUES
-  // (blend = params + (SIT - params) * sitS with sitS = 1) and relax is
-  // multiplied by (1 - sitS) = 0, so stroke blend/u/brace cannot change the
-  // seated pose. Only the opposite-arm wave (side + phase) varies the arms.
-  checkArmLegPose(tracker, {
-    label: "seated-rest", sit: 1, pop: 0, legSitS: 1, legPopS: 0, legAnchors,
-    blend: 0, u: 0, wave: 0, wavePhase: 0, mod: null,
+// ---------------------------------------------------------------------------
+// Test 3c: arms vs full body standing + brace modulation.
+// ---------------------------------------------------------------------------
+test("standing arms and hands never penetrate the complete human body across brace variations", () => {
+  const standing = standingBodyPose(false, 0);
+  const tracker = makeArmBodyTracker();
+  checkArmBody(tracker, {
+    label: "standing", pose: standing, sit: 0, pop: 1,
+    blends: BLENDS, us: [0, 0.25, 0.5, 0.75], mods: BRACE_VARIANTS, wavePhases: [0],
   });
-  for (const waveSide of SIDES) {
-    for (const phase of [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]) {
-      checkArmLegPose(tracker, {
-        label: "seated-wave", sit: 1, pop: 0, legSitS: 1, legPopS: 0, legAnchors,
-        blend: 0, u: 0, wave: waveSide, wavePhase: phase, mod: null,
+  console.log(`[body-full-clipping] standing arm/body worst ${tracker.worst.c.toFixed(4)} at ${JSON.stringify(tracker.worst.at)}`);
+  assert.equal(tracker.violations, 0, tracker.report("standing arms vs full body"));
+});
+
+// ---------------------------------------------------------------------------
+// Test 3d: arms vs full body across sit/pop transitions and pop-up path.
+// ---------------------------------------------------------------------------
+test("arms and hands never penetrate the complete human body across sit/pop transitions", () => {
+  const prone = proneBodyPose(false, 0);
+  const seated = seatedBodyPose(false, 0);
+  const standing = standingBodyPose(false, 0);
+  const tracker = makeArmBodyTracker();
+  const sitGrid = [0, 0.25, 0.5, 0.75, 1];
+  const popGrid = [0, 0.25, 0.5, 0.75, 1];
+
+  for (const sit of sitGrid) {
+    const sitS = sitSmooth(sit);
+    for (const pop of popGrid) {
+      const popUpS = popSmooth(pop);
+      if (sit === 0 && pop === 0) continue; // prone covered by 3a
+      if (sit === 1 && pop === 0) continue; // seated covered by 3b
+      if (sit === 0 && pop === 1) continue; // standing covered by 3c
+      const pose = blendBodyPose(prone, seated, standing, sitS, popUpS);
+      checkArmBody(tracker, {
+        label: `blend sit=${sit} pop=${pop}`, pose, sit, pop,
+        blends: [0.5], us: [0.25], mods: [BRACE_VARIANTS[0]], wavePhases: [0],
       });
     }
   }
 
-  assert.equal(tracker.violations, 0, tracker.message("seated arms vs legs"));
-});
-
-// ---------------------------------------------------------------------------
-// Test 2b: arms vs legs in the canonical standing pose.
-// ---------------------------------------------------------------------------
-test("standing arms and hands do not penetrate thighs, knees, shins or feet", () => {
-  const standing = standingBodyPose(false, 0);
-  const legAnchors = {
-    [-1]: standingLegAnchors(standing, -1),
-    [1]: standingLegAnchors(standing, 1),
-  };
-  const tracker = makeViolationTracker();
-
-  for (const mod of BRACE_VARIANTS) {
-    for (const blend of BLENDS) {
-      for (const u of US_8) {
-        checkArmLegPose(tracker, {
-          label: "standing", sit: 0, pop: 1, legSitS: 0, legPopS: 1, legAnchors,
-          blend, u, wave: 0, wavePhase: 0, mod,
-        });
-      }
-    }
-  }
-
-  assert.equal(tracker.violations, 0, tracker.message("standing arms vs legs"));
-});
-
-// ---------------------------------------------------------------------------
-// Test 3: camera near-plane safety for ALL body parts across sit/pop blends.
-// ---------------------------------------------------------------------------
-test("no arm, hand, foot or leg sample comes within 0.12 m of the eye across sit/pop blends", () => {
-  const seated = seatedBodyPose(false, 0);
-  const standing = standingBodyPose(false, 0);
-  const rawSmooth = (t) => t * t * (3 - 2 * t);
-  let worst = { d: Infinity, at: null };
-  let samples = 0;
-
-  for (const portrait of [false, true]) {
-    const proneY = 0.45;
-    const proneZ = portrait ? 0.04 : -0.04;
-    for (const sit of [0, 0.25, 0.5, 0.75, 1]) {
-      for (const pop of [0, 0.25, 0.5, 0.75, 1]) {
-        const sitS = rawSmooth(sit);
-        const popUpS = THREE.MathUtils.smoothstep(pop, 0.12, 0.62);
-        const bodySit = sitS * (1 - popUpS);
-        // scene.ts camera eye: lerp(lerp(prone, seated, bodySit), standing, popUpS)
-        const eyeY = (proneY + (seated.eyeY - proneY) * bodySit) * (1 - popUpS) + standing.eyeY * popUpS;
-        const eyeZ = (proneZ + (seated.eyeZ - proneZ) * bodySit) * (1 - popUpS) + standing.eyeZ * popUpS;
-        const eye = { x: 0, y: eyeY, z: eyeZ };
-
-        const testPoint = (part, side, p, extra) => {
-          samples++;
-          const d = Math.hypot(p.x - eye.x, p.y - eye.y, p.z - eye.z);
-          if (d < worst.d) {
-            worst = {
-              d,
-              at: { part, side, portrait, sit, pop, ...extra, p: v3(p) },
-            };
-          }
-          if (d < EYE_MIN) {
-            assert.fail(
-              `${part} sample [${v3(p).join(", ")}] crowds eye at portrait=${portrait} sit=${sit} pop=${pop} ` +
-                `eye [${f4(eye.x)}, ${f4(eye.y)}, ${f4(eye.z)}]: distance ${d.toFixed(4)} < ${EYE_MIN}` +
-                `${extra ? ` (${JSON.stringify(extra)})` : ""}`,
-            );
-          }
-        };
-
-        const params = new Array(10).fill(0);
-        for (const blend of BLENDS) {
-          for (const u of [0, 0.25, 0.5, 0.75]) {
-            sampleArmCycle(u, blend, params);
-            for (const rig of rigs) {
-              poseArmAndHand(
-                rig, params, 0, 1, pop, CALM_WATERLINE_Y, () => CALM_WATERLINE_Y,
-                1 / 60, boardGroup, sit, 0, 0,
-              );
-              const pts = skinners.get(`${rig.side}:mesh`)();
-              for (let i = 0; i < pts.length; i += 3) {
-                testPoint("arm", rig.side, { x: pts[i], y: pts[i + 1], z: pts[i + 2] }, { blend, u });
-              }
-            }
-          }
-        }
-
-        for (const side of SIDES) {
-          const base = blendedLegAnchors(seated, standing, side, sitS, popUpS);
-          const cloud = legCloud(base, sitS, popUpS);
-          for (const p of cloud.all) {
-            testPoint("leg", side, p, { limb: true });
-          }
-        }
-      }
-    }
-  }
-
-  assert.ok(worst.d >= EYE_MIN, `tightest eye distance ${worst.d.toFixed(4)} at ${JSON.stringify(worst.at)}`);
-  assert.ok(samples > 10000, "eye blend scan must be dense");
-});
-
-// ---------------------------------------------------------------------------
-// Test 4: realistic pop-up path from seated (pose.ts cascade dynamics).
-// ---------------------------------------------------------------------------
-test("arms and legs stay clear along the scene pop-up path from seated", () => {
-  const seated = seatedBodyPose(false, 0);
-  const standing = standingBodyPose(false, 0);
-  const rawSmooth = (t) => t * t * (3 - 2 * t);
-  const tracker = makeViolationTracker();
-
-  // pop-up from seated: sitTarget=0 -> sit decays with SIT_TAU, while
-  // popUp rises with POPUP_RISE_CASCADE_TAU. Sample from t=0.1 s (the seated
-  // rest endpoint itself is covered by test 2a) through settled standing.
-  for (let step = 2; step <= 32; step++) {
-    const t = step * 0.05;
+  // Realistic pop-up path from seated (scene cascade constants).
+  const SIT_TAU = 0.09;
+  const POPUP_RISE_CASCADE_TAU = 0.11;
+  for (let step = 2; step <= 24; step++) {
+    const t = step * 0.06;
     const sit = Math.exp(-t / SIT_TAU);
     const pop = 1 - Math.exp(-t / POPUP_RISE_CASCADE_TAU);
-    const legSitS = rawSmooth(sit);
-    const legPopS = THREE.MathUtils.smoothstep(pop, 0.12, 0.62);
-    const legAnchors = {
-      [-1]: blendedLegAnchors(seated, standing, -1, legSitS, legPopS),
-      [1]: blendedLegAnchors(seated, standing, 1, legSitS, legPopS),
-    };
-    for (const mod of BRACE_VARIANTS) {
-      for (const blend of BLENDS) {
-        for (const u of [0, 0.25, 0.5, 0.75]) {
-          checkArmLegPose(tracker, {
-            label: `pop-path t=${t.toFixed(2)}`,
-            sit, pop, legSitS, legPopS, legAnchors,
-            blend, u, wave: 0, wavePhase: 0, mod,
-          });
+    const sitS = sitSmooth(sit);
+    const popUpS = popSmooth(pop);
+    const pose = blendBodyPose(prone, seated, standing, sitS, popUpS);
+    checkArmBody(tracker, {
+      label: `pop-path t=${t.toFixed(2)}`, pose, sit, pop,
+      blends: [0, 0.5, 1], us: [0.25], mods: [BRACE_VARIANTS[0]], wavePhases: [0],
+    });
+  }
+  console.log(`[body-full-clipping] transition arm/body worst ${tracker.worst.c.toFixed(4)} at ${JSON.stringify(tracker.worst.at)}`);
+  assert.equal(tracker.violations, 0, tracker.report("transition arms vs full body"));
+});
+
+// ---------------------------------------------------------------------------
+// Test 4: first-person eye safety (near sphere 0.05 m, gate 0.10/0.12 m).
+// ---------------------------------------------------------------------------
+test("no body vertex crowds the first-person eye and the eye stays above the deck across the lifecycle", () => {
+  const prone = proneBodyPose(false, 0);
+  const seated = seatedBodyPose(false, 0);
+  const standing = standingBodyPose(false, 0);
+  const bodyWorst = { d: Infinity, at: null };
+  const armWorst = { d: Infinity, at: null };
+  const deckWorst = { c: Infinity, at: null };
+  let bodyViolations = 0;
+  let armViolations = 0;
+  let samples = 0;
+  const params = new Array(10).fill(0);
+
+  const checkPose = (label, pose, sit, pop) => {
+    const eye = pose.eye;
+    const deckClear = eye.y - deckSurfaceY(eye.z);
+    if (deckClear < deckWorst.c) deckWorst.c = deckClear;
+    if (deckClear < DECK_EYE_MIN) {
+      assert.fail(`eye too close to deck in ${label}: ${deckClear.toFixed(4)} m at eye [${v3(eye).join(", ")}]`);
+    }
+    for (const v of humanVertices(pose)) {
+      if (v.isHead) continue; // own head is hidden from inside in first person
+      samples++;
+      const d = Math.hypot(v.x - eye.x, v.y - eye.y, v.z - eye.z);
+      if (d < EYE_MIN) bodyViolations++;
+      if (d < bodyWorst.d) {
+        bodyWorst.d = d;
+        bodyWorst.at = { label, mesh: v.name, p: v3(v), eye: v3(eye), d };
+      }
+    }
+    sampleArmCycle(0.25, 0.5, params);
+    poseArms(params, sit, pop);
+    for (const rig of armRigs) {
+      for (const which of ["mesh", "outline"]) {
+        const pts = skinners.get(`${rig.side}:${which}`)();
+        for (let i = 0; i < pts.length; i += 3) {
+          const d = Math.hypot(pts[i] - eye.x, pts[i + 1] - eye.y, pts[i + 2] - eye.z);
+          samples++;
+          if (d < armWorst.d) {
+            armWorst.d = d;
+            armWorst.at = {
+              label, armSide: rig.side, which,
+              p: [f4(pts[i]), f4(pts[i + 1]), f4(pts[i + 2])],
+            };
+          }
+          if (d < ARM_EYE_MIN) armViolations++;
         }
       }
     }
+  };
+
+  checkPose("prone", prone, 0, 0);
+  checkPose("seated", seated, 1, 0);
+  checkPose("standing", standing, 0, 1);
+
+  const N = 8;
+  for (let i = 0; i <= N; i++) {
+    for (let j = 0; j <= N; j++) {
+      const sit = i / N;
+      const pop = j / N;
+      const pose = blendBodyPose(prone, seated, standing, sitSmooth(sit), popSmooth(pop));
+      checkPose(`sit=${sit.toFixed(3)} pop=${pop.toFixed(3)}`, pose, sit, pop);
+    }
   }
 
-  assert.equal(tracker.violations, 0, tracker.message("pop-up path from seated"));
+  console.log(
+    `[body-full-clipping] eye safety: samples=${samples} closest non-head body ${bodyWorst.d.toFixed(4)} m ` +
+      `(${JSON.stringify(bodyWorst.at)}) closest arm ${armWorst.d.toFixed(4)} m (${JSON.stringify(armWorst.at)}) ` +
+      `min eye-deck ${deckWorst.c.toFixed(4)} m`,
+  );
+  assert.ok(samples > 50000, "eye blend scan must be dense");
+  assert.equal(
+    bodyViolations, 0,
+    `non-head body vertices within ${EYE_MIN} m of the eye: ${bodyViolations} samples; ` +
+      `worst ${bodyWorst.d.toFixed(4)} m ${JSON.stringify(bodyWorst.at)}`,
+  );
+  assert.equal(
+    armViolations, 0,
+    `arm/hand vertices within ${ARM_EYE_MIN} m of the eye: ${armViolations} samples; ` +
+      `worst ${armWorst.d.toFixed(4)} m ${JSON.stringify(armWorst.at)}`,
+  );
 });

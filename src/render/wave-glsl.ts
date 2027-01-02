@@ -307,12 +307,9 @@ vec4 sampleWaveGlsl(vec4 core, vec4 peel, vec4 misc, float cap, vec2 p, float t)
   float swell = ${f(s.heightScale)} * depthLimitedHeightGlsl(hShoal, waveBreakingHeightGlsl(core)) * ${f(s.swellShare)} *
     profileSwell * lifeHeight * dissipate;
   float lipSteep = ${f(s.lipSteepFloor)} + ${f(s.lipSteepGain)} * core.w;
-  float lipGate = smoothstepGlsl(${f(-s.lipGateAhead)}, ${f(-s.lipGateNear)}, behindFront) *
-    (1.0 - smoothstepGlsl(${f(s.lipGateBackEdge)}, ${f(s.lipGateBack)}, behindFront));
   float lipDz = dz - ${f(s.lipCurlZ)};
-  float brokenGate = smoothstepGlsl(0.0, ${f(s.brokenRise)}, t - misc.y);
-  float curl = H * ${f(s.lipCurlHeight)} * lipSteep * brokenGate * closingFade * dissipate *
-    lifeHeight * lipGate *
+  float curl = H * ${f(s.lipCurlHeight)} * lipSteep * closingFade * dissipate *
+    lifeHeight *
     exp(-(lipDz * lipDz) / (${f(s.lipCurlWidth)} * ${f(s.lipCurlWidth)}));
   float height = base + billow + swell + curl;
 

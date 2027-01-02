@@ -106,12 +106,17 @@ export const WAVE_SHAPE = {
    *  (nonlinear face amplification + display units); no spatial dependence. */
   heightScale: 2.5,
 
-  // Cross-crest profile: steep nonlinear shoreward face, rounded seaward back.
-  faceRatio: 0.17,
+  // Cross-crest profile: rounded nonlinear shoreward face and rounded
+  // seaward back. The old 3.35 curl power held a flat-topped plateau over the
+  // whole crest, so the raised strip read as a rectangular wall; a 2.4 power
+  // keeps the steep shoreward face while curving continuously off the crest
+  // into the trough, and the wider face makes that slope legible from the
+  // prone eye instead of a near-vertical slab.
+  faceRatio: 0.21,
   faceMin: 9,
   steepBase: 0.55,
   steepGain: 0.9,
-  faceCurlPow: 3.35,
+  faceCurlPow: 2.4,
   backRatio: 0.26,
   backMin: 11,
   truncRatio: 0.55,
@@ -170,16 +175,17 @@ export const WAVE_SHAPE = {
   steepLifeBase: 0.55,
   steepLifeGain: 0.45,
 
-  // Pitching-lip curl at the advancing break front (cross-crest bump).
-  lipCurlHeight: 0.08,
-  lipCurlZ: 0.9,
-  lipCurlWidth: 1.75,
+  // Crest lip ridge: a raised roll just shoreward of the crest line that
+  // runs the whole live strip (unbroken shoulder and breaking front, not
+  // just the few metres around the peel front), so the lip reads as its own
+  // layer above the face. Amplitude scales with steepness and decays with the
+  // set lifecycle like the crest; the width stays broad enough that the lid
+  // moves smoothly with the wave instead of snapping.
+  lipCurlHeight: 0.13,
+  lipCurlZ: 1.05,
+  lipCurlWidth: 3.1,
   lipSteepFloor: 0.45,
   lipSteepGain: 0.55,
-  lipGateAhead: 6.5,
-  lipGateNear: 0.6,
-  lipGateBackEdge: 0.3,
-  lipGateBack: 2.8,
 
   // Crest lip line + spray (visual field only, no gameplay reads).
   crestWidthFactor: 0.08,
@@ -1272,14 +1278,13 @@ export function sampleWave(w: Wave, x: number, z: number, t: number, out?: WaveS
   const profile = d > 0
     ? Math.exp(-Math.pow(d / widthFace, s.faceCurlPow))
     : Math.exp(-(d * d) / (widthBack * widthBack));
-  const profileSwell = Math.exp(-(d * d) / (widthBack * widthBack));
   const foamHalfWidth = Math.max(s.foamWidthMin, wavelength * s.foamWidthRatio);
   const foamDz = d - s.foamCenter;
   const shoreWidth = foamHalfWidth * (d > s.foamCenter ? s.foamCascadeRatio : s.foamBackRatio);
   const dzGate = Math.exp(-(foamDz * foamDz) / (shoreWidth * shoreWidth));
   const foamFade = 1 - smoothstep(s.foamVeilAge, s.foamVeilAge * s.foamFadeSpan, foamAge);
 
-  // --- surface elevation: shoaled crest + bore roller + swell + pitching lip ---
+  // --- surface elevation: shoaled crest + bore roller + swell + crest lip roll ---
   const base = crestHeight * profile * lifeHeight * heightFactor;
   const billowWidth = foamHalfWidth * s.billowWidthRatio;
   const billowDz = (d - s.foamCenter) / billowWidth;
@@ -1287,15 +1292,16 @@ export function sampleWave(w: Wave, x: number, z: number, t: number, out?: WaveS
     Math.exp(-foamAge / s.billowDecay) * Math.exp(-(billowDz * billowDz)) * dissipate * lifeHeight;
   // Every crest obeys the same depth limit, including the unbroken swell line:
   // an unbroken swell cannot stand taller than gamma*d in the same water.
+  // The swell share rides the same asymmetric cross-crest profile as the
+  // crest, so the unbroken face keeps one continuous slope instead of a
+  // broad symmetric hump flattening the top.
+  const profileSwell = Math.exp(-(d * d) / (widthBack * widthBack));
   const swell = s.heightScale * depthLimited * s.swellShare *
     profileSwell * lifeHeight * dissipate;
   const lipSteep = s.lipSteepFloor + s.lipSteepGain * w.steepness;
-  const lipGate =
-    smoothstep(-s.lipGateAhead, -s.lipGateNear, behindFront) *
-    (1 - smoothstep(s.lipGateBackEdge, s.lipGateBack, behindFront));
   const lipDz = d - s.lipCurlZ;
-  const curl = crestHeight * s.lipCurlHeight * lipSteep * brokenGate * closingFade * dissipate *
-    lifeHeight * lipGate *
+  const curl = crestHeight * s.lipCurlHeight * lipSteep * closingFade * dissipate *
+    lifeHeight *
     Math.exp(-(lipDz * lipDz) / (s.lipCurlWidth * s.lipCurlWidth));
   const height = base + billow + swell + curl;
 

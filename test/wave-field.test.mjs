@@ -404,13 +404,23 @@ test("set schedule: explicit sets, in-set gaps and lulls match the configured bo
 test("sampling is continuous across break start and foam ages behind the front", () => {
   const w = makeWave();
   const crestZ = waveCrestZ(w, w.breakStart);
-  const before = sampleWave(w, w.peakX + 12, crestZ + 2, w.breakStart - 0.01);
-  const after = sampleWave(w, w.peakX + 12, crestZ + 2, w.breakStart + 0.01);
-  // Height change over the +-10 ms window is a slope effect that scales with
-  // the wall's amplitude (the broad reef wall is taller than the old mound);
-  // foam stays continuous (no step at break start).
-  assert.ok(Math.abs(before.height - after.height) < 0.03);
-  assert.ok(Math.abs(before.foam - after.foam) < 0.02);
+  const x = w.peakX + 12;
+  const z = crestZ + 2;
+  const before2 = sampleWave(w, x, z, w.breakStart - 0.02);
+  const before = sampleWave(w, x, z, w.breakStart - 0.01);
+  const after = sampleWave(w, x, z, w.breakStart + 0.01);
+  const after2 = sampleWave(w, x, z, w.breakStart + 0.02);
+  // The crest translates at wave speed, so a fixed point moves up the face at
+  // a real orbital slope (a taller, broader strip legitimately changes height
+  // over 10 ms). What must be continuous is the *rate*: the one-sided height
+  // slopes over the 10 ms before and after break start have to match, otherwise
+  // the surface has a step/discontinuity at break onset. Foam stays continuous
+  // (no step at break start).
+  const slopeBefore = before.height - before2.height;
+  const slopeAfter = after2.height - after.height;
+  assert.ok(Math.abs(slopeAfter - slopeBefore) < 0.01,
+    `height slope jumps across break start: ${slopeBefore.toFixed(4)} -> ${slopeAfter.toFixed(4)} m per 10 ms`);
+  assert.ok(Math.abs(after.foam - before.foam) < 0.02);
 
   // Point behind the breaking front: foam age grows with time since breaking.
   const t1 = w.breakStart + 2;

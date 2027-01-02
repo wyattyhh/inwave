@@ -44,12 +44,14 @@
     --iw-select-bg-hover: rgba(14, 122, 138, 0.72);
     --iw-btn-bg: rgba(14, 122, 138, 0.55);
     --iw-gradient: linear-gradient(100deg, var(--iw-blue), var(--iw-pink));
-    /* Corner identity: one quiet Night-mist pill under a single foam layer.
-       At 0.68 alpha over pure white foam the composite still clears AA
-       (foam 0.92 text = 5.2:1; wordmark foam = 5.8:1), so noon glitter,
-       sunset ember and night water all read the same. */
-    --iw-corner-bg: rgba(4, 26, 36, 0.68);
-    --iw-corner-edge: rgba(242, 248, 245, 0.16);
+    /* Corner identity: one quiet Night-mist pill holding the blue liquid
+       wordmark. 0.80 alpha of Night keeps the mark's highlights >= 9:1 even
+       over noon whitewater and >= 15:1 over night sea, while the 0.24 foam
+       hairline gives a soft rim on dark water without a glow or shadow. */
+    --iw-corner-bg: rgba(4, 26, 36, 0.80);
+    --iw-corner-bg-hover: rgba(6, 42, 58, 0.88);
+    --iw-corner-edge: rgba(242, 248, 245, 0.24);
+    --iw-corner-edge-hover: rgba(242, 248, 245, 0.36);
     --iw-corner-text: rgba(242, 248, 245, 0.92);
     /* Pre-paint splash tokens (loading gradient before the WebGL first
        frame): the head script re-themes them by local time of day to match
@@ -76,25 +78,28 @@
        that has not drawn yet pops over the gradient and reads as a flash. */
     opacity: 0; transition: opacity 400ms ease; }
   #scene.is-ready { opacity: 1; }
-  /* Corner identity (brand.md §6): inwave wordmark + GitHub + Wyatt, read as
-     one inline lockup. A single flat Night-mist pill (no blur, no radial fade,
-     no drop-shadow copy) sits behind one crisp foam layer, so the mark reads
-     cleanly over bright noon foam, sunset ember and night water alike — no
-     ghosting, no double layer. */
+  /* Corner identity (brand.md §6): Wyatt's liquid inwave wordmark, held by
+     one quiet Night-mist pill with a hairline foam rim. No blur, no shadow,
+     no bounce: the pill gives the blue glass letters a steady ground across
+     noon whitewater, sunset ember and night sea, while staying small enough
+     to read as a signature rather than a UI invitation. */
   #corner { position: fixed; left: max(12px, env(safe-area-inset-left, 0px));
     bottom: max(10px, env(safe-area-inset-bottom, 0px)); z-index: 20;
-    display: block; padding: 0; border: none; background: none;
+    display: block; box-sizing: border-box; padding: 5px 9px 6px;
+    border: 1px solid var(--iw-corner-edge); border-radius: 11px;
+    background: var(--iw-corner-bg);
     color: var(--iw-corner-text); font: 400 11px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-    letter-spacing: 0.08em; white-space: nowrap; pointer-events: none; }
-  /* Wordmark: the real Zilla Slab SemiBold letterforms with the wave-curl
-     i-dot, as one inline SVG vector layer (generated from the OFL font; no
-     webfont is loaded — see docs/brand.md §1). One clean foam fill at rest:
-     no filter, no offset or blurred ghost copy. */
-  #corner a{display:block;transition:transform .45s cubic-bezier(.34,1.8,.4,1)} #corner a:hover{transform:scale(1.18)} #corner img{display:block;width:clamp(110px,22vw,150px);height:auto;filter:drop-shadow(0 2px 6px rgba(0,40,80,.35))}
-  #corner .wordmark svg { display: block; width: clamp(88px, 18vw, 108px); height: auto; aspect-ratio: 3166 / 818; }
-  #corner a { color: inherit; text-decoration: none; pointer-events: auto; touch-action: manipulation; }
-  #corner a:hover, #corner a:focus-visible { color: var(--iw-foam-bright); outline: none; }
-  #corner a:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
+    letter-spacing: 0.08em; white-space: nowrap; pointer-events: none;
+    transition: background-color 250ms ease, border-color 250ms ease; }
+  #corner:hover, #corner:focus-within { background: var(--iw-corner-bg-hover);
+    border-color: var(--iw-corner-edge-hover); }
+  /* One crisp image layer: no drop-shadow ghost on the letterforms, no
+     elastic scale on hover — readability comes from the pill, not from noise. */
+  #corner a { display: block; color: inherit; text-decoration: none;
+    pointer-events: auto; touch-action: manipulation; }
+  #corner img { display: block; width: clamp(96px, 18vw, 132px); height: auto; }
+  #corner a:focus-visible { outline: 1px solid var(--iw-hairline-strong);
+    outline-offset: 3px; border-radius: 7px; }
   #hint { position: fixed; left: 50%; bottom: calc(54px + env(safe-area-inset-bottom, 0px)); z-index: 15;
     transform: translate(-50%, 4px); opacity: 0; box-sizing: border-box;
     width: max-content; max-width: calc(100vw - 28px);
@@ -124,18 +129,19 @@
   #sound-toggle[data-sound="on"] .sound-off { display: none; }
   #sound-toggle[data-sound="on"] { color: var(--iw-foam-soft); border-color: var(--iw-hairline-strong); }
   @media (max-width: 520px) {
-    #corner { font-size: 10.5px; letter-spacing: 0.06em; padding: 4px 10px 5px; }
-    #corner .wordmark svg { width: clamp(80px, 22vw, 96px); }
+    #corner { font-size: 10.5px; letter-spacing: 0.06em; padding: 4px 8px 5px; border-radius: 10px; }
+    #corner img { width: clamp(84px, 22vw, 108px); }
     #hint { font-size: 12px; letter-spacing: 0.05em; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
   }
   /* Short landscape phones: the hint pill sits at 46px from the bottom, so the
      corner tightens to stay fully below it (and clear of the sound toggle). */
   @media (max-height: 460px) and (orientation: landscape) {
-    #corner { bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 3px 10px 4px; }
-    #corner .wordmark svg { width: clamp(72px, 13vw, 84px); }
+    #corner { bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 3px 8px 4px; }
+    #corner img { width: clamp(76px, 13vw, 92px); }
   }
   @media (prefers-reduced-motion: reduce) {
     #hint, #sound-toggle { transition: none; }
+    #corner { transition: none; }
     #scene { transition: none; }
   }
 </style>

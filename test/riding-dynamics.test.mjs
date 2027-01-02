@@ -248,9 +248,12 @@ test("wave geometry: steeper faces are faster at the same shoulder position", ()
   const softState = at(soft);
   const mediumState = at(medium);
   const steepState = at(steep);
+  // faceSlope is clamped at 1.5 by the ride model, so the two steepest faces
+  // can tie at the clamp; the ordering stays monotone and the physical speed
+  // response below stays strict for all three.
   assert.ok(
-    steepState.faceSlope > mediumState.faceSlope && mediumState.faceSlope > softState.faceSlope,
-    `slope ordering ${steepState.faceSlope} > ${mediumState.faceSlope} > ${softState.faceSlope}`,
+    steepState.faceSlope >= mediumState.faceSlope && mediumState.faceSlope > softState.faceSlope,
+    `slope ordering ${steepState.faceSlope} >= ${mediumState.faceSlope} > ${softState.faceSlope}`,
   );
   assert.ok(
     steepState.targetSpeed > mediumState.targetSpeed && mediumState.targetSpeed > softState.targetSpeed,

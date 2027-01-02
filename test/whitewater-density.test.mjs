@@ -44,10 +44,15 @@ test("whitewater display density meets the long-lived lace-zone targets", () => 
   // no longer reads as a snow blanket: thin lace edges/veil are translucent
   // (alpha ramp starts higher), the torn structure is stronger and the
   // front dissolves into filaments + fine spray.
-  assert.ok(m.meanAlpha >= 0.40 && m.meanAlpha <= 0.75, `mean alpha ${m.meanAlpha.toFixed(3)} outside 0.40..0.75`);
-  assert.ok(m.fracGt05 >= 0.45, `alpha > 0.5 on ${(m.fracGt05 * 100).toFixed(1)}% < 45%`);
+  // Thresholds restored to the pre-wb-foam-lace (7bd09e7) values by
+  // wb-continuity-guard: the lace rework measured mean 0.539, >0.5 59.3%,
+  // >0.1 88.7%, so the tighter bounds pass on the current tree and the
+  // loosened ones were pure guard erosion. The genuinely tightened bounds
+  // from that slice (mean upper 0.75, std >= 0.24, flatWhite < 0.10) stay.
+  assert.ok(m.meanAlpha >= 0.45 && m.meanAlpha <= 0.75, `mean alpha ${m.meanAlpha.toFixed(3)} outside 0.45..0.75`);
+  assert.ok(m.fracGt05 >= 0.55, `alpha > 0.5 on ${(m.fracGt05 * 100).toFixed(1)}% < 55%`);
   // The zone never goes sparse-transparent: most samples keep visible foam.
-  assert.ok(m.fracGt01 >= 0.82, `alpha > 0.1 on ${(m.fracGt01 * 100).toFixed(1)}% < 82%`);
+  assert.ok(m.fracGt01 >= 0.85, `alpha > 0.1 on ${(m.fracGt01 * 100).toFixed(1)}% < 85%`);
   // Lace still reads: holes stay torn open but not dominant.
   assert.ok(m.fracOpenHoleGt05 <= 0.20, `openHole > 0.5 on ${(m.fracOpenHoleGt05 * 100).toFixed(1)}% > 20%`);
   // Texture variance preserved (strengthened: lace > blanket variance) and

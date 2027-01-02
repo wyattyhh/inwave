@@ -420,6 +420,19 @@ test("sampling is continuous across break start and foam ages behind the front",
   const slopeAfter = after2.height - after.height;
   assert.ok(Math.abs(slopeAfter - slopeBefore) < 0.01,
     `height slope jumps across break start: ${slopeBefore.toFixed(4)} -> ${slopeAfter.toFixed(4)} m per 10 ms`);
+  // Restored (wb-continuity-guard): the cross-breakpoint height comparison the
+  // slope check above cannot express. The slope pairs (-0.02,-0.01) and
+  // (+0.01,+0.02) never compare `before` with `after`, so an arbitrary step at
+  // break start passes. The old 0.03 bound (7bd09e7) failed on the current
+  // fixture purely because the crest translates at wave speed: a fixed point
+  // legitimately rides up the face ~0.0347 m over the 20 ms window (measured
+  // on this fixture, not a discontinuity - one-sided slopes agree to 0.003).
+  // The bound is therefore set honestly at 0.05: it admits the measured
+  // legitimate translation with margin yet fails on any true step >= ~0.085 m
+  // of wall height (0.035 legitimate + 0.05 bound; same-sign steps well below
+  // that also trip it).
+  assert.ok(Math.abs(after.height - before.height) < 0.05,
+    `surface steps across break start: ${(after.height - before.height).toFixed(4)} m over the 20 ms window (bound 0.05)`);
   assert.ok(Math.abs(after.foam - before.foam) < 0.02);
 
   // Point behind the breaking front: foam age grows with time since breaking.

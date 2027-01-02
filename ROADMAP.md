@@ -19,6 +19,15 @@ Each milestone is done only when Wyatt has played it and nodded.
     rhythm (gap 12-18 s, lull 30-55 s, no caps); first readable 4.52 s,
     longest arrival gap 53.70-54.96 s, 2.55-2.80 waves/min per seed - pending
     Wyatt's phone playtest.
+  - 2027-01-02 (merged): opening forward composition (arrival 16 s,
+    peakX 21 m, peel 48 deg, steepness 0.50) + whitewater density/lifecycle
+    (mean alpha 0.632, old foam 0.574, veil fade 80 s); all coverage,
+    continuity and natural-ride checks green on merged `main` (562/562) -
+    pending Wyatt's phone playtest.
+  - 2027-01-02 (merged): board identity deck descriptor (`src/board-deck.ts`),
+    hand readability in prone/seated views, and body-rig-v2 torso-free seated/
+    standing rig; merged suite 562/562, build 253.7KB gzip - pending Wyatt's
+    phone playtest.
 - [ ] Turn-around animation, interruptible, stops at intermediate angle; push up again to paddle
 - [ ] Paddling and catch judgement; missing a wave does nothing
 
@@ -33,6 +42,14 @@ Each milestone is done only when Wyatt has played it and nodded.
     (branch `visual/night-sea-moonlight`, display-only) - merged into `main`,
     full 526/526, build 250.0KB gzip, preview deployed; pending Wyatt's night
     playtest.
+  - 2027-01-02 (merged): riding camera gimbal (chicken-head horizon/pitch,
+    body-following turn-around), single FOV authority + ride-exit hold, and
+    input-cadence per-arm stroke state; merged suite 562/562, build 253.7KB
+    gzip - pending Wyatt's phone playtest.
+  - 2027-01-02 (merged): body-rig-v2 seated/standing/prone rig with invisible
+    torso anchors, low deck hips/knees, underwater outboard calves/feet,
+    full-width portrait prone arms and 102 deg portrait prone camera - merged
+    suite 562/562, build 253.7KB gzip - pending Wyatt's phone playtest.
 - [ ] Gaze steering: look at shoulder / shore / back; trim up and down the face; cutback
 - [ ] Ride ends back into prone, no wipeout punishment
 

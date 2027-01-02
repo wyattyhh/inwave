@@ -463,12 +463,13 @@ with the merge report.
   footprint (base dzGate >= 0.20), foam ages 0.8-16 s, kept where
   `broken >= 0.9`, wave visibility >= 0.5, `t <= endTime`; display inputs
   `pixelWorld=0.04`, noon (`lowSunAmt=0`), prone (`proneAmt=1`), n=11270.
-  - Mean alpha **0.249 -> 0.633** (target 0.45-0.85); std **0.329 -> 0.253**
-    (>= 0.12); alpha > 0.5 on **25.3% -> 72.5%** (>= 55%); alpha > 0.1 on
-    **42.6% -> 95.0%** (>= 85%); openHole > 0.5 on **42.4% -> 13.7%**
+  - Mean alpha **0.249 -> 0.632** (target 0.45-0.85); std **0.329 -> 0.254**
+    (>= 0.12); alpha > 0.5 on **25.3% -> 72.6%** (>= 55%); alpha > 0.1 on
+    **42.6% -> 94.9%** (>= 85%); openHole > 0.5 on **42.4% -> 13.7%**
     (<= 20%); flat white (alpha >= 0.85) **5.4% -> 12.6%** (< 35%).
-  - Age ordering strict and long-lived: fresh mean **0.440 -> 0.733**, mid
-    **0.223 -> 0.600**, old (> 9.5 s) **0.133 -> 0.576** (>= 0.30).
+  - Age ordering strict and long-lived: fresh mean **0.440 -> 0.734**
+    (n=2870), mid **0.223 -> 0.602** (n=2530), old (> 9.5 s) **0.133 -> 0.574**
+    (n=3290) (>= 0.30).
   - Lifecycle: `WAVE_SHAPE.foamVeilAge` 9.5 -> 8, `foamFadeSpan` 1.9 -> 10
     (veil fade zero end 18.05 s -> 80 s), generated in `waveFieldGlsl()`
     (`smoothstepGlsl(8.0, 80.0, foamAge)`), CPU/GLSL foam parity <= 1e-5
@@ -490,6 +491,70 @@ with the merge report.
   `test/wave-continuity.test.mjs` moved 0.003 -> 0.005 because the
   long-lived veil keeps ~2x more foam at that age (measured 0.0017 -> 0.0036,
   same ~7% relative step, geometry bound unchanged).
+
+## Hand readability (S5, owner report "mitten hands")
+- Player: prone rest hands on the water and seated hands on the rails read as
+  hands with separated fingers in both landscape and portrait; the dark
+  contour no longer welds adjacent digits into a mitten and the fingers no
+  longer point straight down the view ray.
+- Drive: `node --test test/arms.test.mjs test/seated-body-frustum.test.mjs`
+  (projection through the shipped prone cameras: landscape FOV 71.5, portrait
+  FOV 102, eye z -0.04 / 0.04; seated uses the shared board pitch frame).
+- Proof (measured 2027-01-02, branch `visual/hand-readability`, merged into
+  `main`): `OUTLINE_WIDTH` 0.0034 -> 0.0022 m; `FINGER_SPLAY` opens the
+  rest-hand fingers instead of converging them; `REST_VALUES` and
+  `SIT_ARM_VALUES` roll/pitch the hand so its back faces the camera; seated
+  splay widens while resting and tightens during active stroke recovery.
+  Prone assertions: middle-finger foreshortening > 0.55 (measured 0.747
+  landscape / 0.687 portrait), dorsal visibility > 0.6 (0.829 / 0.803),
+  mid-finger skin gap after both outlines > 1.0 px (4.79 / 2.94 px), whole
+  hand |ndc| <= 0.90 (0.752 / 0.710). Seated assertions: foreshortening
+  > 0.5 (0.734 both), dorsal > 0.55 (0.850), fingertip separation > 8 px
+  (11.09 / 18.13 px), skin gap after outline > 0.8 px (1.56 / 2.55 px),
+  hand |ndc| <= 0.95 (0.498 landscape / 0.933 portrait). Wrist/shoulder
+  anchors, stroke paths, board hull clearance (rest +0.0011 m, 400 stroke
+  phases 0 vertices inside hull) and frame membership all stay intact.
+- Gotchas: pure mesh-projection proof, not a rendered player-view check;
+  final visual judgment is Wyatt's phone playtest. Only hand/finger
+  presentation changed; `ARM_KEYS`, arm mesh data, board, camera, wave and
+  night colours untouched.
+
+## Riding camera gimbal + input-driven arm cadence (2027-01-02)
+- Player: while standing/riding the horizon and pitch stay steady under board
+  roll/bob (chicken-head gimbal), yaw still follows the steering look exactly
+  and rotates with the body during the seated turn-around; leaving a ride
+  holds the wave-frame look and FOV through the fade instead of popping;
+  paddle strokes advance at the player's input cadence only and both arms
+  rest while RIDING.
+- Drive: `node --test test/camera-rig.test.mjs test/arm-stroke.test.mjs
+  test/motion-continuity.test.mjs`; `src/scene.ts` wiring assertions in
+  `test/arm-stroke.test.mjs` prove the scene steps `stepArmStroke` and routes
+  every FOV write through `stepSceneFov`/`resizeSceneFov`.
+- Proof (measured 2027-01-02, branch `fix/riding-camera`, merged into `main`):
+  - `src/camera-rig.ts`: `stepCameraGimbal` always returns a non-null frame
+    (snaps to the blended target on the first frame even for dt <= 0); at
+    standing = 1 with a > 0.15 rad board-roll/pitch perturbation the horizon
+    roll error and pitch error stay <= 0.02 rad while a 0.07 rad carve lean is
+    retained; view yaw equals the intended look exactly outside a turn and is
+    unaffected by board tilt/bob; during turn-around yaw is monotone with no
+    overshoot (<= 0.01) and settles on the body heading. Single FOV authority
+    `resolveCameraFov`/`stepSceneFov`/`resizeSceneFov` keeps `ridingFov`
+    clamped 68/80..84/94 and transition steps < 1.5 deg. `stepRideCameraHold`
+    keeps the last wave-frame look/FOV while rideBlend fades and releases at
+    rideBlend <= 1e-4 with max exit step yaw < 0.08 rad / pitch < 0.02 rad /
+    FOV < 1.0 deg.
+  - `src/arm-stroke.ts`: each arm owns phase/rate/blend; trajectories are
+    bit-identical regardless of board speed/acceleration, the measured phase
+    rate equals the supplied input cadence within 0.02 strokes/s, one-sided
+    input moves only that arm, and a resting arm freezes mid-cycle. In
+    `src/movement.ts`/`src/surfer.ts`/`src/pose.ts` the `armRate` command is
+    the input cadence; RIDING assist reports `armRate = 0` and freezes pose
+    stroke phase, auto-chase prescribes `strokeCadence(1)`, turning reports 0;
+    `src/main.ts` passes per-side `armRates` to the scene.
+- Gotchas: pure-module + wiring proof; no rendered player-view pass yet
+  (`?review` capture pending Wyatt's phone playtest). Steering look gain
+  2.4 and swipe-proportional angle are unchanged; ride framing direction and
+  composition stay owned by the existing wave-frame camera.
 
 ## Performance / mobile
 - Player: opens on mid-range phone, portrait, touch drag only.

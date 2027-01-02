@@ -52,6 +52,13 @@
   `test/wave-field.test.mjs`, `scripts/ride-duration-probe.mjs`,
   `decisions/2027-01-02-single-perfect-opener-realistic-rhythm.md`.
   Pending Wyatt's phone playtest.
+- Status 2027-01-02 (merged): forward-view composition + catchability retune on
+  merged `main` — opener arrival 16 s, peakX 21 m, peel 48 deg, steepness 0.50
+  (steepness 0.40 met the portrait grid bars but caused a natural `?script`
+  wipeout); landscape t0/t6 foam 9.05/9.42 % face 6.51/7.65 %, portrait t4/5/6
+  foam 4.88/4.81/4.66 % face 9.11/8.06/7.28 %, readable window 10.93 s;
+  `test/opening-wave.test.mjs` 9/9 and `test/script-test.test.mjs` 17/17.
+  Pending Wyatt's phone playtest.
 
 ### 1.4 Sea, sky, glitter scene — done 2026-12-30
 - Role: rendering/visual model proposes shaders, Lucy lands
@@ -64,12 +71,22 @@
 - Depends: 1.3, 1.4
 - Deliverable: wave faces from the analytic field — shoulder shape, peak and peel direction, face darkening by steepness, lip line, foam band advancing at peel speed, glitter dark band ahead of the crest. Cues 1–3 and 5 from the research ranking visible from the lineup.
 - Verify: CPU/GPU wave-height parity test at sampled points; fixed-seed screenshots of a good wave, a closeout, and a soft wave side by side — distinguishable at a glance; Wyatt eyeballs the preview.
+- Status 2027-01-02 (merged): whitewater density/lifecycle — rendered coverage
+  extracted to `iwWhitewaterAlpha` and measured by `scripts/whitewater-density-probe.mjs`
+  (mean alpha 0.249 -> 0.632, >0.5 25.3 -> 72.6 %, openHole>0.5 42.4 -> 13.7 %,
+  old >9.5 s foam 0.133 -> 0.574, veil fade 18.05 -> 80 s); CPU/GLSL foam
+  parity and closeout continuity preserved (`test/whitewater-density.test.mjs`).
 
 ### 1.6 Foreground: board tip and hands, prone — done 2026-12-30
 - Role: rendering/visual model proposes shapes, Lucy lands
 - Depends: 1.4
 - Deliverable: 2D overlay line art — board tip, hands resting/paddling idle, gentle bobbing synced to the Gerstner height under the board. Off-white board, one teal stripe (proposed default).
 - Verify: screenshots prone at three times of day; overlay never blocks pointer input; resize/orientation change keeps composition.
+- Status 2027-01-02 (merged): board identity descriptor `src/board-deck.ts`
+  (visible deck coverage 8.70 % landscape / 35.04 % portrait, day rail/panel
+  contrast 7.25:1, night 2.16:1, owner logo 281x44 / 302x42 px) and S5 hand
+  readability (outline 0.0022, open finger splay, hand presentation rotation;
+  prone/seated projection tests pass in both viewports).
 
 ### 1.7 Boot sequence, tune panel (basic), preview deploy — done 2026-12-30 (preview.inwave-d3e.pages.dev)
 - Role: Lucy
@@ -138,6 +155,14 @@ wave readable after P01 visual follow-up) deploys to inwave.cc root.
 - Deliverable: catch triggers pop-up animation, viewpoint rises, foreground switches to board + feet, gaze yaw/pitch from drag offset within a limited range over a wide FOV.
 - Verify: fixed-seed ride screenshots (look down at feet, sideways at shoulder, back at shore); no viewpoint clipping through the face.
 - Status 2027-01-02: first-person body rig fixed on branch `fix/mobile-body-rig` (seated rail grip at real +/-0.275, shared board-pitch camera frame, 10 deg seated widen = 94 portrait / 78 landscape, complete standing torso/arms/legs/feet with shared limb lengths and one foot mesh family, prone portrait arms entering from the bottom), merged into `main` together with the night-sea slice. `test/seated-body-frustum.test.mjs` 13/13 with `test/arms.test.mjs`; merged full suite 526/526, build 250.0KB gzip; preview deployed. Pending Wyatt's phone playtest (WebGL screenshot blocked in sandbox).
+- Status 2027-01-02 (merged, body-rig-v2): torso mesh removed entirely
+  (invisible shoulder anchor roots only), shared board hull/outline collision,
+  seated low hips/knees on deck + underwater outboard calves/feet with
+  clipping/wet cue, rail-resting hands, prone portrait arms full-width (no
+  `widthScale` shrink) and 102 deg portrait prone camera; riding camera
+  gimbal + ride-exit hold + input-driven per-arm cadence landed in
+  `src/camera-rig.ts` / `src/arm-stroke.ts`. Merged full suite 562/562,
+  build 253.7KB gzip; pending Wyatt's phone playtest.
 
 ### 3.2 Face physics and steering
 - Role: wave-field + logic models, Lucy integrates

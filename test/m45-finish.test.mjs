@@ -7,18 +7,13 @@ import {
   HINT_FADE_IN_DELAY_MS,
   HINT_FADE_IN_MS,
   HINT_FADE_OUT_MS,
-  HINT_GESTURE_MIN_DISTANCE,
   HINT_KEY,
   HINT_LEGIBLE_MS,
   HINT_REMOVE_MS,
-  HINT_TEXT,
-  HINT_TEXT_ALTERNATES,
-  createHintState,
-  hintOnFadeDone,
-  hintOnFirstPaddle,
+  HINT_STEPS,
+  advanceHintController,
+  createHintController,
   hintStatus,
-  isFirstPaddleGesture,
-  shouldShowHint,
 } from "../src/hint.ts";
 import {
   SOUND_DEFAULT_ENABLED,
@@ -34,64 +29,53 @@ import { luminance, paletteAtHour } from "../src/time-color.ts";
 import { SURFER_STATES, resolveState } from "../src/state-machine.ts";
 import { WaveField, createWave, waveStartTime } from "../src/wave.ts";
 
-test("hint lifecycle: first visit only, fades permanently after first paddle", () => {
+test("hint lifecycle: state-driven, once per visit, ends permanently after the first minute", () => {
   assert.equal(HINT_KEY.length > 0, true);
-  assert.equal(shouldShowHint(null), true);
-  assert.equal(shouldShowHint("paddled"), false);
-
-  let state = createHintState(null);
-  assert.equal(state.phase, "visible");
-  assert.equal(state.persisted, "seen", "seen is persisted on first show");
-  assert.equal(state.shouldPersist, true);
-
-  // Reloading before paddling never shows the hint a second time.
-  const reloaded = createHintState("seen");
-  assert.equal(reloaded.phase, "hidden");
-  assert.equal(shouldShowHint("seen"), false);
-
-  // First paddle starts the fade and locks it off.
-  state = hintOnFirstPaddle(state);
-  assert.equal(state.phase, "fading");
-  assert.equal(state.persisted, "paddled");
-  assert.equal(state.shouldPersist, true);
-  state = hintOnFadeDone(state);
-  assert.equal(state.phase, "done");
-  assert.equal(createHintState("paddled").phase, "hidden");
+  assert.equal(hintStatus(null), "unseen");
+  assert.equal(hintStatus("seen"), "seen");
   assert.equal(hintStatus("paddled"), "paddled");
 
-  // Only a real, intentional drag-up paddle gesture dismisses it; a stray
-  // tap, a light positioning drag, or a turn never does.
-  assert.ok(HINT_GESTURE_MIN_DISTANCE >= 0.15 && HINT_GESTURE_MIN_DISTANCE <= 0.3);
-  assert.equal(isFirstPaddleGesture(true, "paddle", HINT_GESTURE_MIN_DISTANCE), true);
-  assert.equal(isFirstPaddleGesture(true, "paddle", HINT_GESTURE_MIN_DISTANCE * 0.5), false);
-  assert.equal(isFirstPaddleGesture(true, "paddle", 0.1), false);
-  assert.equal(isFirstPaddleGesture(true, "turn", 1), false);
-  assert.equal(isFirstPaddleGesture(false, "paddle", 1), false);
+  // A visitor who already completed the onboarding is never nudged again.
+  const done = createHintController("paddled");
+  assert.equal(done.done, true);
+  assert.equal(advanceHintController(done, "LINEUP", 0).controller.step, null);
+
+  let ctrl = createHintController(null);
+  assert.equal(ctrl.done, false);
+  const first = advanceHintController(ctrl, "LINEUP", 0);
+  assert.equal(first.controller.step, "paddle");
+  assert.equal(first.persist, "seen", "status persists on the first show");
+  ctrl = first.controller;
+
+  // Completing the paddle clears the hint immediately.
+  ctrl = advanceHintController(ctrl, "PADDLE", 500).controller;
+  assert.equal(ctrl.step, null);
+  // Returning to LINEUP never repeats the paddle hint.
+  assert.equal(advanceHintController(ctrl, "LINEUP", 600).controller.step, null);
+
+  // The first minute is a hard cap: no hints afterwards, persisted as done.
+  const timed = advanceHintController(createHintController(null), "LINEUP", 60_000);
+  assert.equal(timed.controller.done, true);
+  assert.equal(timed.controller.step, null);
+  assert.equal(timed.persist, "paddled");
+  assert.equal(createHintController(timed.persist).done, true);
 });
 
-test("first-visit hint copy, fade timing and mobile legibility match the prone start", async () => {
+test("state-driven hint copy, fade timing and mobile legibility stay calm", async () => {
   const html = await readFile("index.html", "utf8");
 
-  // One-line hint for the prone start: forward paddles; a held pull-back sits
-  // up and (kept held) commits the pivot turn toward the wave.
-  assert.match(HINT_TEXT, /^Drag up to paddle/);
-  assert.ok(HINT_TEXT.length <= 40, "fits one line on a 320px phone");
-  assert.match(html, /<div id="hint"[^>]*>[^<]+<\/div>/, "single-line hint element");
-  assert.ok(html.includes(`>${HINT_TEXT}</div>`), "HTML copy matches HINT_TEXT");
-
-  // Owner proposals: every candidate copy also stays one line on a 320px
-  // phone and keeps the shipped default as the first entry.
-  assert.ok(HINT_TEXT_ALTERNATES.length >= 2);
-  assert.equal(HINT_TEXT_ALTERNATES[0], HINT_TEXT);
-  for (const line of HINT_TEXT_ALTERNATES) {
-    assert.ok(line.length <= 40, `one line on a 320px phone: ${line}`);
+  assert.equal(HINT_STEPS.paddle, "Drag up to paddle.");
+  for (const line of Object.values(HINT_STEPS)) {
+    assert.ok(line.length <= 40, `fits one line on a 320px phone: ${line}`);
     assert.ok(!line.includes("\n"), `no newlines in copy: ${line}`);
     assert.match(line, /[a-z]/, "copy stays lowercase-calm, no shouting");
+    assert.ok(!/!|\d/.test(line), "no pressure words or numbers");
   }
+  assert.match(html, /<div id="hint"[^>]*hidden><\/div>/, "hint starts empty and hidden");
 
-  // Calm sea first, hint fully legible by ~2.1s, crisp dismissal on first drag.
-  assert.ok(HINT_FADE_IN_DELAY_MS >= 800 && HINT_FADE_IN_DELAY_MS <= 1400);
-  assert.ok(HINT_FADE_IN_DELAY_MS + HINT_FADE_IN_MS <= 2500);
+  // Calm sea first, then a quick dissolve the moment the action is done.
+  assert.ok(HINT_FADE_IN_DELAY_MS >= 500 && HINT_FADE_IN_DELAY_MS <= 1000);
+  assert.ok(HINT_FADE_IN_DELAY_MS + HINT_FADE_IN_MS <= 1600);
   assert.equal(HINT_LEGIBLE_MS, HINT_FADE_IN_DELAY_MS + HINT_FADE_IN_MS, "legible-by is the derived constant");
   assert.ok(HINT_FADE_OUT_MS > 0 && HINT_FADE_OUT_MS <= HINT_REMOVE_MS, "fade finishes before removal");
   assert.match(
@@ -107,12 +91,13 @@ test("first-visit hint copy, fade timing and mobile legibility match the prone s
     "fade-in delay and duration match the timing contract",
   );
 
-  // Mobile legibility: >= 12px, stronger contrast, safe-area clearance,
+  // Mobile legibility in the bottom HUD band, safe-area clearance,
   // no horizontal overflow, and reduced-motion users get no transition.
-  assert.match(html, /#hint \{[^}]*font: 400 12px\/1\.45/);
-  assert.match(html, /#hint \{[^}]*width: max-content; max-width: calc\(100vw - 28px\)/);
-  assert.match(html, /@media \(max-width: 520px\) \{[\s\S]*?#hint \{ font-size: 12px; letter-spacing: 0\.05em;/);
-  assert.match(html, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?#hint, #sound-toggle \{ transition: none; \}/);
+  assert.match(html, /#hint \{[^}]*font: 400 11\.5px\/1\.35/);
+  assert.match(html, /#hint \{[^}]*width: max-content; max-width: calc\(100vw - 28px - env\(safe-area-inset-left, 0px\) - env\(safe-area-inset-right, 0px\)\)/);
+  assert.match(html, /@media \(max-width: 520px\) \{[\s\S]*?#hint \{ font-size: 11\.5px; letter-spacing: 0\.04em;/);
+  assert.match(html, /#hint\.is-swap, #hint\.is-visible\.is-swap \{ transition: opacity 200ms ease, transform 200ms ease; \}/);
+  assert.match(html, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?#hint\.is-visible\.is-swap, #sound-toggle \{ transition: none; \}/);
 });
 
 test("sound toggle defaults off and sea state follows swell/foam calmly", () => {
@@ -337,7 +322,7 @@ test("M4 states are part of the state machine and hold until their own exit", as
 
   const html = await readFile("index.html", "utf8");
   assert.match(html, /aria-label="inwave on GitHub"[\s\S]*?logo\.webp/);
-  assert.ok(html.includes(`>${HINT_TEXT}</div>`), "hint copy stays in sync with src/hint.ts");
+  assert.match(html, /<div id="hint"[^>]*hidden><\/div>/, "hint copy is supplied by src/hint.ts");
   assert.match(html, /id="sound-toggle"[^>]*aria-label="Ocean sound off"[^>]*aria-pressed="false"[^>]*data-sound="off"/);
   assert.match(html, /#hint \{[^}]*pointer-events: none/);
   assert.match(html, /#corner \{[^}]*pointer-events: none/);

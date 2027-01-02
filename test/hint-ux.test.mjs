@@ -8,18 +8,20 @@ import {
   HINT_POLISH_CSS,
   HINT_REDUCED_MOTION_REMOVE_MS,
   HINT_REMOVE_MS,
+  HINT_STEPS,
+  HINT_STEP_SWAP_MS,
+  HINT_SWAP_FADE_MS,
   HINT_STYLE_ID,
-  HINT_TEXT,
-  createHintState,
+  HINT_WINDOW_MS,
+  advanceHintController,
+  createHintController,
   hintContrastRatio,
-  hintOnFadeDone,
-  hintOnFirstPaddle,
   hintRemovalDelay,
   hintStatus,
+  hintStepForState,
   installHintStyles,
-  isFirstPaddleGesture,
-  shouldShowHint,
 } from "../src/hint.ts";
+import { SURFER_STATES } from "../src/state-machine.ts";
 
 function fakeDocument() {
   const head = {
@@ -42,58 +44,92 @@ function fakeDocument() {
   };
 }
 
-test("hint lifecycle is first-visit only, idempotent, and fades permanently after first paddle", () => {
+test("hint follows the physical state machine and vanishes on completion", () => {
   assert.equal(HINT_KEY, "inwave.hint.v1");
-  assert.equal(shouldShowHint(null), true);
-  assert.equal(shouldShowHint(""), true);
-  assert.equal(shouldShowHint("seen"), false);
-  assert.equal(shouldShowHint("paddled"), false);
+  assert.equal(HINT_WINDOW_MS, 60_000);
 
-  let state = createHintState(undefined);
-  assert.equal(state.phase, "visible");
-  assert.equal(state.persisted, "seen");
-  assert.equal(state.shouldPersist, true);
+  // Exactly the actionable states ask for a line; in-progress and encounter
+  // states are silent, so performing a gesture already clears its hint.
+  assert.equal(hintStepForState("LINEUP"), "paddle");
+  assert.equal(hintStepForState("SITTING"), "turn");
+  assert.equal(hintStepForState("READY"), "chase");
+  assert.equal(hintStepForState("RIDING"), "ride");
+  for (const mode of SURFER_STATES) {
+    if (!["LINEUP", "SITTING", "READY", "RIDING"].includes(mode)) {
+      assert.equal(hintStepForState(mode), null, `${mode} stays silent`);
+    }
+  }
 
-  // A reload before paddling never shows the hint a second time.
-  assert.equal(createHintState(state.persisted).phase, "hidden");
-  assert.equal(createHintState("seen").shouldPersist, false);
+  let state = createHintController(null);
+  assert.equal(state.status, "unseen");
+  assert.equal(state.done, false);
 
-  state = hintOnFirstPaddle(state);
-  assert.equal(state.phase, "fading");
-  assert.equal(state.persisted, "paddled");
-  assert.equal(state.shouldPersist, true);
+  const first = advanceHintController(state, "LINEUP", 0);
+  assert.equal(first.controller.step, "paddle");
+  assert.equal(first.persist, "seen");
+  state = first.controller;
 
-  // Repeated paddle frames during the fade do not re-persist or revive it.
-  const repeated = hintOnFirstPaddle(state);
-  assert.equal(repeated.phase, "fading");
-  assert.equal(repeated.shouldPersist, false);
-  assert.equal(repeated.persisted, "paddled");
+  // Entering PADDLE ends the paddle hint on that same frame.
+  state = advanceHintController(state, "PADDLE", 400).controller;
+  assert.equal(state.step, null);
+  // A stray tap or positioning drag never brings it back.
+  assert.equal(advanceHintController(state, "LINEUP", 450).controller.step, null);
+  assert.equal(advanceHintController(state, "POSITIONING", 500).controller.step, null);
 
-  state = hintOnFadeDone(repeated);
-  assert.equal(state.phase, "done");
-  assert.equal(state.shouldPersist, false);
-  assert.equal(hintOnFirstPaddle(state).phase, "done");
-  assert.equal(hintStatus("paddled"), "paddled");
-  assert.equal(createHintState("paddled").phase, "hidden");
-  assert.equal(hintOnFadeDone(createHintState("seen")).phase, "hidden");
+  // Sitting asks for the hold-back turn; committing the pivot clears it.
+  state = advanceHintController(state, "SITTING", 600).controller;
+  assert.equal(state.step, "turn");
+  state = advanceHintController(state, "TURNING", 900).controller;
+  assert.equal(state.step, null);
 
-  // Only an intentional forward paddle gesture dismisses it.
-  assert.equal(isFirstPaddleGesture(true, "paddle", 0.22), true);
-  assert.equal(isFirstPaddleGesture(true, "paddle", 0.21), false);
-  assert.equal(isFirstPaddleGesture(true, "turn", 1), false);
-  assert.equal(isFirstPaddleGesture(true, "positioning", 1), false);
-  assert.equal(isFirstPaddleGesture(false, "paddle", 1), false);
+  // READY asks for the forward chase; LIE_DOWN / CHASE are hands-free and silent.
+  state = advanceHintController(state, "READY", 4000).controller;
+  assert.equal(state.step, "chase");
+  state = advanceHintController(state, "LIE_DOWN", 4200).controller;
+  assert.equal(state.step, null);
+  assert.equal(advanceHintController(state, "CHASE", 5000).controller.step, null);
+  assert.equal(advanceHintController(state, "TAKEOFF", 6000).controller.step, null);
+
+  // The first ride gets one quiet gaze line; the ride ending retires hints for good.
+  state = advanceHintController(state, "RIDING", 7000).controller;
+  assert.equal(state.step, "ride");
+  const ended = advanceHintController(state, "LINEUP", 18_000);
+  assert.equal(ended.controller.step, null);
+  assert.equal(ended.controller.done, true);
+  assert.equal(ended.persist, "paddled");
+  assert.equal(advanceHintController(ended.controller, "READY", 20_000).controller.step, null);
+  assert.equal(hintStatus(ended.persist), "paddled");
+  assert.equal(createHintController("paddled").done, true);
 });
 
-test("hint timing contract stays calm and fade finishes before removal", () => {
-  assert.equal(HINT_FADE_IN_DELAY_MS, 1000);
-  assert.equal(HINT_FADE_IN_MS, 1100);
-  assert.equal(HINT_FADE_OUT_MS, 900);
-  assert.equal(HINT_REMOVE_MS, 1650);
-  assert.ok(HINT_FADE_OUT_MS < HINT_REMOVE_MS, "fade-out completes before DOM removal");
+test("hints end at the first-minute mark and never repeat on a later visit", () => {
+  const ctrl = createHintController(null);
+  assert.equal(advanceHintController(ctrl, "LINEUP", HINT_WINDOW_MS - 1).controller.step, "paddle");
+  const after = advanceHintController(ctrl, "LINEUP", HINT_WINDOW_MS);
+  assert.equal(after.controller.done, true);
+  assert.equal(after.controller.step, null);
+  assert.equal(after.persist, "paddled");
+
+  // A visitor who saw "seen" before paddling still gets the first-minute guide,
+  // while a completed visitor ("paddled") stays silent forever.
+  assert.equal(createHintController("seen").done, false);
+  assert.equal(createHintController("paddled").done, true);
+  assert.equal(advanceHintController(createHintController("paddled"), "RIDING", 0).persist, null);
+});
+
+test("hint timing contract: calm entry, quick completion dissolve, safe removal", () => {
+  assert.equal(HINT_FADE_IN_DELAY_MS, 700);
+  assert.equal(HINT_FADE_IN_MS, 650);
+  assert.equal(HINT_FADE_OUT_MS, 300);
+  assert.ok(HINT_STEP_SWAP_MS > 0 && HINT_STEP_SWAP_MS <= 200, "phase swap is quick");
+  assert.ok(HINT_SWAP_FADE_MS > 0 && HINT_SWAP_FADE_MS <= 300, "phase change fades in quickly");
+  assert.equal(HINT_REMOVE_MS, 360);
+  assert.ok(HINT_FADE_OUT_MS < HINT_REMOVE_MS, "fade-out completes before hide");
   assert.equal(hintRemovalDelay(false), HINT_REMOVE_MS);
   assert.equal(hintRemovalDelay(true), HINT_REDUCED_MOTION_REMOVE_MS);
-  assert.ok(HINT_TEXT.length <= 40 && !HINT_TEXT.includes("\n"));
+  for (const line of Object.values(HINT_STEPS)) {
+    assert.ok(line.length <= 40 && !line.includes("\n"));
+  }
 });
 
 test("hint stays legible over bright foam, night sea and dusk ember", () => {
@@ -107,19 +143,26 @@ test("hint stays legible over bright foam, night sea and dusk ember", () => {
   assert.match(HINT_POLISH_CSS, /background: linear-gradient\(180deg, rgba\(6, 42, 58, 0\.82\), rgba\(4, 26, 36, 0\.78\)\)/);
   assert.match(HINT_POLISH_CSS, /color: #f2f8f5/);
   assert.match(HINT_POLISH_CSS, /text-shadow:/);
-  assert.match(HINT_POLISH_CSS, /backdrop-filter: blur\(8px\)/);
+  assert.match(HINT_POLISH_CSS, /backdrop-filter: blur\(6px\)/);
 });
 
-test("hint polish CSS never blocks input, is safe-area/portrait/landscape aware, and keeps transitions", () => {
+test("hint CSS never blocks input, stays in the bottom HUD band clear of the wave, and keeps transitions", () => {
   assert.match(HINT_POLISH_CSS, /#hint \{[^}]*pointer-events: none !important/);
   assert.match(HINT_POLISH_CSS, /#hint \* \{ pointer-events: none; \}/);
   assert.match(HINT_POLISH_CSS, /#hint \{[^}]*touch-action: none/);
+  assert.match(HINT_POLISH_CSS, /#hint\[hidden\] \{ display: none; \}/);
   assert.match(HINT_POLISH_CSS, /#hint \{[^}]*max-width: calc\(100vw - 28px - env\(safe-area-inset-left, 0px\) - env\(safe-area-inset-right, 0px\)\)/);
+  // Bottom band only (<= 72px from the bottom edge in every orientation),
+  // below the horizon / wave viewing band and clear of the corner identity.
+  for (const bottom of HINT_POLISH_CSS.matchAll(/bottom: calc\((\d+)px \+ env\(safe-area-inset-bottom, 0px\)\)/g)) {
+    assert.ok(Number(bottom[1]) <= 72, `hint stays low, never over the wave (${bottom[1]}px)`);
+  }
   assert.match(HINT_POLISH_CSS, /@media \(max-width: 520px\)/);
   assert.match(HINT_POLISH_CSS, /@media \(max-height: 460px\) and \(orientation: landscape\)/);
   assert.match(HINT_POLISH_CSS, /env\(safe-area-inset-bottom, 0px\)/);
-  assert.match(HINT_POLISH_CSS, /@media \(prefers-reduced-motion: reduce\) \{\s*#hint, #hint\.is-visible \{ transition: none; \}\s*\}/);
-  // No base transition override: index.html owns the 900ms fade-out contract.
+  assert.match(HINT_POLISH_CSS, /#hint\.is-swap, #hint\.is-visible\.is-swap \{[^}]*transition: opacity 200ms ease, transform 200ms ease;/);
+  assert.match(HINT_POLISH_CSS, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?#hint\.is-visible\.is-swap \{ transition: none; \}/);
+  // No base transition override: index.html owns the 300ms fade-out contract.
   assert.doesNotMatch(HINT_POLISH_CSS, /#hint \{[^}]*transition:/);
 });
 

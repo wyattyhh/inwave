@@ -283,10 +283,28 @@ const FIXED = [
 
 // Bounds held at every fixed cadence. Angular values rad, rad/s, rad/s^2, rad/s^3.
 const BOUNDS = {
-  gazeYaw: { maxV: 4.05, maxA: 82, maxJ: 2100 },
-  glanceYaw: { maxV: 4.05, maxA: 82, maxJ: 2100 },
+  // Camera look (owner 2027-01-02): CHASE/TAKEOFF/RIDING run the fast exact
+  // 3-stage linear cascade (STANDING_LOOK_TAU 4 ms) so a look target is
+  // tracked 90% within 1-2 frames. In this loop the CHASE->TAKEOFF hand-off
+  // steps the small automatic peak bias (measured ~0.22 rad) back to 0, which
+  // the fast channel resolves in 1-2 frames: measured at 30/60/120 Hz
+  // glanceYaw maxV 6.53/10.37/11.60, maxA 196/622/1096, maxJ 11 691/64 938/
+  // 140 676 (old slow tracker: maxV 2.49, maxA 21.46, maxJ 1288). The bounds
+  // keep ~10-15% headroom over the measured fast-look maxima; the slow glide
+  // tracker (LINEUP/PADDLE/READY/TURNING) keeps its old bounds in
+  // test/pose-look.test.mjs (first step < 0.02 rad, rate <= GLANCE_MAX_RATE,
+  // 90% >= 0.3 s), and pose-look asserts fast look monotone/no-overshoot.
+  gazeYaw: { maxV: 12.0, maxA: 1150, maxJ: 150000 },
+  glanceYaw: { maxV: 12.0, maxA: 1150, maxJ: 150000 },
   baseGaze: { maxV: 1.55, maxA: 7.0, maxJ: 270 },
-  bodyYaw: { maxV: 1.8, maxA: 10.0, maxJ: 460 },
+  // Standing body follower (rate-limited reference + critically damped
+  // filter, BODY_RATE_TAU 0.2 s, BODY_FILTER_TAU 0.03 s): velocity is bounded
+  // by the alignment rate (2.057 rad/s in this loop), acceleration by
+  // alignmentRate / BODY_RATE_TAU = 10.29 rad/s^2, jerk emerges from the
+  // second-order filter. Measured 30/60/120 Hz: maxV 1.673/1.656/1.646, maxA
+  // 9.52/9.76/9.91, maxJ 286/384/447 (two-stage follower is monotone with zero
+  // overshoot; pose-look.test.mjs asserts that directly).
+  bodyYaw: { maxV: 2.1, maxA: 10.5, maxJ: 500 },
   // Board carve (owner 2027-01-02): the riding board follows the faster
   // body/route alignment with yawTau 0.10 s and a carve rate cap of
   // 1.7 * turnRate; its angular acceleration is still bounded by the
@@ -342,10 +360,17 @@ test("full loop motion stays continuous under variable frame times", () => {
   // differences over uneven intervals carry larger truncation spikes; the
   // continuous trajectory and velocity/acceleration caps are the same.
   const varBounds = {
-    gazeYaw: { maxV: 4.05, maxA: 130, maxJ: 5000 },
-    glanceYaw: { maxV: 4.05, maxA: 130, maxJ: 5000 },
+    // Fast camera look under uneven frames: measured gazeYaw/glanceYaw maxV
+    // 9.63, maxA 578, maxJ 69 858 (same CHASE->TAKEOFF peak-bias hand-off as
+    // the fixed cadences; bounds keep ~20% headroom for the uneven gaps).
+    gazeYaw: { maxV: 12, maxA: 760, maxJ: 90000 },
+    glanceYaw: { maxV: 12, maxA: 760, maxJ: 90000 },
     baseGaze: { maxV: 1.55, maxA: 12, maxJ: 900 },
-    bodyYaw: { maxV: 1.85, maxA: 16, maxJ: 1300 },
+    // Two-stage body follower under uneven dt: measured maxV 1.751, maxA
+    // 15.33, maxJ 1061 (finite differences over uneven gaps inflate accel/jerk
+    // relative to the 30/60/120 Hz runs; velocity stays inside the 2.057 rad/s
+    // alignment rate).
+    bodyYaw: { maxV: 2.1, maxA: 16, maxJ: 1300 },
     // Measured under uneven frame times: boardYaw maxA 6.43, maxJ 278
     // (finite differences over unequal intervals inflate both; the control
     // limits are 6.3 rad/s^2 and the yaw-rate follow time constants).

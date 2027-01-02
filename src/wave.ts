@@ -106,12 +106,17 @@ export const WAVE_SHAPE = {
    *  (nonlinear face amplification + display units); no spatial dependence. */
   heightScale: 2.5,
 
-  // Cross-crest profile: steep nonlinear shoreward face, rounded seaward back.
-  faceRatio: 0.17,
+  // Cross-crest profile: rounded nonlinear shoreward face and rounded
+  // seaward back. The old 3.35 curl power held a flat-topped plateau over the
+  // whole crest, so the raised strip read as a rectangular wall; a 2.4 power
+  // keeps the steep shoreward face while curving continuously off the crest
+  // into the trough, and the wider face makes that slope legible from the
+  // prone eye instead of a near-vertical slab.
+  faceRatio: 0.21,
   faceMin: 9,
   steepBase: 0.55,
   steepGain: 0.9,
-  faceCurlPow: 3.35,
+  faceCurlPow: 2.4,
   backRatio: 0.26,
   backMin: 11,
   truncRatio: 0.55,
@@ -170,16 +175,17 @@ export const WAVE_SHAPE = {
   steepLifeBase: 0.55,
   steepLifeGain: 0.45,
 
-  // Pitching-lip curl at the advancing break front (cross-crest bump).
-  lipCurlHeight: 0.08,
-  lipCurlZ: 0.9,
-  lipCurlWidth: 1.75,
+  // Crest lip ridge: a raised roll just shoreward of the crest line that
+  // runs the whole live strip (unbroken shoulder and breaking front, not
+  // just the few metres around the peel front), so the lip reads as its own
+  // layer above the face. Amplitude scales with steepness and decays with the
+  // set lifecycle like the crest; the width stays broad enough that the lid
+  // moves smoothly with the wave instead of snapping.
+  lipCurlHeight: 0.13,
+  lipCurlZ: 1.05,
+  lipCurlWidth: 3.1,
   lipSteepFloor: 0.45,
   lipSteepGain: 0.55,
-  lipGateAhead: 6.5,
-  lipGateNear: 0.6,
-  lipGateBackEdge: 0.3,
-  lipGateBack: 2.8,
 
   // Crest lip line + spray (visual field only, no gameplay reads).
   crestWidthFactor: 0.08,
@@ -1136,7 +1142,20 @@ export function forecastToParams(f: SurfForecast, base: Params = DEFAULT_PARAMS)
 // Analytic surface sampling (mirrored by src/render/wave-glsl.ts)
 // ---------------------------------------------------------------------------
 
-function zeroSample(): WaveSample {
+function zeroSample(out?: WaveSample): WaveSample {
+  if (out) {
+    out.height = 0;
+    out.steepness = 0;
+    out.foam = 0;
+    out.face = 0;
+    out.crest = 0;
+    out.foamAge = 0;
+    out.behindFront = 0;
+    out.envelope = 0;
+    out.core = 0;
+    out.broken = 0;
+    return out;
+  }
   return {
     height: 0,
     steepness: 0,
@@ -1167,17 +1186,21 @@ function zeroSample(): WaveSample {
  * peel front and keeps depth monotone along the crest, so no interior minimum
  * (saddle) can arise from summed envelope factors.
  */
-export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample {
+export function sampleWave(w: Wave, x: number, z: number, t: number, out?: WaveSample): WaveSample {
+  // `out` lets hot callers (scene board/body height probes, 20+ queries per
+  // frame) reuse one scratch object; the returned values are identical, only
+  // the allocation is skipped. No `out` -> fresh object, as before.
+  const result: WaveSample = out ?? ({} as WaveSample);
   const s = WAVE_SHAPE;
   const r = REEF;
   const c = waveSpeed(w);
   const wavelength = c * w.period;
   const crestZ = c * (t - w.arrival);
   const d = z - crestZ;
-  if (Math.abs(d) >= wavelength * s.truncRatio) return zeroSample();
+  if (Math.abs(d) >= wavelength * s.truncRatio) return zeroSample(result);
   const formStart = w.breakStart - LIFECYCLE.formLead;
   const lifeStart = formStart - LIFECYCLE.approachLead;
-  if (t < lifeStart || t > w.endTime) return zeroSample();
+  if (t < lifeStart || t > w.endTime) return zeroSample(result);
 
   const peelSpeed = Math.max(w.peelSpeed, 0.05);
   const along = w.peelDir * (x - w.peakX);
@@ -1255,14 +1278,13 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
   const profile = d > 0
     ? Math.exp(-Math.pow(d / widthFace, s.faceCurlPow))
     : Math.exp(-(d * d) / (widthBack * widthBack));
-  const profileSwell = Math.exp(-(d * d) / (widthBack * widthBack));
   const foamHalfWidth = Math.max(s.foamWidthMin, wavelength * s.foamWidthRatio);
   const foamDz = d - s.foamCenter;
   const shoreWidth = foamHalfWidth * (d > s.foamCenter ? s.foamCascadeRatio : s.foamBackRatio);
   const dzGate = Math.exp(-(foamDz * foamDz) / (shoreWidth * shoreWidth));
   const foamFade = 1 - smoothstep(s.foamVeilAge, s.foamVeilAge * s.foamFadeSpan, foamAge);
 
-  // --- surface elevation: shoaled crest + bore roller + swell + pitching lip ---
+  // --- surface elevation: shoaled crest + bore roller + swell + crest lip roll ---
   const base = crestHeight * profile * lifeHeight * heightFactor;
   const billowWidth = foamHalfWidth * s.billowWidthRatio;
   const billowDz = (d - s.foamCenter) / billowWidth;
@@ -1270,15 +1292,16 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
     Math.exp(-foamAge / s.billowDecay) * Math.exp(-(billowDz * billowDz)) * dissipate * lifeHeight;
   // Every crest obeys the same depth limit, including the unbroken swell line:
   // an unbroken swell cannot stand taller than gamma*d in the same water.
+  // The swell share rides the same asymmetric cross-crest profile as the
+  // crest, so the unbroken face keeps one continuous slope instead of a
+  // broad symmetric hump flattening the top.
+  const profileSwell = Math.exp(-(d * d) / (widthBack * widthBack));
   const swell = s.heightScale * depthLimited * s.swellShare *
     profileSwell * lifeHeight * dissipate;
   const lipSteep = s.lipSteepFloor + s.lipSteepGain * w.steepness;
-  const lipGate =
-    smoothstep(-s.lipGateAhead, -s.lipGateNear, behindFront) *
-    (1 - smoothstep(s.lipGateBackEdge, s.lipGateBack, behindFront));
   const lipDz = d - s.lipCurlZ;
-  const curl = crestHeight * s.lipCurlHeight * lipSteep * brokenGate * closingFade * dissipate *
-    lifeHeight * lipGate *
+  const curl = crestHeight * s.lipCurlHeight * lipSteep * closingFade * dissipate *
+    lifeHeight *
     Math.exp(-(lipDz * lipDz) / (s.lipCurlWidth * s.lipCurlWidth));
   const height = base + billow + swell + curl;
 
@@ -1329,18 +1352,17 @@ export function sampleWave(w: Wave, x: number, z: number, t: number): WaveSample
 
   const visibility =
     waveVisibilityFade(crestZ, w) * waveTruncationFade(d, wavelength) * (w.capFade ?? 1);
-  return {
-    height: height * visibility,
-    steepness: steepness * visibility,
-    foam: foam * visibility,
-    face: face * visibility,
-    crest: crest * visibility,
-    foamAge,
-    behindFront,
-    envelope: ratio,
-    core: ks,
-    broken,
-  };
+  result.height = height * visibility;
+  result.steepness = steepness * visibility;
+  result.foam = foam * visibility;
+  result.face = face * visibility;
+  result.crest = crest * visibility;
+  result.foamAge = foamAge;
+  result.behindFront = behindFront;
+  result.envelope = ratio;
+  result.core = ks;
+  result.broken = broken;
+  return result;
 }
 export interface FieldSample {
   height: number;
@@ -1952,9 +1974,29 @@ export class WaveField {
   private capWeights = new Map<string, number>();
   private capPrevCandidates = new Set<string>();
   private capLastT: number | null = null;
+  /** Bumped whenever the wave stream is rebuilt (constructor / setParams change). */
+  private scheduleGeneration = 0;
+  /**
+   * Same-t memo for activeWavesAt. One rendered frame calls the field 20+
+   * times at the identical t (gameplay step + every board/body height probe),
+   * and the method is the most expensive field query (scans, sort, Set/Map).
+   * Every call with the same t recomputed identical state, so the first call
+   * computes and later same-(t, protectedId, generation) calls return the
+   * already-computed list. Callers already receive the shared listedBuf, so
+   * returning the same buffer across a frame changes nothing observable.
+   */
+  private memoT: number | null = null;
+  private memoProtectedId: string | null = null;
+  private memoGeneration = -1;
+  private memoResult: readonly Wave[] | null = null;
   /** Reused scratch buffers for activeWavesAt (no per-tick allocations). */
   private readonly activeBuf: { w: Wave; idx: number; score: number }[] = [];
   private readonly listedBuf: Wave[] = [];
+  /** Scratch sample reused by sampleHeight (never escapes the call). */
+  private readonly heightScratch: WaveSample = {
+    height: 0, steepness: 0, foam: 0, face: 0, crest: 0,
+    foamAge: 0, behindFront: 0, envelope: 0, core: 0, broken: 0,
+  };
 
   constructor(params: Params, seed: string | number = "inwave") {
     this.params = { ...params };
@@ -1972,6 +2014,9 @@ export class WaveField {
       OPENING.firstArrival,
     );
     this.waves = [];
+    this.scheduleGeneration++;
+    this.memoT = null;
+    this.memoResult = null;
   }
 
   setParams(p: Params): void {
@@ -2022,18 +2067,26 @@ export class WaveField {
    * MAX_ACTIVE_WAVES. Cap-cull fade weights prevent any wave from popping.
    */
   activeWavesAt(t: number, protectedWave?: Wave | string | null): readonly Wave[] {
-    this.ensureUntil(t + 120);
-    for (const w of this.waves) w.capFade = 1;
-    const active = this.activeBuf;
-    active.length = 0;
-    const cap = WAVE_CAP;
-    const seawardEdge = WAVE_VISIBILITY.seawardEdge;
     const protectedId =
       typeof protectedWave === "string"
         ? protectedWave
         : protectedWave
           ? protectedWave.id
           : this.protectedWaveId;
+    if (
+      this.memoT === t &&
+      this.memoGeneration === this.scheduleGeneration &&
+      this.memoProtectedId === protectedId &&
+      this.memoResult !== null
+    ) {
+      return this.memoResult;
+    }
+    this.ensureUntil(t + 120);
+    for (const w of this.waves) w.capFade = 1;
+    const active = this.activeBuf;
+    active.length = 0;
+    const cap = WAVE_CAP;
+    const seawardEdge = WAVE_VISIBILITY.seawardEdge;
     for (let i = 0; i < this.waves.length; i++) {
       const w = this.waves[i]!;
       if (t < waveStartTime(w) || t > w.endTime) continue;
@@ -2101,6 +2154,10 @@ export class WaveField {
       const db = Math.abs(waveCrestZ(b, t));
       return da - db || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     });
+    this.memoT = t;
+    this.memoProtectedId = protectedId;
+    this.memoGeneration = this.scheduleGeneration;
+    this.memoResult = listed;
     return listed;
   }
 
@@ -2129,6 +2186,22 @@ export class WaveField {
       }
     }
     return { height, steepness, foam, face, crest, foamAge, behindFront, core };
+  }
+
+  /**
+   * Height-only aggregate over the active wave list, allocation-free.
+   * The scene's board/body probes query the surface 20+ times per frame and
+   * read only `.height`; reusing one scratch WaveSample removes that GC churn
+   * without touching the sampled equation. Same height as `.sample(x, z, t).height`.
+   */
+  sampleHeight(x: number, z: number, t: number): number {
+    const active = this.activeWavesAt(t);
+    let height = 0;
+    const scratch = this.heightScratch;
+    for (const w of active) {
+      height += sampleWave(w, x, z, t, scratch).height;
+    }
+    return height;
   }
 
   /** World-fixed geometry snapshots for every active wave at time t. */

@@ -11,10 +11,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PARAMS } from "../src/params.ts";
 import {
+  WAVE_SHAPE,
   WaveField,
   breakingFrontX,
+  createWave,
   sampleWave,
   waveCrestZ,
+  waveSpeed,
 } from "../src/wave.ts";
 import { MAX_WAVES, packWaves, waveFieldGlsl, seaHeightGlsl } from "../src/render/wave-glsl.ts";
 import { compileGlsl } from "./glsl-eval.mjs";
@@ -142,5 +145,127 @@ test("long wall: the continuous high-crest face is a long wall, not a short moun
     }
     assert.ok(longestMid >= 25,
       `${w.id}: mid-peel unbroken wall only ${longestMid.toFixed(1)} m long (peak ${midPeak.toFixed(2)} m) — reads as a mound`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Raised-strip morphology (wb-wave-strip)
+//
+// The wave body is a long raised strip module, not a rectangular slab. These
+// assertions pin the three layers a player must read at a glance from the
+// prone forward view: a rounded crest lip ridge on top, a continuous sloping
+// face below it, and a defined head that tapers along a long unbroken
+// shoulder. They fail on the old super-Gaussian (3.35) flat-topped profile
+// and on the old lip that existed only within a few metres of the peel front.
+// ---------------------------------------------------------------------------
+function stripFixture(overrides = {}) {
+  return createWave({
+    id: "morph-strip",
+    seed: "morph",
+    arrival: 60,
+    height: 1.4,
+    period: 11,
+    peelAngle: 50,
+    peelSpeed: 2,
+    steepness: 0.5,
+    shoulderLength: 40,
+    consistency: 0.9,
+    peakX: 10,
+    peelDir: 1,
+    quality: "good",
+    setIndex: 0,
+    indexInSet: 0,
+    setSize: 4,
+    ...overrides,
+  });
+}
+
+function lipPeak(h, lo = 0, hi = 4, step = 0.05) {
+  let d = lo;
+  let height = h(lo);
+  for (let x = lo + step; x <= hi; x += step) {
+    const v = h(x);
+    if (v > height) { height = v; d = x; }
+  }
+  return { d, height };
+}
+
+test("strip cross-section: rounded crest with a lip roll above a sloping face, not a flat-top slab", () => {
+  const w = stripFixture();
+  const t = w.breakStart - 0.5; // whole strip still unbroken
+  const crestZ = waveCrestZ(w, t);
+  const h = (d) => sampleWave(w, w.peakX, crestZ + d, t).height;
+
+  // Lip layer: the highest point of the section sits shoreward of the
+  // analytic crest line and stands above it, so the lip reads as its own
+  // rounded roll instead of the crest line being a flat edge.
+  const lip = lipPeak(h);
+  assert.ok(lip.d >= 0.4 && lip.d <= 2.0,
+    `lip crest should sit shoreward of the crest line, got d=${lip.d.toFixed(2)} m`);
+  assert.ok(lip.height - h(0) >= 0.02,
+    `lip roll stands ${(lip.height - h(0)).toFixed(3)} m above the crest line`);
+
+  // Face layer: the profile curves off the crest immediately (a flat-topped
+  // plateau held >= 99% of crest height over the first fifth of the face).
+  const wavelength = waveSpeed(w) * w.period;
+  const faceHalfWidth =
+    Math.max(wavelength * WAVE_SHAPE.faceRatio, WAVE_SHAPE.faceMin) /
+    (WAVE_SHAPE.steepBase + WAVE_SHAPE.steepGain * w.steepness);
+  assert.ok(h(0.2 * faceHalfWidth) <= 0.98 * lip.height,
+    `upper face is still a flat plateau: ${(h(0.2 * faceHalfWidth) / lip.height).toFixed(3)} of lip height at 20% face width`);
+  assert.ok(h(0.5 * faceHalfWidth) <= 0.85 * lip.height,
+    `face is still a vertical slab: ${(h(0.5 * faceHalfWidth) / lip.height).toFixed(3)} of lip height at half face width`);
+
+  // Continuous sloping face: after the lip roll the section descends
+  // monotonically into the trough (no second shelf or hump).
+  let prev = lip.height;
+  const end = Math.min(2 * faceHalfWidth, wavelength * 0.45);
+  for (let d = lip.d + 0.5; d <= end; d += 0.5) {
+    const v = h(d);
+    assert.ok(v <= prev + 1e-6,
+      `face rises again at d=${d.toFixed(1)} m (${prev.toFixed(3)} -> ${v.toFixed(3)})`);
+    prev = v;
+  }
+  assert.ok(h(end) < 0.35 * lip.height,
+    `face still carries ${(h(end) / lip.height).toFixed(2)} of crest height at the trough`);
+});
+
+test("lip ridge runs the whole live strip, including the unbroken shoulder", () => {
+  const w = stripFixture({ peelSpeed: 2, shoulderLength: 40 });
+  const t = w.breakStart + 2;
+  const crestZ = waveCrestZ(w, t);
+  const front = breakingFrontX(w, t);
+  for (const ahead of [8, 20]) {
+    const x = front + w.peelDir * ahead;
+    const base = sampleWave(w, x, crestZ, t);
+    assert.ok(base.broken < 0.05, `sample ${ahead} m ahead of the peel front is unbroken`);
+    const h = (d) => sampleWave(w, x, crestZ + d, t).height;
+    const lip = lipPeak(h);
+    assert.ok(lip.d >= 0.4 && lip.d <= 2.0,
+      `shoulder lip crest ${ahead} m ahead of front at d=${lip.d.toFixed(2)} m`);
+    assert.ok(lip.height - h(0) >= 0.015,
+      `shoulder lip roll ${ahead} m ahead of front is ${(lip.height - h(0)).toFixed(3)} m above the crest line`);
+  }
+});
+
+test("head and shoulder: one long strip with a defined head that tapers smoothly along the shoulder", () => {
+  const w = stripFixture({ peelSpeed: 2, shoulderLength: 40 });
+  const t = w.breakStart - 0.5;
+  const crestZ = waveCrestZ(w, t);
+  const at = (along) =>
+    sampleWave(w, w.peakX + w.peelDir * along, crestZ, t).height;
+  const head = Math.max(...[-10, -5, 0, 5, 10].map(at));
+  const shoulder20 = at(20);
+  const shoulder34 = at(34);
+  assert.ok(shoulder20 <= 0.92 * head,
+    `shoulder sits at ${(shoulder20 / head * 100).toFixed(1)}% of head 20 m along — no readable taper`);
+  assert.ok(shoulder34 >= 0.65 * head,
+    `shoulder collapses to ${(shoulder34 / head * 100).toFixed(1)}% of head 34 m along — reads as a short mound`);
+  let prev = at(5);
+  for (let a = 10; a <= 34; a += 2) {
+    const v = at(a);
+    assert.ok(v <= prev + 1e-6,
+      `shoulder height rises again at along=${a} m (${prev.toFixed(2)} -> ${v.toFixed(2)})`);
+    prev = v;
   }
 });

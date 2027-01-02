@@ -14,11 +14,16 @@
 //
 // The spawn view constants mirror the player's prone idle camera in
 // src/scene.ts (prone framing: FOV 68 + 3.5 deg landscape, 84 + 18 deg
-// portrait, eye 0.45 m above the deck, looking seaward at -z). The test
+// portrait, eye at the prone skeleton eye anchor ~0.443 m above the board
+// origin, looking seaward at -z). The test
 // test/opening-wave.test.mjs re-checks those numbers against the scene
 // source so the two cannot drift apart.
 
 import { LIFECYCLE, sampleWave, waveCrestZ, waveSpeed, type Wave } from "./wave.ts";
+import { proneBodyPose } from "./body-pose.ts";
+
+/** Prone idle skeleton eye height above the deck (single source: body-pose). */
+const PRONE_EYE_Y = proneBodyPose(false, 0).eye.y;
 
 /** World point the player occupies while idling prone in the lineup. */
 export interface SpawnView {
@@ -43,14 +48,14 @@ export interface SpawnView {
 export const SPAWN_VIEW_LANDSCAPE: SpawnView = {
   x: 0,
   z: 0,
-  eyeY: 0.45,
+  eyeY: PRONE_EYE_Y,
   fovDeg: 71.5,
 };
 
 export const SPAWN_VIEW_PORTRAIT: SpawnView = {
   x: 0,
   z: 0,
-  eyeY: 0.45,
+  eyeY: PRONE_EYE_Y,
   fovDeg: 102,
 };
 

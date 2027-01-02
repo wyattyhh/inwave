@@ -21,11 +21,8 @@ import {
   sampleWave,
   waveCrestZ,
 } from "../src/wave.ts";
-import {
-  RIDE_CAMERA as SCENE_RIDE_CAMERA,
-  ridingEye,
-  ridingFov,
-} from "../src/scene.ts";
+import { RIDE_CAMERA as SCENE_RIDE_CAMERA, ridingFov } from "../src/scene.ts";
+import { HUMAN, proneBodyPose, standingBodyPose } from "../src/body-pose.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 
 const VIEW = 320;
@@ -141,14 +138,29 @@ test("riding camera is wider and lower, framing the wave shoulder and whitewater
   assert.equal(ridingFov(16 / 9, 5), ridingFov(16 / 9, 1));
   assert.equal(ridingFov(16 / 9, -2), ridingFov(16 / 9, 0));
 
-  // Lower eye: standing height drops substantially and shifts back over the
-  // tail; the eye line lifts toward the shoulder/whitewater instead of the deck.
-  const base = ridingEye(0);
-  const ride = ridingEye(1);
-  assert.ok(Math.abs(base.y - 1.73) < 1e-9 && Math.abs(base.z + 0.02) < 1e-9);
-  assert.ok(ride.y <= 1.48 && ride.y < base.y - 0.2, `riding eye height ${ride.y}`);
-  assert.ok(ride.z > base.z, "riding eye shifts slightly back over the tail");
-  assert.ok(ride.pitchLift >= 0.08, `riding gaze pitch lift ${ride.pitchLift}`);
+  // Lower eye: the riding eye is the standing skeleton's crouched eye anchor
+  // (1.78 m human proportions), well below the 1.66 m upright eye and shifted
+  // back toward the tail relative to the prone eye; the gaze pitch lift still
+  // raises the eye line toward the shoulder/whitewater instead of the deck.
+  const proneEye = proneBodyPose(false, 0).eye;
+  const standing = standingBodyPose(false, 0);
+  const rideEye = standing.eye;
+  assert.ok(
+    rideEye.y <= 1.48 && rideEye.y < HUMAN.eyeHeight - 0.2,
+    `riding eye height ${rideEye.y} (upright eye ${HUMAN.eyeHeight})`,
+  );
+  assert.ok(
+    rideEye.y > proneEye.y + 0.5,
+    `riding eye must stand well above the prone eye (${rideEye.y} vs ${proneEye.y})`,
+  );
+  assert.ok(
+    rideEye.z > proneEye.z + 0.1,
+    `riding eye shifts back over the tail relative to prone (${rideEye.z} vs ${proneEye.z})`,
+  );
+  assert.ok(RIDE_CAMERA.gazePitchLift >= 0.08, `riding gaze pitch lift ${RIDE_CAMERA.gazePitchLift}`);
+  // The old independent eye-height constants are gone: the camera reads the
+  // skeleton eye anchor instead of RIDE_CAMERA.standEyeY/Z.
+  assert.equal("standEyeY" in RIDE_CAMERA || "standEyeZ" in RIDE_CAMERA, false);
   // The camera constants are shared with the scene and stay sane.
   assert.equal(SCENE_RIDE_CAMERA, RIDE_CAMERA);
   assert.ok(RIDE_CAMERA.fovLandscape > 68 && RIDE_CAMERA.fovPortrait > 80);

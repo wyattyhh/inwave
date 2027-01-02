@@ -389,7 +389,15 @@ test("standing pose: full athletic surf crouch solved from the real skeleton", (
   // head more upright than the torso, eye derived from the skeleton.
   const hipDeckH = pose.spineBase.y - deckSurfaceY(pose.spineBase.z);
   assert.ok(hipDeckH > 0.6 && hipDeckH < 0.78, `hip joint ${hipDeckH.toFixed(3)} m above deck crouched`);
-  assert.ok(pose.spineUp.z < -0.35 && pose.spineUp.y > 0.8, "torso leaning forward");
+  // Standard relaxed surf posture: torso upright with a gentle 8-15 deg
+  // forward lean (owner acceptance <= 20 deg; the older >20.49 deg floor came
+  // from a stale contract that forced an over-hunched torso).
+  assert.ok(
+    pose.spineUp.z < -Math.sin((8 * Math.PI) / 180) &&
+      pose.spineUp.z > -Math.sin((15 * Math.PI) / 180) &&
+      pose.spineUp.y > 0.94,
+    `torso gentle forward lean 8-15 deg (spineUp ${pose.spineUp.z.toFixed(3)})`,
+  );
   assert.ok(pose.headUp.y > pose.spineUp.y, "head more upright than the leaning torso");
   assert.ok(pose.legs.left.knee.z < pose.legs.left.hip.z, "front knee bends toward the nose");
   assert.ok(pose.legs.right.knee.z < pose.legs.right.hip.z, "back knee bends toward the nose");
@@ -431,12 +439,17 @@ test("seated pose: hips low, real thighs to low knees, calves/feet outboard unde
         `${name} seated foot mesh corner inside hull: ${fmt(c)} clearance ${boardClearance(c)}`);
       assert.ok(side * c.x > boardHullHalfWidth(c.z), `${name} seated foot corner outboard`);
     }
-    // Knee low (just above the hip), outboard near the rail, above the deck.
+    // Knee near hip level, drawn up on the deck inboard of the rail so the
+    // first-person view sees it in portrait + landscape; the shin then crosses
+    // the rail to the outboard submerged ankle.
     assert.ok(leg.knee.y > leg.hip.y && leg.knee.y - leg.hip.y < 0.16,
       `${name} knee low: ${(leg.knee.y - leg.hip.y).toFixed(3)} above hip`);
-    assert.ok(leg.knee.y > deckSurfaceY(leg.knee.z), `${name} knee above deck`);
+    assert.ok(leg.knee.y > deckSurfaceY(leg.knee.z) + 0.10, `${name} knee above deck`);
     assert.ok(boardClearance(leg.knee) > 0, `${name} knee clearance ${boardClearance(leg.knee)}`);
-    assert.ok(side * leg.knee.x > boardHullHalfWidth(leg.knee.z) - 0.02, `${name} knee near/outside rail`);
+    assert.ok(side * leg.knee.x > 0.10 && side * leg.knee.x < boardHullHalfWidth(leg.knee.z),
+      `${name} knee on own side of the deck inside the rail (x ${leg.knee.x.toFixed(3)})`);
+    assert.ok(side * leg.ankle.x > side * leg.knee.x + 0.05, "shin angles outboard from knee to ankle");
+    assert.ok(side * leg.ankle.x > boardHullHalfWidth(leg.ankle.z) + 0.1, `${name} shin crosses rail to outboard ankle`);
     assert.ok(leg.knee.z < leg.hip.z, `${name} thigh points forward toward the nose`);
     const kneeDeg = jointAngleDeg(leg.knee, leg.hip, leg.ankle);
     assert.ok(kneeDeg > 80 && kneeDeg < 115, `${name} knee bend ${kneeDeg.toFixed(1)} deg`);
@@ -473,8 +486,10 @@ test("seated pose: hips low, real thighs to low knees, calves/feet outboard unde
   near(pose.shoulderY, pose.shoulders.right.y, 1e-12);
   near(pose.shoulderZ, pose.shoulders.right.z, 1e-12);
   assert.ok(pose.shoulderX > 0 && pose.shoulderX < 0.2, "seated shoulderX legacy field in metres");
-  assert.equal(pose.framingPitch, 0.22);
-  assert.equal(pose.fovWiden, 10);
+  // Seated framing: drawn-up knees + rail hands in both frusta (portrait +
+  // landscape) with the horizon still visible at the calm board pitches.
+  assert.equal(pose.framingPitch, 0.26);
+  assert.equal(pose.fovWiden, 20);
   assert.equal(seatedLegAnchors(pose, -1), pose.legs.left);
   assert.equal(seatedLegAnchors(pose, 1), pose.legs.right);
 });

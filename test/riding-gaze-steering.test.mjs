@@ -258,7 +258,11 @@ test("down swipe held through ride exit is consumed and never sits, turns or lie
   let t = start.t;
   let exitAt = -1;
   const modes = new Set();
-  for (let i = 0; i < 60 * 15; i++) {
+  // The 60 m shoulder wave now carries a shore-line ride for ~30 s before the
+  // wave dies; run long enough to cover the whole ride and its exit. The
+  // assertion is about the held swipe being consumed at the exit - not the
+  // ride length - so all post-exit checks below stay unchanged.
+  for (let i = 0; i < 60 * 45; i++) {
     state = stepSurfer(state, down(), DT, t, start.field, DEFAULT_PARAMS).state;
     t += DT;
     modes.add(state.mode);

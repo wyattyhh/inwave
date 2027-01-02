@@ -685,10 +685,6 @@ export const RIDE_CAMERA = {
   /** Vertical FOV while standing on the ride (landscape / portrait). */
   fovLandscape: 84,
   fovPortrait: 94,
-  /** Half-squat riding eye height above the deck: board + bent legs/feet fill the lower ~1/3. */
-  standEyeY: 1.02,
-  /** Eye back over the tail so the nose leads the lower frame and the right wave arm stays open. */
-  standEyeZ: 0.16,
   /** Raise the riding eye line toward the shoulder/whitewater (rad off the downward gaze). */
   gazePitchLift: 0.12,
   /** Additional downward framing pitch while riding (rad): horizon upper, board+legs lower ~1/3. */

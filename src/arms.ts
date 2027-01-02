@@ -14,7 +14,15 @@ import {
   ARM_TAILS,
   ARM_VERTEX_COUNT,
 } from "./arm-mesh-data.ts";
-import { PRONE_BODY, deckSurfaceY, seatedBodyPose, standingBodyPose } from "./body-pose.ts";
+import {
+  HUMAN,
+  PRONE_BODY,
+  boardHullHalfWidth,
+  deckSurfaceY,
+  proneBodyPose,
+  seatedBodyPose,
+  standingBodyPose,
+} from "./body-pose.ts";
 
 // Real MakeHuman CC0 arm + hand mesh on a 18-bone articulated rig. All limb and
 // hand surfaces come from the skinned MakeHuman geometry; code only computes bone
@@ -77,10 +85,18 @@ function getAsset(): DecodedAsset {
   const pq = new Int16Array(decodeBytes(ARM_POS_B64).slice().buffer);
   const pos = new Float32Array(pq.length);
   const ox = ARM_ORIGIN[0]!, oy = ARM_ORIGIN[1]!, oz = ARM_ORIGIN[2]!;
+  // Scale every rest vertex by the authoritative HUMAN.armScale about the
+  // rest shoulder head (same pivot as ARM_HEADS/ARM_TAILS in arm-mesh-data),
+  // so the mesh and the scaled rest skeleton stay exactly aligned.
+  const armScale = HUMAN.armScale;
+  const pivX = ARM_HEADS[0]!, pivY = ARM_HEADS[1]!, pivZ = ARM_HEADS[2]!;
   for (let i = 0; i < pq.length; i += 3) {
-    pos[i] = ox + pq[i]! * 0.0001;
-    pos[i + 1] = oy + pq[i + 1]! * 0.0001;
-    pos[i + 2] = oz + pq[i + 2]! * 0.0001;
+    const rx = ox + pq[i]! * 0.0001;
+    const ry = oy + pq[i + 1]! * 0.0001;
+    const rz = oz + pq[i + 2]! * 0.0001;
+    pos[i] = pivX + (rx - pivX) * armScale;
+    pos[i + 1] = pivY + (ry - pivY) * armScale;
+    pos[i + 2] = pivZ + (rz - pivZ) * armScale;
   }
   const indices = new Uint16Array(decodeBytes(ARM_IDX_B64).slice().buffer);
   const skinIndices = decodeBytes(ARM_SI_B64);
@@ -384,38 +400,35 @@ function catmull(p0: number, p1: number, p2: number, p3: number, t: number): num
   return 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
 }
 
-// Closed stroke cycle knots for one arm (canonical right side, board-local):
+// Closed stroke cycle knots for one arm (canonical right side, board-local),
+// authored for the 1.78 m skeleton (prone shoulder at x 0.18, y 0.276,
+// z -0.337; 0.5898 m straight arm; waterline at CALM_WATERLINE_Y):
 // [wx, wz, wAbove, poleAzDeg, poleElDeg, wristFlex, yawOutRad, roll, mcpCurl, pipCurl]
 // wristFlex is palmar wrist flexion relative to the forearm axis.
-// u = 0 catch (fingertips pierce), 0.04..0.30 underwater pull, ~0.375 release, 0.45..0.85 aerial recovery.
-// The recovery arc (keys 4-6) sweeps the relaxed arm forward low and inboard
-// over the deck (inside the portrait frame, clear of the hull) with a
-// trailing relaxed wrist so the swing reads as a graceful reach instead of a
-// mechanical windmill or an outboard elbow cut by the phone edge.
-// The cycle was authored for a shoulder at z = -0.30; the anatomical prone
-// shoulder now sits at z = +0.11 (behind the eye), so every key's z is
-// translated by the same +0.43 m: the stroke happens beside the chest instead
-// of reaching an unreachable 0.65 m past the shoulder, keeping the same
-// reach/bend margin and phase shape.
+// u = 0 catch (fingertips pierce ahead of the head at z ~ -0.75), 0.05..0.34
+// underwater pull back along the rail, ~0.375 release at the hip, 0.45..0.875
+// aerial recovery: elbow lifts, the relaxed hand sweeps forward beside the
+// rail (outboard of the hull so it can never dip into the deck) and extends
+// into a long reach before the catch. The z values sit ~0.3-0.4 m ahead of
+// the 1.78 m prone shoulder; never copied from a hard-coded shoulder — the
+// solver anchors the shoulder from PRONE_BODY in body-pose.ts.
 const ARM_KEYS: readonly (readonly number[])[] = [
-  [0.370, -0.310, 0.068, 22.0, 22.0, 0.80, 0.50, -0.16, 0.06, 0.10],
-  [0.375, -0.275, 0.062, 24.0, 18.0, 0.82, 0.48, -0.10, 0.07, 0.12],
-  [0.372, -0.225, 0.064, 26.0, 18.0, 0.78, 0.46, -0.06, 0.07, 0.12],
-  [0.368, -0.185, 0.115, 28.0, 24.0, 0.58, 0.36, -0.04, 0.08, 0.15],
-  [0.360, -0.220, 0.240, 6.0, 30.0, 0.02, 0.10, -0.30, 0.05, 0.09],
-  [0.350, -0.250, 0.270, 4.0, 28.0, -0.04, 0.06, -0.34, 0.04, 0.08],
-  [0.360, -0.285, 0.250, 6.0, 26.0, 0.06, 0.14, -0.30, 0.05, 0.09],
-  [0.370, -0.305, 0.150, 12.0, 28.0, 0.46, 0.30, -0.24, 0.06, 0.10],
+  [0.330, -0.720, 0.082, 52.0, 22.0, 0.86, 0.08, 0.00, 0.08, 0.12],
+  [0.345, -0.580, 0.078, 54.0, 20.0, 0.84, 0.07, -0.05, 0.09, 0.13],
+  [0.358, -0.420, 0.074, 50.0, 18.0, 0.76, 0.06, -0.10, 0.09, 0.13],
+  [0.364, -0.180, 0.105, 42.0, 26.0, 0.52, 0.12, -0.22, 0.08, 0.12],
+  [0.425, -0.480, 0.235, 24.0, 34.0, 0.02, 0.20, -0.34, 0.05, 0.09],
+  [0.440, -0.660, 0.245, 18.0, 34.0, -0.06, 0.16, -0.32, 0.04, 0.08],
+  [0.400, -0.740, 0.200, 22.0, 30.0, 0.10, 0.10, -0.24, 0.05, 0.09],
+  [0.350, -0.740, 0.115, 44.0, 24.0, 0.58, 0.08, -0.10, 0.07, 0.11],
 ];
 
-// Prone rest (A-deck): anatomically correct prone arms - the hands rest
-// palm-down on the deck ahead near the rails, fingers pointing forward along
-// the deck with a gentle relaxed curl. The wrists sit ~0.49 m ahead of the
-// shoulder roots and `aboveDeck` over the deck surface (see computeCanonical:
-// while the idle relaxation blend is active the wrist height is deck-relative,
-// `deckSurfaceY(wz) + wa`; active strokes (relax -> 0) still paddle in water).
-// The hand roll is 0 (dorsal side up, palm flat on the deck): no camera-facing
-// wrist extension or splay. Anchors live in `PRONE_BODY` in src/body-pose.ts.
+// Prone rest (A-deck): hands rest palm-down on the deck beside the rails,
+// fingers pointing forward along the rockered deck with a gentle relaxed
+// curl. `aboveDeck` is the wrist height over the local deck surface; in the
+// relaxed state the hand orientation follows the deck tangent (see
+// deckForwardSlope) so the fingers never sink into the rising nose rocker.
+// Anchors live in `PRONE_BODY` in src/body-pose.ts.
 // Channels: [wx, wz, wa, poleAzDeg, poleElDeg, wristFlex, yawOut, roll, mcpCurl, pipCurl]
 const REST_VALUES = [
   PRONE_BODY.handRest.x,
@@ -430,35 +443,119 @@ const REST_VALUES = [
   PRONE_BODY.rest.pipCurl,
 ];
 
-// Seated hands resting on the rail edges beside the low hips/knees: wrists
-// sit ~0.05 m above the deck top (0.099) with fingers draping DOWN over the
-// rail, and a relaxed grip curl (mcp 0.18 / pip 0.30) closes the fingers over
-// the rail. The shoulder drops forward to the low seated shoulder anchors so
-// the elbow bends naturally and the forearm enters from the lower outer
-// corner instead of over-extending or hiding behind the deck.
-// Waist/height reference is the board deck, not the water surface, so a
-// steep wave can never drag the seated hands through the board.
-// Pole azimuth is measured from -z (forward) toward +x (outboard): small
-// positive azimuth + elevation puts the elbow outboard, forward and up from
-// the shoulder, while staying inside the narrow portrait frustum (a large
-// outboard azimuth sent the elbows off the right edge of the phone frame).
-// Hand presentation: fingers turn outboard and the palm rolls so the hand
-// drapes over the rail broadside to the steep seated camera instead of
-// pointing down the view ray, keeping all four digits inside the narrow
-// portrait frame.
-const SIT_ARM_VALUES = [0.312, -0.100, 0.140, 24.0, 16.0, 0.32, 1.46, 0.78, 0.22, 0.22];
+// ---- 1.78 m posture targets (seated / pop-up push / standing / wave) ------
+// Each posture is a target wrist point, elbow-pole direction, hand frame and
+// finger curl. Every board-local anchor is derived from the authoritative
+// skeleton in src/body-pose.ts (shoulder anchors, seated/standing poses,
+// deck surface, rail width) — no skeleton constants are duplicated here.
 
-// Standing balance pose: hands relaxed beside the hips, elbows out and
-// slightly bent, fingers softly curled (used once the pop-up reaches the
-// standing stance instead of fading the arms away).
-const STAND_ARM_VALUES = [0.34, -0.14, 0.36, 55.0, 15.0, -0.04, 0.20, 0.02, 0.04, 0.06];
+interface ArmPosture {
+  wrist: THREE.Vector3;
+  poleDir: THREE.Vector3;
+  fwd: THREE.Vector3;
+  dorsal: THREE.Vector3;
+  mcp: number;
+  pip: number;
+  splay: number;
+}
 
-// The wave arm: while the surfer pivots around, the arm OPPOSITE the turn
-// lifts off the rail and waves - the outside arm balances the rotation, so
-// the turn reads as a real body action instead of a board rotation. Canonical
-// right-side values (the left arm mirrors them): the wrist rises above the
-// rail, the elbow lifts out and up, and the palm opens.
-const WAVE_ARM_VALUES = [0.215, -0.40, 0.50, 30.0, 28.0, -0.06, 0.26, -0.12, 0.03, 0.05];
+/** Deck forward tangent slope (height gained per metre toward the nose). */
+function deckForwardSlope(z: number): number {
+  const d = 0.06;
+  return (deckSurfaceY(z - d) - deckSurfaceY(z + d)) / (2 * d);
+}
+
+const PRONE_POSE = proneBodyPose(false, 0);
+const SIT_POSE = seatedBodyPose(false, 0);
+const STAND_POSE = standingBodyPose(false, 0);
+const STAND_POP_LO = 0.12;
+const STAND_POP_HI = 0.62;
+
+function makePosture(
+  wrist: THREE.Vector3,
+  poleDir: THREE.Vector3,
+  fwd: THREE.Vector3,
+  dorsal: THREE.Vector3,
+  mcp: number,
+  pip: number,
+  splay = 1,
+): ArmPosture {
+  const f = fwd.clone().normalize();
+  const d = dorsal.clone().addScaledVector(f, -dorsal.dot(f));
+  if (d.lengthSq() < 1e-8) d.set(0, 1, 0).addScaledVector(f, -f.y);
+  d.normalize();
+  return { wrist, poleDir: poleDir.clone().normalize(), fwd: f, dorsal: d, mcp, pip, splay };
+}
+
+// Seated: hands rest palm-down just above the drawn-up knees beside the rails
+// (wrist ~0.25 m above the deck, elbow softly bent outboard/up/back). With
+// the knees drawn up on the deck the old rail-level hand rest sat directly on
+// the crossing shins; resting over the knees keeps the hands clear of legs and
+// hull and readable inside the portrait + landscape first-person frames.
+const SIT_ARM_POSTURE = (() => {
+  const z = -0.29;
+  const deck = deckSurfaceY(z);
+  return makePosture(
+    new THREE.Vector3(0.15, deck + 0.255, z),
+    new THREE.Vector3(0.10, -0.95, 0.30),
+    new THREE.Vector3(0.10, -0.08, -0.99),
+    new THREE.Vector3(-0.04, 0.99, 0.10),
+    0.18,
+    0.28,
+    1,
+  );
+})();
+
+// Pop-up palm support: palms flat on the deck beside the lower ribs (palms
+// down, fingers forward, elbows tucked in/up/back) while the chest pushes up
+// and the legs tuck under; the hands then release into the standing balance
+// arm as the feet plant. Positions are derived from the deck/rib geometry.
+const POP_SUPPORT_POSTURE = (() => {
+  const z = -0.30;
+  const deck = deckSurfaceY(z);
+  return makePosture(
+    new THREE.Vector3(0.215, deck + 0.060, z),
+    new THREE.Vector3(0.0, 0.55, 0.835),
+    new THREE.Vector3(0.03, -0.03, -1.0),
+    new THREE.Vector3(0, 1, 0.03),
+    0.04,
+    0.07,
+    1,
+  );
+})();
+
+
+// Standing balance: relaxed open arms, elbows softly bent (~118 deg) out from
+// the torso, hands beside/slightly behind the hips with open relaxed fingers
+// — the loose longboard/Steph Gilmore posture, not shortboard tuck.
+const STAND_ARM_POSTURE = (() => {
+  const sh = STAND_POSE.shoulders.right;
+  const hipY = STAND_POSE.hips.right.y;
+  return makePosture(
+    new THREE.Vector3(sh.x + 0.235, hipY + 0.02, sh.z + 0.10),
+    new THREE.Vector3(0.78, 0.22, 0.58),
+    new THREE.Vector3(0.10, -0.90, -0.42),
+    new THREE.Vector3(0.72, 0.30, -0.58),
+    0.05,
+    0.09,
+    1,
+  );
+})();
+
+// The wave arm (auto-turn balance): the arm OPPOSITE the turn lifts off the
+// rail, elbow out/up, open hand raised beside the head. Canonical right-side.
+const WAVE_ARM_POSTURE = (() => {
+  const sh = SIT_POSE.shoulders.right;
+  return makePosture(
+    new THREE.Vector3(0.30, sh.y + 0.17, -0.14),
+    new THREE.Vector3(0.80, 0.30, 0.20),
+    new THREE.Vector3(0.55, 0.55, -0.63),
+    new THREE.Vector3(-0.25, 0.55, 0.80),
+    0.03,
+    0.06,
+    1,
+  );
+})();
 // The waving hand traces a small ellipse (metres): sideways sweep and lift.
 const WAVE_SWING_X = 0.055;
 const WAVE_SWING_Y = 0.045;
@@ -586,6 +683,56 @@ export function bindArm(rig: ArmRig, boardGroup: THREE.Object3D): void {
   rig.outlineMesh.bind(skeleton, rig.mesh.bindMatrix);
 }
 
+// Module scratch for posture blending (synchronous, non-reentrant).
+const vPolePoint = new THREE.Vector3();
+const vPostW = new THREE.Vector3();
+const vPostF = new THREE.Vector3();
+const vPostD = new THREE.Vector3();
+const vSwDir = new THREE.Vector3();
+const vPerpA = new THREE.Vector3();
+const vPerpB = new THREE.Vector3();
+const vPerpC = new THREE.Vector3();
+
+/** Unit component of `src` perpendicular to unit `dir` (fallback -z). */
+function perpUnit(src: THREE.Vector3, dir: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+  out.copy(src).addScaledVector(dir, -src.dot(dir));
+  if (out.lengthSq() < 1e-8) out.set(0, 0, -1).addScaledVector(dir, dir.z);
+  if (out.lengthSq() < 1e-8) out.set(0, 1, 0).addScaledVector(dir, -dir.y);
+  return out.normalize();
+}
+
+/** Spherical interpolation of two unit vectors (constant angular speed). */
+function slerpUnit(a: THREE.Vector3, b: THREE.Vector3, t: number, out: THREE.Vector3): THREE.Vector3 {
+  if (t <= 0) return out.copy(a);
+  if (t >= 1) return out.copy(b);
+  const d = THREE.MathUtils.clamp(a.dot(b), -1, 1);
+  if (d > 0.9995) return out.copy(a).lerp(b, t).normalize();
+  const th = Math.acos(d);
+  const s = Math.sin(th);
+  const sa = Math.sin((1 - t) * th) / s;
+  const sb = Math.sin(t * th) / s;
+  return out.copy(a).multiplyScalar(sa).addScaledVector(b, sb).normalize();
+}
+// Scratch vector for weighted pole blending.
+const vPerpAll = new THREE.Vector3();
+
+function smooth01(x: number): number {
+  const t = THREE.MathUtils.clamp(x, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Shoulder anchor of a pose expressed in canonical (+x) arm space: the right
+ * arm reads the right shoulder directly, the left arm mirrors its own left
+ * shoulder. In side-on standing the shoulder line runs mostly along the board
+ * axis, so mirroring the right shoulder is metres off the real left shoulder;
+ * every side must read its own skeleton joint.
+ */
+function canonicalShoulder(pose: { shoulders: { left: { x: number; y: number; z: number }; right: { x: number; y: number; z: number } } }, side: number): { x: number; y: number; z: number } {
+  const sh = side > 0 ? pose.shoulders.right : pose.shoulders.left;
+  return { x: side > 0 ? sh.x : -sh.x, y: sh.y, z: sh.z };
+}
+
 function computeCanonicalBoneMatrices(
   paramsArr: readonly number[],
   turnRate: number,
@@ -594,6 +741,9 @@ function computeCanonicalBoneMatrices(
   waterRefLocalY: number,
   sit: number,
   relaxIn: number,
+  wave: number,
+  wavePhase: number,
+  side: number,
 ): void {
   const wx = paramsArr[0]!;
   const wz = paramsArr[1]!;
@@ -603,74 +753,162 @@ function computeCanonicalBoneMatrices(
   const wristFlex = paramsArr[5]!;
   const yawOut = paramsArr[6]!;
   const roll = paramsArr[7]!;
-  const mcp = paramsArr[8]!;
-  const pip = paramsArr[9]!;
+  let mcp = paramsArr[8]!;
+  let pip = paramsArr[9]!;
 
-  // Prone (A-deck): shoulder roots sit anatomically BEHIND and below the head
-  // camera (toward the tail, z = +0.11 > eyeZ + 0.06 in both portrait and
-  // landscape), ~0.07 m above the deck and 0.195 m either side of the
-  // centreline. With the hands resting on the deck ahead (wrist z = -0.38)
-  // the shoulder->wrist distance is 0.49 m (88.6% of arm length, elbow
-  // interior ~125 deg): elbows stay bent out over the rails, behind and below
-  // the frame, so only the forearms and hands enter from the bottom corners.
-  // Sitting: shoulders at the chest top under the head camera so the upper
-  // arms and forearms enter the frame from the bottom corners.
   const turnSpread = THREE.MathUtils.clamp(turnRate * 0.035, -0.045, 0.045);
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
-  const standS = THREE.MathUtils.smoothstep(popUp, 0.12, 0.62);
-  // Seated hands drape over the rails with their own explicit grip shaping
-  // (SIT_ARM_VALUES), so the idle relaxation must not soften them a second time.
-  const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitS) * (1 - standS);
-  const sitPose = seatedBodyPose(false, 0);
-  const standPose = standingBodyPose(false, 0);
+  // Eased posture weights: C1 at every blend boundary (no velocity pop when
+  // the arms enter/leave the seated or standing pose).
+  const sitSmooth = smooth01(sitS);
+  const standS = THREE.MathUtils.smoothstep(popUp, STAND_POP_LO, STAND_POP_HI);
+  const waveS = THREE.MathUtils.clamp(wave, 0, 1);
+  // Pop-up phase weights: source (prone stroke/rest or seated) eases into the
+  // planted palm-support posture early, stays planted while the chest pushes
+  // up with the hips low, then releases into the standing arm as the feet
+  // plant (matching the scene popUp smoothstep at 0.12..0.62).
+  const approach = smooth01(popUp / 0.16) * (1 - sitSmooth);
+  const release = smooth01((popUp - 0.46) / 0.16);
+  const wStand = approach * release;
+  const wSupport = approach * (1 - release);
+  const wSource = 1 - approach;
+  const relax = THREE.MathUtils.clamp(relaxIn, 0, 1) * (1 - sitSmooth) * wSource;
   // WidthScale is kept only for signature compatibility and deliberately ignored.
   void widthScale;
-  const proneSx = PRONE_BODY.shoulder.x;
-  const pronSy = PRONE_BODY.shoulder.y;
-  const proneSz = PRONE_BODY.shoulder.z;
-  const sxProneSit = proneSx * (1 - sitS) + sitPose.shoulderX * sitS;
-  const syProneSit = pronSy * (1 - sitS) + sitPose.shoulderY * sitS;
-  const szProneSit = proneSz * (1 - sitS) + sitPose.shoulderZ * sitS;
-  vS.set(
-    sxProneSit * (1 - standS) + standPose.shoulders.right.x * standS + turnSpread * 0.3,
-    syProneSit * (1 - standS) + standPose.shoulders.right.y * standS,
-    szProneSit * (1 - standS) + standPose.shoulders.right.z * standS,
-  );
 
-  // A-deck rest: while the idle relaxation blend is active (prone rest, not
-  // seated/standing, not mid-stroke) the wrist height is referenced to the
-  // deck surface under it instead of the sea; active strokes (relax -> 0)
-  // still paddle in the water. Smooth blend so neither state snaps. Mid-blend
-  // hands hop up over the rail instead of cutting straight through the solid
-  // board edge (a direct deck<->water interpolation passed ~4 cm inside the
-  // hull at x ~0.26, y ~0.08; the parabolic lift clears it while staying
-  // exactly 0 at both the deck rest and mid-stroke ends).
+  // Shoulder root from the authoritative 1.78 m skeleton: prone -> seated ->
+  // standing, all anchors read from src/body-pose.ts (never duplicated).
+  // Each side reads its own skeleton shoulder in canonical (+x) arm space.
+  const pr = canonicalShoulder(PRONE_POSE, side);
+  const si = canonicalShoulder(SIT_POSE, side);
+  const st = canonicalShoulder(STAND_POSE, side);
+  const standRight = STAND_POSE.shoulders.right;
+  // Side-specific offset of the standing hand target: the standing posture
+  // is authored relative to the right shoulder; the other side hangs beside
+  // its own shoulder with the mirrored relative offset.
+  const standTargetDx = st.x - standRight.x;
+  const standTargetDy = st.y - standRight.y;
+  const standTargetDz = st.z - standRight.z;
+  let sx = pr.x + (si.x - pr.x) * sitSmooth;
+  let sy = pr.y + (si.y - pr.y) * sitSmooth;
+  let sz = pr.z + (si.z - pr.z) * sitSmooth;
+  sx += (st.x - sx) * standS;
+  sy += (st.y - sy) * standS;
+  sz += (st.z - sz) * standS;
+  vS.set(sx + turnSpread * 0.3, sy, sz);
+
+  // A-deck rest / stroke wrist target from the 10 channel values. While the
+  // idle relaxation blend is active the wrist height is referenced to the
+  // deck surface under it; active strokes (relax -> 0) paddle in the water.
+  // The parabolic rail arc lifts the hand over the rail between the deck rest
+  // and the water stroke while staying exactly 0 at both ends.
   const restRefY = THREE.MathUtils.lerp(waterRefLocalY, deckSurfaceY(wz), relax);
-  const railHop = 0.10 * 4 * relax * (1 - relax);
-  const railOut = 0.10 * 4 * relax * (1 - relax);
-  // Pop-up clearance arc: while the surfer springs from seated to standing the
-  // legs swing up and outboard through the rail space (see blendedLegAnchors).
-  // Lift the arms outboard and up in a smooth balance arc that is exactly zero
-  // at both endpoints (seated and standing poses are unchanged) so the hands
-  // and forearms never pass through the rising feet, knees or shins.
-  const popClear = 4 * standS * (1 - standS);
-  vW.set(
-    wx + railOut + turnSpread * 0.5 - popUp * 0.05 + popClear * 0.36,
-    restRefY + wa + railHop + popUp * 0.12 + popClear * 0.45,
-    wz + popUp * 0.07,
-  );
-  vPole.set(
-    vS.x + Math.sin(paz) * Math.cos(pel) * 0.55,
-    vS.y + Math.sin(pel) * 0.55,
-    vS.z - Math.cos(paz) * Math.cos(pel) * 0.55,
-  );
+  const railArc = 0.10 * 4 * relax * (1 - relax);
+  vW.set(wx + railArc + turnSpread * 0.5, restRefY + wa + railArc, wz);
 
+  // Posture weights: source (stroke/rest + seated by sitSmooth) -> pop-up
+  // palm support -> standing. All weights are C1 eased and sum to one, and
+  // the support posture is exactly zero at both popUp endpoints.
+  // Stroke/rest wrist target is kept in vPostW before blending. As the
+  // pop-up starts, the paddle-stroke component fades out quickly into the
+  // seated/hand-on-knee frame (never pulls a stroke hand forward through the
+  // tucking legs while the body is already rising).
+  const strokePop = 1 - smooth01(popUp / 0.12);
+  const strokeSrc = (1 - sitSmooth) * strokePop;
+  const sitSrc = 1 - strokeSrc;
+  vPostW.copy(vW);
+  vW.set(0, 0, 0);
+  if (wSource > 0) {
+    vW.addScaledVector(vPostW, wSource * strokeSrc);
+    vW.addScaledVector(SIT_ARM_POSTURE.wrist, wSource * sitSrc);
+    // As the body rises out of a seated source the knees lift; let the
+    // source hands ride up with them so the forearms stay clear of thighs.
+    vW.y += 0.78 * popUp * wSource * sitSrc;
+  }
+  if (wSupport > 0) vW.addScaledVector(POP_SUPPORT_POSTURE.wrist, wSupport);
+  if (wStand > 0) {
+    vW.x += (STAND_ARM_POSTURE.wrist.x + standTargetDx) * wStand;
+    vW.y += (STAND_ARM_POSTURE.wrist.y + standTargetDy) * wStand;
+    vW.z += (STAND_ARM_POSTURE.wrist.z + standTargetDz) * wStand;
+  }
+  // Release clearance arc: as the hands leave the deck and the feet swing
+  // under the body, the arms sweep slightly outboard/up/forward (balance
+  // open) so they never cut through the lifting thighs, then settle into the
+  // standing balance arms at popUp 0.62.
+  const clearArc = smooth01((popUp - 0.44) / 0.08) * (1 - smooth01((popUp - 0.54) / 0.12));
+  if (clearArc > 0) {
+    vW.x += 0.04 * clearArc;
+    vW.y += 0.38 * clearArc;
+    vW.z -= 0.22 * clearArc;
+  }
+  // Mid-blend hand lift over the rail when sitting up / lying down (parabolic,
+  // zero at both seated and prone endpoints): with an active stroke the hand
+  // can otherwise skim the rail at deck height halfway through the sit blend.
+  const transitArc = 4 * sitSmooth * (1 - sitSmooth) * wSource;
+  vW.y += 0.12 * transitArc;
+  vW.x += 0.07 * transitArc;
+
+  // Wave arm wrist (opposite the turn): raised hand traces a small ellipse.
+  if (waveS > 0) {
+    vPostW.copy(WAVE_ARM_POSTURE.wrist);
+    const a = wavePhase * Math.PI * 2;
+    vPostW.x += WAVE_SWING_X * Math.sin(a);
+    vPostW.y += WAVE_SWING_Y * Math.sin(a + Math.PI * 0.5);
+    vW.lerp(vPostW, waveS);
+  }
+
+  // Clamp the wrist into the reachable annulus of the scaled 1.78 m arm.
   const maxReach = L_UPPER + L_FORE - 0.012;
   const sw = vTmp.copy(vW).sub(vS);
   const swLen = sw.length();
   if (swLen > maxReach) vW.copy(vS).addScaledVector(sw, maxReach / swLen);
 
-  solveElbow(vS, vW, vPole, L_UPPER, L_FORE, vE);
+  // Elbow pole: each posture contributes a pole direction perpendicular to
+  // the current shoulder->wrist axis; the directions are blended with the
+  // same eased posture weights so the elbow follows one smooth arc.
+  vSwDir.copy(vW).sub(vS);
+  const swRawLen = vSwDir.length();
+  if (swRawLen > 1e-6) vSwDir.multiplyScalar(1 / swRawLen);
+  // stroke / rest pole
+  vPostD.set(Math.sin(paz) * Math.cos(pel), Math.sin(pel), -Math.cos(paz) * Math.cos(pel));
+  perpUnit(vPostD, vSwDir, vPerpA);
+  // source pole: stroke/rest -> seated
+  if (sitSmooth > 0) {
+    perpUnit(SIT_ARM_POSTURE.poleDir, vSwDir, vPerpB);
+    slerpUnit(vPerpA, vPerpB, sitSmooth, vPerpA);
+  }
+  vPerpAll.set(0, 0, 0);
+  if (wSource > 0) vPerpAll.addScaledVector(vPerpA, wSource);
+  if (wSupport > 0) {
+    perpUnit(POP_SUPPORT_POSTURE.poleDir, vSwDir, vPerpB);
+    vPerpAll.addScaledVector(vPerpB, wSupport);
+  }
+  if (wStand > 0) {
+    perpUnit(STAND_ARM_POSTURE.poleDir, vSwDir, vPerpB);
+    vPerpAll.addScaledVector(vPerpB, wStand);
+  }
+  if (vPerpAll.lengthSq() < 1e-8) vPerpAll.copy(vPerpA);
+  vPerpA.copy(vPerpAll).normalize();
+  // wave arm raised elbow
+  if (waveS > 0) {
+    perpUnit(WAVE_ARM_POSTURE.poleDir, vSwDir, vPerpB);
+    slerpUnit(vPerpA, vPerpB, waveS, vPerpA);
+  }
+  vPolePoint.copy(vS).addScaledVector(vPerpA, 0.55);
+
+  const srcMcp = paramsArr[8]! * (1 - sitSmooth) + SIT_ARM_POSTURE.mcp * sitSmooth;
+  const srcPip = paramsArr[9]! * (1 - sitSmooth) + SIT_ARM_POSTURE.pip * sitSmooth;
+  let mcpOut = srcMcp * wSource + POP_SUPPORT_POSTURE.mcp * wSupport + STAND_ARM_POSTURE.mcp * wStand;
+  let pipOut = srcPip * wSource + POP_SUPPORT_POSTURE.pip * wSupport + STAND_ARM_POSTURE.pip * wStand;
+  if (waveS > 0) {
+    mcpOut += (WAVE_ARM_POSTURE.mcp - mcpOut) * waveS;
+    pipOut += (WAVE_ARM_POSTURE.pip - pipOut) * waveS;
+  }
+  mcp = mcpOut;
+  pip = pipOut;
+
+  // Solve the final elbow from the real upper/forearm lengths.
+  solveElbow(vS, vW, vPolePoint, L_UPPER, L_FORE, vE);
 
   // Bone 0: upper arm from rest shoulder head to posed shoulder/elbow segment.
   vTmp.copy(vE).sub(vS).normalize();
@@ -686,12 +924,45 @@ function computeCanonicalBoneMatrices(
   vBonePos.copy(REST_HEADS[1]!).applyQuaternion(qF).multiplyScalar(-1).add(vE);
   canonMats[1]!.compose(vBonePos, qF, ONE_SCALE);
 
-  // Bone 2: hand pitch kept mostly independent of forearm slope so an open paddle
-  // hand stays readable from the steep first-person view (no foreshortened dive).
+  // Stroke hand frame: hand pitch kept mostly independent of forearm slope so
+  // an open paddle hand stays readable from the steep first-person view.
+  // While resting on the deck (relax) the hand frame follows the rockered
+  // deck tangent so fingers never sink into the rising nose rocker.
   const forePitch = Math.asin(THREE.MathUtils.clamp(-vForeDir.y, -1, 1));
   const pitch = THREE.MathUtils.clamp(wristFlex + forePitch * 0.2, -0.25, 1.1);
   vFwd.set(Math.sin(yawOut) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yawOut) * Math.cos(pitch)).normalize();
   vDorsal.copy(UP).addScaledVector(vFwd, -UP.dot(vFwd)).normalize().applyAxisAngle(vFwd, roll);
+  if (relax > 0) {
+    // Sample the deck slope under the palm (wrist + ~0.09 m forward) so the
+    // whole hand sits tangent to the rockered deck, not just the wrist.
+    const slope = deckForwardSlope(wz - 0.09);
+    vPostF.set(Math.sin(yawOut), slope, -Math.cos(yawOut)).normalize();
+    vPostD.set(0, 1, slope).normalize();
+    vFwd.lerp(vPostF, relax).normalize();
+    vDorsal.lerp(vPostD, relax);
+  }
+  // Blend the hand frame by the same C1 posture weights: source
+  // (stroke/rest -> seated) -> flat palm-down support frame -> hanging
+  // standing hand. The support frame keeps the fingers pointing forward along
+  // the deck and the palm down while the chest pushes up.
+  vFwd.lerp(SIT_ARM_POSTURE.fwd, sitSmooth);
+  vDorsal.lerp(SIT_ARM_POSTURE.dorsal, sitSmooth);
+  vPostF.copy(vFwd).multiplyScalar(wSource)
+    .addScaledVector(POP_SUPPORT_POSTURE.fwd, wSupport)
+    .addScaledVector(STAND_ARM_POSTURE.fwd, wStand);
+  vPostD.copy(vDorsal).multiplyScalar(wSource)
+    .addScaledVector(POP_SUPPORT_POSTURE.dorsal, wSupport)
+    .addScaledVector(STAND_ARM_POSTURE.dorsal, wStand);
+  if (vPostF.lengthSq() > 1e-8) vFwd.copy(vPostF).normalize();
+  if (vPostD.lengthSq() > 1e-8) vDorsal.copy(vPostD).normalize();
+  if (waveS > 0) {
+    vFwd.lerp(WAVE_ARM_POSTURE.fwd, waveS);
+    vDorsal.lerp(WAVE_ARM_POSTURE.dorsal, waveS);
+  }
+  vFwd.normalize();
+  vDorsal.addScaledVector(vFwd, -vDorsal.dot(vFwd));
+  if (vDorsal.lengthSq() < 1e-8) vDorsal.set(0, 1, 0).addScaledVector(vFwd, -vFwd.y);
+  vDorsal.normalize();
   vX.crossVectors(vFwd, vDorsal).normalize();
   vDorsal.crossVectors(vX, vFwd).normalize();
   mPoseBasis.makeBasis(vX, vFwd, vDorsal);
@@ -723,13 +994,10 @@ function computeCanonicalBoneMatrices(
   ];
   // Seated hands sit near the edge of the landscape frame and are viewed
   // steeply from above, so they need a wider fan than the prone rest to keep
-  // four separate digits on screen instead of a closed mitten. Active-stroke
-  // fingers (relax 0) stay a touch tighter so the recovery sweep clears the
-  // rail with the same margin as before.
-  // Gate the seated splay boost so a pop-up from seated blends the hand back to
-  // its standing shape while the shins rise; leaving the 6x fan on mid-pop-up
-  // spread the fingers straight into the legs.
-  const seatedSplay = sitS * (1 - standS);
+  // four separate digits on screen instead of a closed mitten. The boost is
+  // gated off through the pop-up so the fingers never spread into the rising
+  // legs while the shins swing past.
+  const seatedSplay = sitSmooth * wSource;
   const splayFactor = (0.78 + mcp * 0.8) * (1 + 5.5 * seatedSplay);
   for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
   for (let f = 0; f < 5; f++) {
@@ -803,9 +1071,6 @@ function crossingWorld(a: THREE.Vector3, b: THREE.Vector3, waterY: (x: number, z
 }
 
 const crossTmp = new THREE.Vector3();
-const sitBlendScratch = new Array<number>(10).fill(0);
-const standBlendScratch = new Array<number>(10).fill(0);
-const waveBlendScratch = new Array<number>(10).fill(0);
 
 export function poseArmAndHand(
   rig: ArmRig,
@@ -822,37 +1087,7 @@ export function poseArmAndHand(
   wavePhase = 0,
 ): void {
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
-  const standS = THREE.MathUtils.smoothstep(popUp, 0.12, 0.62);
-  let armParams: readonly number[] = paramsArr;
-  if (sitS > 0.001) {
-    const blended = sitBlendScratch;
-    for (let k = 0; k < 10; k++) {
-      blended[k] = paramsArr[k]! + (SIT_ARM_VALUES[k]! - paramsArr[k]!) * sitS;
-    }
-    armParams = blended;
-  }
-  if (standS > 0.001) {
-    const blended = standBlendScratch;
-    for (let k = 0; k < 10; k++) {
-      blended[k] = armParams[k]! + (STAND_ARM_VALUES[k]! - armParams[k]!) * standS;
-    }
-    armParams = blended;
-  }
-  // The opposite-arm wave: the arm lifts off the rail and waves while the
-  // automatic turn runs. The blend is continuous, so the hand never snaps
-  // from the rail to the wave pose.
-  const waveS = THREE.MathUtils.clamp(wave, 0, 1);
-  if (waveS > 0.001) {
-    const blended = waveBlendScratch;
-    for (let k = 0; k < 10; k++) {
-      blended[k] = armParams[k]! + (WAVE_ARM_VALUES[k]! - armParams[k]!) * waveS;
-    }
-    // The wave itself: a small, continuous ellipse traced by the hand.
-    const a = wavePhase * Math.PI * 2;
-    blended[0] = blended[0]! + WAVE_SWING_X * Math.sin(a) * waveS;
-    blended[2] = blended[2]! + WAVE_SWING_Y * Math.sin(a + Math.PI * 0.5) * waveS;
-    armParams = blended;
-  }
+  const standS = THREE.MathUtils.smoothstep(popUp, STAND_POP_LO, STAND_POP_HI);
   const relax = typeof paramsArr[10] === "number" ? THREE.MathUtils.clamp(paramsArr[10]!, 0, 1) : inferRelax(paramsArr);
   // The hand has to touch the water it is paddling in. The board's origin
   // floats about 5 cm above the sea surface, so a wrist height measured
@@ -874,7 +1109,7 @@ export function poseArmAndHand(
   }
   const sitBlend = sitS * sitS * (3 - 2 * sitS);
   handRefY = THREE.MathUtils.lerp(handRefY, 0, Math.max(sitBlend, standS));
-  computeCanonicalBoneMatrices(armParams, turnRate * rig.side, widthScale, popUp, handRefY, sitS, relax);
+  computeCanonicalBoneMatrices(paramsArr, turnRate * rig.side, widthScale, popUp, handRefY, sitS, relax, wave, wavePhase, rig.side);
 
   if (rig.side > 0) {
     for (let i = 0; i < ARM_BONE_COUNT; i++) rig.bones[i]!.matrix.copy(canonMats[i]!);

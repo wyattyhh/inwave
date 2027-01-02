@@ -11,8 +11,17 @@ export const ARM_VERTEX_COUNT = 752;
 export const ARM_INDEX_COUNT = 4500;
 export const ARM_BONE_COUNT = 18;
 
+// The MakeHuman arm mesh (upper 0.2777 m, fore 0.2761 m = 0.5538 m) is scaled
+// by the authoritative HUMAN.armScale (1.065, src/body-pose.ts) so its rest
+// skeleton IS the 1.78 m human arm (upper 0.2957 / fore 0.2940 / shoulder ->
+// wrist 0.5898 m). Scaling happens about the shoulder head so the rest
+// shoulder anchor stays at the same board-local point and the whole arm,
+// hand included, grows uniformly. ARM_ORIGIN stays in raw coordinates because
+// arms.ts decodes ARM_POS_B64 with it and applies the same scale to vertices.
+import { HUMAN } from "./body-pose.ts";
+
 export const ARM_ORIGIN: readonly number[] = [0.52586, 0.29929, -0.21404];
-export const ARM_HEADS: readonly number[] = [
+const RAW_ARM_HEADS: readonly number[] = [
   0.20461, 0.63999, -0.01782, 0.38178, 0.42617, -0.01611, 0.52605, 0.29912, -0.2143,
   0.5118, 0.28131, -0.2604, 0.49957, 0.27519, -0.28955, 0.48603, 0.25738, -0.32723,
   0.54846, 0.2477, -0.32259, 0.55285, 0.23121, -0.34816, 0.55313, 0.21294, -0.36887,
@@ -20,7 +29,7 @@ export const ARM_HEADS: readonly number[] = [
   0.57296, 0.22265, -0.28175, 0.58698, 0.19732, -0.30026, 0.59281, 0.17393, -0.31621,
   0.57894, 0.21517, -0.25911, 0.58646, 0.193, -0.27099, 0.58925, 0.17755, -0.27832,
 ];
-export const ARM_TAILS: readonly number[] = [
+const RAW_ARM_TAILS: readonly number[] = [
   0.38178, 0.42617, -0.01611, 0.52605, 0.29912, -0.2143, 0.56221, 0.23011, -0.30243,
   0.49957, 0.27519, -0.28955, 0.48603, 0.25738, -0.32723, 0.47785, 0.24401, -0.35088,
   0.55285, 0.23121, -0.34816, 0.55313, 0.21294, -0.36887, 0.55262, 0.19387, -0.38971,
@@ -28,6 +37,21 @@ export const ARM_TAILS: readonly number[] = [
   0.58698, 0.19732, -0.30026, 0.59281, 0.17393, -0.31621, 0.59967, 0.14918, -0.33144,
   0.58646, 0.193, -0.27099, 0.58925, 0.17755, -0.27832, 0.59253, 0.15729, -0.28704,
 ];
+function scaleArmRest(raw: readonly number[]): number[] {
+  const s = HUMAN.armScale;
+  const px = RAW_ARM_HEADS[0]!;
+  const py = RAW_ARM_HEADS[1]!;
+  const pz = RAW_ARM_HEADS[2]!;
+  const out = new Array<number>(raw.length);
+  for (let i = 0; i < raw.length; i += 3) {
+    out[i] = px + (raw[i]! - px) * s;
+    out[i + 1] = py + (raw[i + 1]! - py) * s;
+    out[i + 2] = pz + (raw[i + 2]! - pz) * s;
+  }
+  return out;
+}
+export const ARM_HEADS: readonly number[] = scaleArmRest(RAW_ARM_HEADS);
+export const ARM_TAILS: readonly number[] = scaleArmRest(RAW_ARM_TAILS);
 // Rest hand basis columns in canonical board space (right arm at +x, forward -z):
 // Y = along metacarpals toward knuckles, Z = dorsal (back of hand), X = Y cross Z, palm faces -Z.
 export const ARM_HAND_X: readonly number[] = [0.48376, -0.58153, 0.65406];

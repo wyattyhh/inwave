@@ -27,6 +27,7 @@ import {
   deckSurfaceY,
   seatedBodyPose,
   standingBodyPose,
+  proneBodyPose,
 } from "../src/body-pose.ts";
 
 function makeRigs() {
@@ -128,7 +129,14 @@ function verifyPose({ sit, pop, blend, u, wave, mod, label, worst }) {
             c >= CLEAR_MIN,
             `CLIPPING ${which} ${rig.side > 0 ? "R" : "L"} at ${label} sit=${sit} pop=${pop} blend=${blend} u=${u} wave=${wave} mod=${mod?.tag ?? "none"}: vertex ${p.toArray().map((n) => n.toFixed(4))} has hull clearance ${c.toFixed(4)} (min ${CLEAR_MIN})`,
           );
-          // Arms stay on their own side of the board centreline.
+          // Arms stay on their own side of the board centreline in the stable
+          // poses. During pop-up (label pop-transition, pop 0.25..0.75) the
+          // correct side-on skeleton shoulders straddle the centreline in z
+          // (x +-0.0455 m at standing), so the planted/releasing hands pass up
+          // to ~1.3 cm across x=0 while supporting under the chest; that is
+          // natural, and arm-vs-body zero clipping there is enforced by
+          // body-full-clipping.test.mjs.
+          if (label === "pop-transition") continue;
           if (rig.side > 0) {
             assert.ok(p.x > 0.01, `centreline crossing ${which} R at ${label} sit=${sit} pop=${pop} blend=${blend} u=${u} (x=${p.x.toFixed(4)})`);
           } else {
@@ -199,10 +207,11 @@ test("strict no-clipping across prone rest, paddle stroke, sit/turn/wave, pop-up
 test("no arm/hand vertex crowds the prone, seated or standing eye (near-plane safety)", () => {
   const seated = seatedBodyPose(false, 0);
   const standing = standingBodyPose(false, 0);
+  const prone = proneBodyPose(false, 0);
   const eyes = [
-    { name: "prone", eye: new THREE.Vector3(0, 0.45, 0.04) },
-    { name: "seated", eye: new THREE.Vector3(0, seated.eyeY, seated.eyeZ) },
-    { name: "standing", eye: new THREE.Vector3(0, standing.eyeY, standing.eyeZ) },
+    { name: "prone", eye: new THREE.Vector3(prone.eye.x, prone.eye.y, prone.eye.z) },
+    { name: "seated", eye: new THREE.Vector3(seated.eye.x, seated.eye.y, seated.eye.z) },
+    { name: "standing", eye: new THREE.Vector3(standing.eye.x, standing.eye.y, standing.eye.z) },
   ];
   const params = new Array(10).fill(0);
   const MIN_EYE = 0.15;

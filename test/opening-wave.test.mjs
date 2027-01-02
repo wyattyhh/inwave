@@ -52,6 +52,7 @@ import {
   worstForwardChannel,
 } from "../src/opening.ts";
 import { BASE_GAZE_PITCH } from "../src/pose.ts";
+import { proneBodyPose } from "../src/body-pose.ts";
 
 /** The acceptance bar: a readable wave within ~8 s of the open. */
 const MAX_FIRST_READABLE_SECONDS = 8;
@@ -308,13 +309,22 @@ test("the crest profile has no saddle: no dip between two crests", () => {
 
 test("the spawn view constants still match the player's prone camera", () => {
   // The measurement is only meaningful if the view it uses is the view the
-  // player has: read the framing numbers straight out of src/scene.ts.
+  // player has: the prone eye is the authoritative skeleton's eye anchor
+  // (body-pose proneBodyPose().eye) that scene.ts feeds the camera, and the
+  // FOV/framing numbers are read straight out of src/scene.ts.
   const scene = readFileSync(new URL("../src/scene.ts", import.meta.url), "utf8");
-  const eye = /const proneY = ([0-9.]+)/.exec(scene);
+  assert.ok(
+    /const camWorld = boardFramePoint\(bodyPose\.eye, yaw, seatPitch\);/.test(scene) &&
+      !/const proneY\s*=/.test(scene),
+    "scene.ts camera must read the skeleton eye anchor, not an independent proneY literal",
+  );
+  const eye = proneBodyPose(false, 0).eye;
   const fov = /const nonRideFov = \(camera\.aspect < 1 \? ([0-9]+) : ([0-9]+)\) \+ proneWiden/.exec(scene);
   const widen = /const proneWiden = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\)/.exec(scene);
-  assert.ok(eye && fov && widen, "could not read the prone framing out of scene.ts");
-  assert.equal(SPAWN_VIEW.eyeY, Number(eye[1]), "spawn eye height drifted from the scene");
+  assert.ok(fov && widen, "could not read the prone framing out of scene.ts");
+  // SPAWN_VIEW.eyeY mirrors the prone camera eye height in board-local space;
+  // the skeleton eye is the single source for it (old literal 0.45 is stale).
+  assert.equal(SPAWN_VIEW.eyeY, eye.y, "spawn eye height drifted from the skeleton eye anchor");
   assert.equal(
     SPAWN_VIEW_LANDSCAPE.fovDeg,
     Number(fov[2]) + Number(widen[2]),

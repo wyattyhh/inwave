@@ -12,6 +12,24 @@ import {
   ARM_TAILS,
   ARM_VERTEX_COUNT,
 } from "../src/arm-mesh-data.ts";
+import { proneBodyPose } from "../src/body-pose.ts";
+import { BASE_GAZE_PITCH } from "../src/pose.ts";
+
+// Shipped first-person prone camera: the camera sits at the authoritative
+// skeleton's eye anchor (proneBodyPose().eye), pitched down by the prone
+// framing offset BASE_GAZE_PITCH - 0.085 rad (scene.ts). No independent
+// eye-height constant exists any more.
+function proneCamera(fov, aspect) {
+  const eye = proneBodyPose(false, 0).eye;
+  const pitch = BASE_GAZE_PITCH - 0.085;
+  const camera = new THREE.PerspectiveCamera(fov, aspect, 0.05, 1100);
+  camera.position.set(eye.x, eye.y, eye.z);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(eye.x, eye.y - Math.sin(pitch), eye.z - Math.cos(pitch));
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
+  return camera;
+}
 
 const REST_HEAD = (i) => new THREE.Vector3(ARM_HEADS[i * 3], ARM_HEADS[i * 3 + 1], ARM_HEADS[i * 3 + 2]);
 const REST_TAIL = (i) => new THREE.Vector3(ARM_TAILS[i * 3], ARM_TAILS[i * 3 + 1], ARM_TAILS[i * 3 + 2]);
@@ -218,17 +236,11 @@ test("prone rest hand lies palm-down on the deck with four readable, relaxed fin
   sampleArmCycle(0, 0, params);
   poseArmAndHand(right, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
 
-  // The shipped prone first-person camera (scene.ts): 71.5 deg landscape
-  // field of view, eye 0.45 m above the deck at z = -0.04, framing pitch
-  // 0.05 rad once the prone framing lift is applied. The old test modelled
-  // an 87.5 deg camera at z = -0.15 with a 0.135 rad pitch, which was a
-  // different (and never shipped) framing - its thresholds described a
-  // pose that no longer exists.
-  const camera = new THREE.PerspectiveCamera(71.5, 16 / 9, 0.05, 100);
-  const pitch = 0.05;
-  camera.position.set(0, 0.45, -0.04);
-  camera.lookAt(0, 0.45 - Math.sin(pitch), -0.04 - Math.cos(pitch));
-  camera.updateMatrixWorld(true);
+  // The shipped prone first-person camera: 71.5 deg landscape field of view,
+  // camera at the skeleton eye anchor (proneBodyPose().eye, ~0.34 m above the
+  // deck near the head's forward position), framing pitch 0.05 rad once the
+  // scene's prone framing lift is applied.
+  const camera = proneCamera(71.5, 16 / 9);
   boardGroup.updateMatrixWorld(true);
   const scr = (v) => {
     const p = v.clone().project(camera);
@@ -281,19 +293,15 @@ test("prone rest hands keep readable digits and outline-safe finger gaps in both
   // it must still resolve as a hand with four separated digits instead of
   // collapsing into a mitten or being welded together by the dark outline.
   const cases = [
-    { name: "landscape", fov: 71.5, aspect: 16 / 9, w: 1280, h: 720, z: -0.04 },
-    { name: "portrait", fov: 102, aspect: 390 / 844, w: 390, h: 844, z: 0.04 },
+    { name: "landscape", fov: 71.5, aspect: 16 / 9, w: 1280, h: 720 },
+    { name: "portrait", fov: 102, aspect: 390 / 844, w: 390, h: 844 },
   ];
   for (const c of cases) {
     const { boardGroup, right } = makeRigPair();
     const params = new Array(10).fill(0);
     sampleArmCycle(0, 0, params);
     poseArmAndHand(right, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
-    const camera = new THREE.PerspectiveCamera(c.fov, c.aspect, 0.05, 1100);
-    const pitch = 0.05;
-    camera.position.set(0, 0.45, c.z);
-    camera.lookAt(0, 0.45 - Math.sin(pitch), c.z - Math.cos(pitch));
-    camera.updateMatrixWorld(true);
+    const camera = proneCamera(c.fov, c.aspect);
     const scr = (v) => {
       const p = v.clone().project(camera);
       return [(p.x * 0.5 + 0.5) * c.w, (-p.y * 0.5 + 0.5) * c.h];
@@ -549,13 +557,9 @@ test("skinned arms never enter the board hull or cross the centreline in rest an
 test("portrait prone rest hand stays in frame, arms stay on their own side, widthScale stays ignored", () => {
   const { boardGroup, left, right } = makeRigPair();
   const params = new Array(10).fill(0);
-  // Shipped portrait prone camera (scene.ts): 84 + 18 = 102 deg FOV, eye at
-  // (0, 0.45, 0.04), framing pitch BASE_GAZE_PITCH - 0.085 = 0.05 rad.
-  const camera = new THREE.PerspectiveCamera(102, 390 / 844, 0.05, 1100);
-  const pitch = 0.05;
-  camera.position.set(0, 0.45, 0.04);
-  camera.lookAt(0, 0.45 - Math.sin(pitch), 0.04 - Math.cos(pitch));
-  camera.updateMatrixWorld(true);
+  // Shipped portrait prone camera: 84 + 18 = 102 deg FOV at the skeleton eye
+  // anchor, framing pitch BASE_GAZE_PITCH - 0.085 = 0.05 rad.
+  const camera = proneCamera(102, 390 / 844);
 
   const check = (blend, u, label) => {
     sampleArmCycle(u, blend, params);

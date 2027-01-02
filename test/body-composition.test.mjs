@@ -11,8 +11,10 @@
 //      small, never covers the projected deck-logo panel, enters from the
 //      bottom edge, and stays on its own side of the canvas centre.
 //
-// The shipped prone camera is parsed from src/scene.ts (+ BASE_GAZE_PITCH from
-// src/pose.ts) so camera drift is caught instead of hardcoded silently.
+// The prone camera IS the skeleton eye anchor (src/body-pose.ts
+// proneBodyPose().eye) with the scene's framing pitch lift; FOV/framing
+// literals are parsed from src/scene.ts (+ BASE_GAZE_PITCH from src/pose.ts)
+// so camera drift is caught instead of hardcoded silently.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,12 +26,13 @@ import {
   boardHullHalfWidth,
   deckSurfaceY,
   boardClearance,
+  proneBodyPose,
   CALM_WATERLINE_Y,
 } from "../src/body-pose.ts";
 import { BASE_GAZE_PITCH } from "../src/pose.ts";
 
 // ---------------------------------------------------------------------------
-// 0. Camera contract parsed from the shipped scene source
+// 0. Camera contract: skeleton eye anchor + scene framing literals
 // ---------------------------------------------------------------------------
 
 const sceneSrc = await readFile(new URL("../src/scene.ts", import.meta.url), "utf8");
@@ -42,10 +45,31 @@ function parseSceneNumber(re, label, group = 1) {
   return v;
 }
 
+function requireScenePattern(re, label) {
+  assert.ok(
+    re.test(sceneSrc),
+    `src/scene.ts no longer matches the ${label} structure this composition test models`,
+  );
+}
+
+// The camera must read the SAME blended skeleton pose the body mesh reads,
+// positioned at its eye anchor transformed into the board frame.
+requireScenePattern(/const camWorld = boardFramePoint\(bodyPose\.eye, yaw, seatPitch\);/, "camera at skeleton eye");
+requireScenePattern(/solveBodyPose\(bodyPose, legSitS, popUpS,/, "one blended skeleton pose");
+requireScenePattern(/humanBody\.setPose\(bodyPose\);/, "body mesh reads the same pose");
+for (const legacy of [
+  /const proneY\b/,
+  /const proneZ\b/,
+  /const sitY\b/,
+  /const standY\b/,
+  /RIDE_CAMERA\.standEyeY/,
+  /RIDE_CAMERA\.standEyeZ/,
+  /function ridingEye/,
+]) {
+  assert.ok(!legacy.test(sceneSrc), `src/scene.ts must not reintroduce independent eye literal ${legacy}`);
+}
+
 const SCENE_CAMERA = {
-  proneY: parseSceneNumber(/const proneY = (-?[0-9.]+);/, "proneY"),
-  proneZPortrait: parseSceneNumber(/const proneZ = portrait \? (-?[0-9.]+) : (-?[0-9.]+);/, "proneZ portrait", 1),
-  proneZLandscape: parseSceneNumber(/const proneZ = portrait \? (-?[0-9.]+) : (-?[0-9.]+);/, "proneZ landscape", 2),
   fovPortraitBase: parseSceneNumber(
     /const nonRideFov = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\) \+ proneWiden \+ sitWiden;/,
     "nonRideFov portrait base",
@@ -79,7 +103,16 @@ assert.ok(
   Math.abs(SCENE_CAMERA.proneGazePitchLiteral - BASE_GAZE_PITCH) < 1e-9,
   `scene gaze fallback ${SCENE_CAMERA.proneGazePitchLiteral} != BASE_GAZE_PITCH ${BASE_GAZE_PITCH}`,
 );
-assert.ok(SCENE_CAMERA.proneY > 0.2 && SCENE_CAMERA.proneY < 1.0, `implausible proneY ${SCENE_CAMERA.proneY}`);
+assert.ok(
+  Math.abs(SCENE_CAMERA.pronePitchLift - 0.085) < 1e-9,
+  `prone framing lift changed: ${SCENE_CAMERA.pronePitchLift} (expected 0.085)`,
+);
+
+const PRONE_POSE = proneBodyPose(false, 0);
+assert.ok(
+  PRONE_POSE.eye.y > 0.2 && PRONE_POSE.eye.y < 1.0 && PRONE_POSE.eye.z < -0.2,
+  `implausible prone skeleton eye ${JSON.stringify(PRONE_POSE.eye)}`,
+);
 
 const VIEWS = [
   { name: "portrait", aspect: 390 / 844, cols: 40, rows: 84 },
@@ -91,15 +124,18 @@ function proneCamera(view) {
   const fov =
     (portrait ? SCENE_CAMERA.fovPortraitBase : SCENE_CAMERA.fovLandscapeBase) +
     (portrait ? SCENE_CAMERA.widenPortrait : SCENE_CAMERA.widenLandscape);
-  const eyeZ = portrait ? SCENE_CAMERA.proneZPortrait : SCENE_CAMERA.proneZLandscape;
+  // Single authoritative skeleton: the eye anchor is pose data, identical in
+  // both orientations (no per-portrait eye Z literal any more).
+  const { x, y, z } = PRONE_POSE.eye;
   // Prone rest: gaze = BASE_GAZE_PITCH, framing lift subtracts 0.085 rad.
   const pitch = BASE_GAZE_PITCH - SCENE_CAMERA.pronePitchLift;
   const camera = new THREE.PerspectiveCamera(fov, view.aspect, 0.05, 1100);
-  camera.position.set(0, SCENE_CAMERA.proneY, eyeZ);
-  camera.lookAt(0, SCENE_CAMERA.proneY - Math.sin(pitch), eyeZ - Math.cos(pitch));
+  camera.position.set(x, y, z);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(x, y - Math.sin(pitch), z - Math.cos(pitch));
   camera.updateMatrixWorld(true);
   camera.updateProjectionMatrix();
-  return { camera, eye: new THREE.Vector3(0, SCENE_CAMERA.proneY, eyeZ), pitch, fov };
+  return { camera, eye: new THREE.Vector3(x, y, z), pitch, fov };
 }
 
 // ---------------------------------------------------------------------------

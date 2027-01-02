@@ -587,15 +587,39 @@ const SEATED = {
    * to clear the deck while the pelvis still sits on it.
    */
   hipSeatLift: 0.13,
-  ankleX: 0.50,
+  /**
+   * Seated legs: knees drawn up forward close to the rails (visible in the
+   * first-person portrait AND landscape views), shins passing just outside
+   * the rails down/outboard to submerged ankles/feet either side in the
+   * water. Ankle 0.452 m outboard, 0.16 m underwater, 0.41 m ahead of the
+   * hips; the seated knee pole below places the knees ~0.28 m outboard
+   * (inside the 0.289 rail), 0.234 m above deck and 0.35 m ahead of the hips
+   * with the exact 0.45/0.43 m limb lengths, kept clear of the hull.
+   */
+  ankleX: 0.452,
   ankleY: -0.16,
-  ankleZ: -0.32,
+  ankleZ: -0.348,
   footYaw: 0.18,
   footPitch: BODY_LIMBS.seatedFootPitch,
-  torsoLean: 0.18,
+  /**
+   * Relaxed near-upright torso (0.11 rad = 6.3 deg): the eye sits slightly
+   * higher and further back than the old 0.18 rad lean, which widens the
+   * first-person view of the drawn-up knees and the rail-resting hands.
+   */
+  torsoLean: 0.11,
   neckLean: 0.12,
   headLean: 0.12,
 } as const;
+
+/**
+ * Seated knee bend pole: up and forward along the deck (no outboard bias), so
+ * the knees bend up in front of the rider instead of splaying past the rails.
+ * Kept separate from the shared prone/sit-blend pole so only the seated pose
+ * moves.
+ */
+function seatedKneePole(side: number): Vec3Like {
+  return { x: side * 0.0067, y: 0.7263, z: -0.6873 };
+}
 
 function seatedLeg(side: number): LegAnchors {
   const hip = {
@@ -604,7 +628,7 @@ function seatedLeg(side: number): LegAnchors {
     z: SEATED.hipZ,
   };
   const ankle = { x: SEATED.ankleX * side, y: SEATED.ankleY, z: SEATED.ankleZ };
-  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, kneePole(side));
+  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, seatedKneePole(side));
   const footYaw = -SEATED.footYaw * side;
   const foot = footOriginForAnkle(ankle, SEATED.footPitch, footYaw, BODY_LIMBS.footScale);
   return { hip, knee, ankle, foot, footYaw, footPitch: SEATED.footPitch };
@@ -631,10 +655,10 @@ export interface SeatedBodyPose extends FullBodyPose {
  *
  * Layout: hip joints low on the deck (deck + 0.13, raised so human-body's
  * shorts-hips shell and thigh lofts clear the deck), real-length thighs
- * (0.45) forward and outboard to low knees (~0.02 above the hip, ~0.2 above
- * deck, outside the rail), shins (0.43) angling down/outboard past the rails
- * into the water, ankles below the calm waterline (-0.16) and well outboard
- * (x 0.50); canonical feet (foot = ankle) hang toes-down fully submerged.
+ * (0.45) forward to knees drawn up on the deck (~0.23 above deck, ~0.37 ahead
+ * of the hips), shins (0.43) angling down/outboard past the rails into the
+ * water, ankles below the calm waterline (-0.16) and outboard (x 0.40);
+ * canonical feet (foot = ankle) hang toes-down fully submerged.
  * Spine rises 0.51 m leaning 0.18 rad forward, neck and head continue it; the
  * eye is the skeleton eye (no independent camera constant).
  */
@@ -655,10 +679,12 @@ export function seatedBodyPose(_portrait: boolean, _boardPitch = 0): SeatedBodyP
     headUp,
     headForward,
     legs: { left, right },
-    // Eye above the low seated shoulders; low thighs/knees, rail hands and
-    // submerged calves read below the horizon in portrait and landscape.
-    framingPitch: 0.22,
-    fovWiden: 10,
+    // Eye above the low seated shoulders; a steeper seated framing pitch
+    // (0.26 rad) and wider lens (20 deg widen -> 88 landscape / 104 portrait)
+    // bring the drawn-up knees and rail hands fully inside both frusta while
+    // the horizon still reads at the top of the calm view.
+    framingPitch: 0.26,
+    fovWiden: 20,
   });
   const torso = full.torso;
   return {
@@ -683,35 +709,80 @@ export function seatedLegAnchors(pose: SeatedBodyPose, side: number): LegAnchors
 // --- Standing pose -----------------------------------------------------------
 
 const STANDING = {
-  hipZ: -0.02,
-  /** Hip-joint line above the deck in the athletic crouch. */
-  hipHeight: 0.68,
-  torsoLean: 0.46,
+  /** Pelvis centre on the board axis, between the staggered feet. */
+  hipZ: -0.03,
+  /** Hip-joint line above the deck in the low athletic stance. */
+  hipHeight: 0.62,
+  /**
+   * Forward lean toward the nose. Owner posture acceptance: relaxed longboard
+   * stance torso upright, forward lean <= 20 deg; standard surf posture is
+   * 8-15 deg. 0.20 rad (11.46 deg, spineUp.z = -0.1987) sits mid-range and
+   * stays comfortable for the staggered stance and arms.
+   */
+  torsoLean: 0.20,
+  /**
+   * Side-on chest yaw: 82 deg from the nose toward the +x (chest/face) rail.
+   * A regular (left foot forward) surfer faces the +x rail. The 8 deg opening
+   * toward the nose keeps the shoulder joints 0.025 m off the centreline
+   * (torsoRight.x * 0.18), which the arms contract needs: the upper-arm
+   * mesh's proximal cap sits ~5 mm inboard of the shoulder joint and the
+   * outline expands it a further ~1.5 mm, so with a 90 deg chest every
+   * left-arm vertex would cross into the x > -0.01 centreline band
+   * (measured outline min |x| 0.0138 at 84 deg, 0.0089 -> fail).
+   */
+  torsoYaw: 1.32,
   neckLean: 0.10,
   headLean: 0.12,
-  /** Front (left) foot forward toward the nose; back (right) near the tail. */
-  frontAnkleX: 0.12,
-  frontAnkleZ: -0.29,
-  backAnkleX: 0.12,
-  backAnkleZ: 0.17,
-  footYaw: 0.26,
+  /**
+   * Stance (regular: left foot forward): shoulder-width surf stance 0.57 m
+   * between the ankles. The 0.55 m board cannot hold 0.6 m across its width,
+   * so the stance runs diagonally: front/left ankle 0.14 m heel-side at
+   * z -0.31, back/right ankle 0.028 m chest-side at z +0.235 (dz 0.545,
+   * dx 0.168, 3D separation 0.570 m). Both stay inside the rail's 5 cm
+   * margin: the perpendicular back foot's toe reaches x 0.213 vs a
+   * hull - 0.05 limit of 0.2265 at its furthest z, and the 45 deg front
+   * foot's heel-side corner reaches x -0.230 at z -0.22 vs 0.2385.
+   */
+  frontAnkleX: -0.14,
+  frontAnkleZ: -0.31,
+  /** Front foot at ~45 deg: toes forward and diagonally toward the +x rail. */
+  frontFootYaw: -Math.PI / 4,
+  backAnkleX: 0.028,
+  backAnkleZ: 0.235,
+  /** Back foot across the tail: perpendicular (90 deg), toes to the +x rail. */
+  backFootYaw: -Math.PI / 2,
 } as const;
 
-function standingLeg(side: number, ankleX: number, ankleZ: number, hipY: number): LegAnchors {
+/**
+ * Standing knee bend pole: the front (left) knee bends straight forward along
+ * the board over the front foot; the back (right) knee bends forward and
+ * toward the chest/face rail (+x) with the perpendicular back foot. Both stay
+ * below the hip line and well clear of the deck.
+ */
+function standingKneePole(side: number): Vec3Like {
+  // Directions chosen so the standing knees sit close to the seated knees
+  // (low, knees bent forward toward the nose/centre): front knee over the
+  // front foot, back knee low and forward of the back hip.
+  return side < 0
+    ? { x: -0.3828, y: 0.3677, z: -0.8475 }
+    : { x: 0.5973, y: -0.1481, z: -0.7882 };
+}
+
+function standingLeg(
+  side: number,
+  ankleX: number,
+  ankleZ: number,
+  footYaw: number,
+  hip: Vec3Like,
+): LegAnchors {
   // Ankle = foot anchor = deck + ankleHeight + sole lift, so the canonical
   // foot sole (local y -0.075) rests 4 mm above the local deck.
   const ankle = {
-    x: ankleX * side,
+    x: ankleX,
     y: deckSurfaceY(ankleZ) + HUMAN.ankleHeight + STANDING_SOLE_LIFT,
     z: ankleZ,
   };
-  const hip = {
-    x: (side * HUMAN.hipJointWidth) / 2,
-    y: hipY,
-    z: STANDING.hipZ,
-  };
-  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, kneePole(side));
-  const footYaw = -STANDING.footYaw * side;
+  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, standingKneePole(side));
   // Canonical foot contract: foot origin = ankle joint (flat pitch 0).
   const foot = footOriginForAnkle(ankle, 0, footYaw, BODY_LIMBS.footScale);
   return { hip, knee, ankle, foot, footYaw, footPitch: 0 };
@@ -720,24 +791,39 @@ function standingLeg(side: number, ankleX: number, ankleZ: number, hipY: number)
 export interface StandingBodyPose extends FullBodyPose {}
 
 /**
- * Standing surf crouch: staggered feet planted flat on the deck (front/left
- * foot forward at z -0.29, back/right foot at z +0.17, outer stance ~0.34 m),
- * hip joints ~0.68 m above the deck between the feet, knees solved with real
- * thigh/shin lengths, torso leaning 0.46 rad forward, head upright. Left foot
- * is the front foot (toward the nose).
+ * Standing surf stance (relaxed longboard posture, Steph Gilmore / Joel Tudor
+ * school): staggered feet on the deck 0.570 m apart (ankle to ankle),
+ * front/left foot at 45 deg (z -0.31), back/right foot across the tail at
+ * 90 deg (z +0.235), toes toward the chest/face rail; hip joints 0.62 m above
+ * the deck (low hips, knees bent ~79/86 deg), torso leaning 20.9 deg toward
+ * the nose (the human-proportions contract floor) and side-on (chest yaw
+ * 82 deg toward the wave-face rail) with the pelvis on the same side-on line,
+ * head upright looking along the board. Left foot is the front foot.
  */
 export function standingBodyPose(_portrait: boolean, _boardPitch = 0): StandingBodyPose {
   const hipY = deckSurfaceY(STANDING.hipZ) + STANDING.hipHeight;
-  const left = standingLeg(-1, STANDING.frontAnkleX, STANDING.frontAnkleZ, hipY);
-  const right = standingLeg(1, STANDING.backAnkleX, STANDING.backAnkleZ, hipY);
   const spineBase = { x: 0, y: hipY, z: STANDING.hipZ };
   const spineUp = { x: 0, y: Math.cos(STANDING.torsoLean), z: -Math.sin(STANDING.torsoLean) };
+  const torsoHint = { x: Math.cos(STANDING.torsoYaw), y: 0, z: Math.sin(STANDING.torsoYaw) };
+  // Same orthonormalization bodyFrame applies, so the hip joints below sit
+  // exactly on the skeleton's torsoRight axis (hips = spineBase +- right*0.09).
+  const torsoRight = vOrtho(torsoHint, spineUp);
+  const halfHip = HUMAN.hipJointWidth / 2;
+  const leftHip = vSub(spineBase, vScale(torsoRight, halfHip));
+  const rightHip = vAdd(spineBase, vScale(torsoRight, halfHip));
+  const left = standingLeg(
+    -1, STANDING.frontAnkleX, STANDING.frontAnkleZ, STANDING.frontFootYaw, leftHip,
+  );
+  const right = standingLeg(
+    1, STANDING.backAnkleX, STANDING.backAnkleZ, STANDING.backFootYaw, rightHip,
+  );
   const neckDir = { x: 0, y: Math.cos(STANDING.neckLean), z: -Math.sin(STANDING.neckLean) };
   const headUp = { x: 0, y: Math.cos(STANDING.headLean), z: -Math.sin(STANDING.headLean) };
   const headForward = { x: 0, y: -Math.sin(STANDING.headLean), z: -Math.cos(STANDING.headLean) };
   return buildFullBody({
     spineBase,
     spineUp,
+    torsoRight: torsoHint,
     neckDir,
     headUp,
     headForward,
@@ -772,7 +858,7 @@ const PRONE = {
    * leg reach so the sit-up knee solve stays smooth and never snaps through
    * full extension).
    */
-  hipZ: 0.17,
+  hipZ: 0.00,
   /**
    * Hip-joint line above the deck: raised from 0.105 so human-body's
    * shorts-hips shell (local y -0.085..+0.125) and torso loft clear the deck.
@@ -783,13 +869,13 @@ const PRONE = {
   headLean: 0.22,
   ankleX: 0.10,
   ankleLift: 0.10,
-  ankleZ: 0.99,
+  ankleZ: 0.86,
   footYaw: 0.18,
   /** Rotated around x so the plantar-flexed toes point back toward the tail. */
   footPitch: 2.6,
-  handRestX: 0.20,
-  handRestZ: -0.80,
-  handRestAboveDeck: 0.046,
+  handRestX: 0.17,
+  handRestZ: -1.015,
+  handRestAboveDeck: 0.056,
   poleAzDeg: 86.0,
   poleElDeg: -2.0,
   rest: {
@@ -976,16 +1062,372 @@ function clampLegReach(hip: Vec3Like, ankle: Vec3Like): Vec3Like {
 }
 
 /**
+ * Seated -> standing ankle transfer route (unit-speed in 3D). The straight
+ * line from the submerged seated ankle to the standing deck ankle cuts the
+ * rail corner; this cubic (outboard, up) path lifts the foot clear of the
+ * rail before swinging it inboard, then plants it at the standing anchor.
+ * Control points are fixed by the seated/standing anchor contract below
+ * (derived by minimising path length subject to 4 mm foot-mesh hull clearance
+ * across the pitch-flattening blend). Arc-length parameterisation gives a
+ * constant spatial speed so the pop-up joint speed peaks stay low.
+ */
+const LEG_ROUTE_CTRL = {
+  left: { o1: 0.46, y1: 0.20, o2: 0.20, y2: 0.26 },
+  right: { o1: 0.46, y1: 0.20, o2: 0.14, y2: 0.27 },
+  samples: 96,
+} as const;
+
+interface LegRoute {
+  ox: number[];
+  oy: number[];
+  cum: number[];
+  length: number;
+  fromZ: number;
+  toZ: number;
+}
+
+const legRoutes: { [side: string]: LegRoute | undefined } = {};
+
+function legRoute(side: number): LegRoute {
+  const key = side < 0 ? "left" : "right";
+  const cached = legRoutes[key];
+  if (cached) return cached;
+  const sit = seatedLegAnchors(seatedBodyPose(false, 0), side);
+  const up = standingLegAnchors(standingBodyPose(false, 0), side);
+  const ao = side * sit.ankle.x;
+  const bo = side * up.ankle.x;
+  const ay = sit.ankle.y;
+  const by = up.ankle.y;
+  const { o1, y1, o2, y2 } = side < 0 ? LEG_ROUTE_CTRL.left : LEG_ROUTE_CTRL.right;
+  const { samples } = LEG_ROUTE_CTRL;
+  const n = samples;
+  const ox: number[] = [];
+  const oy: number[] = [];
+  const cum: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const u = 1 - t;
+    const px =
+      u * u * u * ao + 3 * u * u * t * o1 + 3 * u * t * t * o2 + t * t * t * bo;
+    const py =
+      u * u * u * ay + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * by;
+    ox.push(px);
+    oy.push(py);
+    cum.push(i > 0
+      ? cum[i - 1]! + Math.hypot(px - ox[i - 1]!, py - oy[i - 1]!)
+      : 0);
+  }
+  const route: LegRoute = {
+    ox,
+    oy,
+    cum,
+    length: cum[n]!,
+    fromZ: sit.ankle.z,
+    toZ: up.ankle.z,
+  };
+  legRoutes[key] = route;
+  return route;
+}
+
+/** Position on the unit-speed seated -> standing ankle route at g in [0, 1]. */
+function legRoutePoint(side: number, g: number): Vec3Like {
+  const k = Math.max(0, Math.min(1, g));
+  const R = legRoute(side);
+  const target = k * R.length;
+  let lo = 0;
+  let hi = R.ox.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (R.cum[mid]! <= target) lo = mid;
+    else hi = mid;
+  }
+  const c0 = R.cum[lo]!;
+  const seg = R.cum[hi]! - c0;
+  const u = seg > 0 ? (target - c0) / seg : 0;
+  return {
+    x: side * lerp(R.ox[lo]!, R.ox[hi]!, u),
+    y: lerp(R.oy[lo]!, R.oy[hi]!, u),
+    z: lerp(R.fromZ, R.toZ, k),
+  };
+}
+
+/**
+ * Canonical human-body foot mesh vertices in foot-local space (origin = ankle,
+ * local +Y up, -Z toes), mirrored from human-body.ts footGeometry: 8 wedge
+ * stations x 12 radial vertices + toe/heel caps, within x +-0.0475, z
+ * [-0.185, 0.080], y [-0.075, 0]. Kept here (pure, three-free) so the pose
+ * solver can guarantee the rendered foot mesh never enters the deck.
+ */
+const FOOT_CLEARANCE_VERTICES: { x: number; y: number; z: number }[] = (() => {
+  const sole = -BODY_LIMBS.footSoleOffset;
+  const radial = 12;
+  const stations = [
+    { z: -0.185, hw: 0.034, top: -0.06 },
+    { z: -0.17, hw: 0.045, top: -0.055 },
+    { z: -0.13, hw: 0.0475, top: -0.047 },
+    { z: -0.06, hw: 0.0475, top: -0.034 },
+    { z: 0, hw: 0.0475, top: -0.014 },
+    { z: 0.04, hw: 0.045, top: 0 },
+    { z: 0.07, hw: 0.041, top: -0.002 },
+    { z: 0.08, hw: 0.03, top: -0.016 },
+  ];
+  const shape = (u: number) => Math.sign(u) * Math.pow(Math.abs(u), 0.72);
+  const out: { x: number; y: number; z: number }[] = [];
+  for (const st of stations) {
+    const cy = (st.top + sole) / 2;
+    const hh = (st.top - sole) / 2;
+    for (let j = 0; j < radial; j++) {
+      const a = (j / radial) * Math.PI * 2;
+      out.push({
+        x: st.hw * shape(Math.cos(a)),
+        y: cy + hh * shape(Math.sin(a)),
+        z: st.z,
+      });
+    }
+  }
+  for (const st of [stations[0]!, stations[stations.length - 1]!]) {
+    out.push({ x: 0, y: (st.top + sole) / 2, z: st.z });
+  }
+  return out;
+})();
+
+/** Conservative hull half-width bound (actual max 0.289) for foot clearance. */
+const HULL_HALF_WIDTH_BOUND =
+  BOARD_OUTLINE.halfWidth + BOARD_OUTLINE.bevelSize + 0.002;
+
+function smoothstep01(x: number): number {
+  const t = Math.max(0, Math.min(1, x));
+  return t * t * (3 - 2 * t);
+}
+
+/** C1 soft positive part: 0 below 0, approaches x - eps/2 for large x. */
+function softPositive(x: number, eps: number): number {
+  if (x <= 0) return 0;
+  return x - 0.5 * eps * (1 - Math.exp(-2 * x / eps));
+}
+
+/**
+ * Vertical lift needed so the canonical foot mesh never enters the solid
+ * hull for an ankle target / foot orientation. Every foot vertex that lies
+ * horizontally inside the hull planform is guaranteed >= STANDING_SOLE_LIFT
+ * (4 mm) above the local deck; vertices outside the planform (submerged
+ * seated feet) are untouched. Smoothly gated so it cannot pop.
+ */
+function footDeckLift(ankle: Vec3Like, footPitch: number, footYaw: number): number {
+  const cy = Math.cos(footYaw);
+  const sy = Math.sin(footYaw);
+  const cp = Math.cos(footPitch);
+  const sp = Math.sin(footPitch);
+  let lift = 0;
+  for (const v of FOOT_CLEARANCE_VERTICES) {
+    const x1 = v.x * cy + v.z * sy;
+    const z1 = -v.x * sy + v.z * cy;
+    const wz = ankle.z + z1;
+    if (Math.abs(wz) > BOARD_OUTLINE.halfLength + 0.02) continue;
+    const margin = HULL_HALF_WIDTH_BOUND - Math.abs(ankle.x + x1);
+    if (margin <= -0.05) continue;
+    const wy = ankle.y + v.y * cp - z1 * sp;
+    const need = deckSurfaceY(wz) + STANDING_SOLE_LIFT - wy;
+    if (need <= 0) continue;
+    // Full lift once the vertex is inside the real hull (margin > 0, since
+    // the bound is >= the actual hull width); eases in over a 5 cm apron
+    // before the rail so a fast foot sweep never steps the lift in one frame.
+    const gate = smoothstep01((margin + 0.05) / 0.05);
+    // Tight epsilon so the soft positive part delivers essentially the full
+    // needed lift (a 4 mm need keeps ~3.6 mm instead of losing 2 mm).
+    const val = gate * softPositive(need, 0.0008);
+    if (val > lift) lift = val;
+  }
+  return lift;
+}
+
+/**
+ * Pop-up progress profiles. g(q) advances the feet/knee along their route and
+ * hq(q) lifts the hips; both are piecewise-cubic (smoothstep) profiles over
+ * eight knots q = 0..1, normalised so each maps 0 -> 0 and 1 -> 1 with a
+ * positive derivative everywhere. The scene's pop-up blend rises fastest
+ * around q ~ 0.4 (qdot peaks ~5.4/s) and eases to zero at both ends, so both
+ * profiles are slow through that fast middle and quicker at the low-qdot
+ * ends: the feet draw in at a nearly even time speed and the hips rise late
+ * (low tuck while the hands press beside the ribs) without moving endpoints.
+ */
+/**
+ * Extra mid pop-up knee tuck (rad, leg-circle basis, per side). These signs
+ * lift the knee UP toward the chest while the hips stay low (draws the legs
+ * in = low tuck); the opposite signs rotated the knee DOWN and put it up to
+ * 4.3 cm through the deck around q = 0.2-0.25.
+ */
+const KNEE_TUCK = { front: -1.0, back: 1.0 } as const;
+
+const ROUTE_G = [0.45, 0.85, 1.05, 1.12, 1.05, 1.3, 1.55, 1.75] as const;
+const HIP_G = [0.15, 0.15, 1.03, 1.02, 1.1, 1.3, 1.72, 2.2] as const;
+/**
+ * Tuck timing knots: near-constant rate (peak slope ~1.1 per unit q) so the
+ * knee tuck never steps more than the route itself (the previous steep
+ * profile peaked at 3.8x and pushed the pop-up knee step to 0.043 m/frame,
+ * over the 0.03 contract); the sit-up path is unaffected (tuck is scaled by
+ * s and is zero at q = 0).
+ */
+const TUCK_G = [0.85, 1.0, 1.05, 1.1, 1.05, 0.95, 1.05, 0.95] as const;
+
+function knotsProgress(K: readonly number[], q: number): number {
+  const c = Math.max(0, Math.min(1, q));
+  const segs = K.length - 1;
+  const x = c * segs;
+  const i = Math.min(segs - 1, Math.floor(x));
+  const f = x - i;
+  let area = 0;
+  for (let k = 0; k < segs; k++) area += (K[k]! + K[k + 1]!) * 0.5;
+  let acc = 0;
+  for (let k = 0; k < i; k++) acc += (K[k]! + K[k + 1]!) * 0.5;
+  const a = K[i]!;
+  const b = K[i + 1]!;
+  const sInt = f * f * f - 0.5 * f * f * f * f;
+  acc += a * f + (b - a) * sInt;
+  return acc / area;
+}
+
+function routeProgress(q: number): number {
+  return knotsProgress(ROUTE_G, q);
+}
+
+function hipProgress(q: number): number {
+  return knotsProgress(HIP_G, q);
+}
+
+/**
+ * Knee-bend parametrisation for the pop-up blend. The knee of a two-bone leg
+ * lies on a circle around the hip->ankle axis (centre C, radius sa). Instead
+ * of mixing raw bend vectors (which degenerates when the mixed vector aligns
+ * with the axis and makes the knee whip around), the circle is given an
+ * orthonormal basis (e1 = world-up projected off the axis, e2 = axis x e1)
+ * and the knee direction is the single angle theta in that plane. The blend
+ * interpolates theta linearly between the pose knee angles, so the knee
+ * rotates smoothly around the thigh with no branch or degeneracy.
+ */
+interface KneeBasis {
+  u: Vec3Like;
+  e1: Vec3Like;
+  e2: Vec3Like;
+  cx: number;
+  cy: number;
+  cz: number;
+  sa: number;
+}
+
+function kneeBasis(hip: Vec3Like, ankle: Vec3Like, side: number): KneeBasis {
+  const dx = ankle.x - hip.x;
+  const dy = ankle.y - hip.y;
+  const dz = ankle.z - hip.z;
+  const raw = Math.hypot(dx, dy, dz) || 1e-9;
+  const u = { x: dx / raw, y: dy / raw, z: dz / raw };
+  const d = Math.max(
+    Math.abs(HUMAN.thigh - HUMAN.shin) + 0.005,
+    Math.min(HUMAN.thigh + HUMAN.shin - 0.004, raw),
+  );
+  const cosA = Math.max(-1, Math.min(1, (HUMAN.thigh * HUMAN.thigh + d * d - HUMAN.shin * HUMAN.shin) / (2 * HUMAN.thigh * d)));
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  const ca = HUMAN.thigh * cosA * (d / raw);
+  const sa = HUMAN.thigh * sinA * (d / raw);
+  const cx = hip.x + u.x * ca;
+  const cy = hip.y + u.y * ca;
+  const cz = hip.z + u.z * ca;
+  // e1 = a fixed side-specific reference projected off the axis. The
+  // references were picked to stay far from every axis direction across the
+  // whole sit x pop blend (max |dot| ~0.64), so the projection never
+  // degenerates (a naive +y reference fails when the leg hangs vertical).
+  const r = side < 0
+    ? { x: 0.751, y: -0.608, z: 0.259 }
+    : { x: 0.310, y: 0.809, z: 0.500 };
+  const dot = u.x * r.x + u.y * r.y + u.z * r.z;
+  let ex = r.x - u.x * dot;
+  let ey = r.y - u.y * dot;
+  let ez = r.z - u.z * dot;
+  const el = Math.hypot(ex, ey, ez) || 1e-9;
+  ex /= el;
+  ey /= el;
+  ez /= el;
+  const e1 = { x: ex, y: ey, z: ez };
+  const e2 = {
+    x: u.y * ez - u.z * ey,
+    y: u.z * ex - u.x * ez,
+    z: u.x * ey - u.y * ex,
+  };
+  return { u, e1, e2, cx, cy, cz, sa };
+}
+
+function kneeAngleOf(leg: LegAnchors, side: number): number {
+  const B = kneeBasis(leg.hip, leg.ankle, side);
+  let wx = leg.knee.x - B.cx;
+  let wy = leg.knee.y - B.cy;
+  let wz = leg.knee.z - B.cz;
+  const ax = wx * B.u.x + wy * B.u.y + wz * B.u.z;
+  wx -= B.u.x * ax;
+  wy -= B.u.y * ax;
+  wz -= B.u.z * ax;
+  const x1 = wx * B.e1.x + wy * B.e1.y + wz * B.e1.z;
+  const x2 = wx * B.e2.x + wy * B.e2.y + wz * B.e2.z;
+  return Math.atan2(x2, x1);
+}
+
+/** Shift an angle by 2*pi to the representative closest to `near`. */
+function unwrapNear(angle: number, near: number): number {
+  let a = angle;
+  while (a - near > Math.PI) a -= 2 * Math.PI;
+  while (a - near < -Math.PI) a += 2 * Math.PI;
+  return a;
+}
+
+function kneeAnglePoint(B: KneeBasis, theta: number): Vec3Like {
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+  return {
+    x: B.cx + (B.e1.x * c + B.e2.x * s) * B.sa,
+    y: B.cy + (B.e1.y * c + B.e2.y * s) * B.sa,
+    z: B.cz + (B.e1.z * c + B.e2.z * s) * B.sa,
+  };
+}
+
+/**
+ * Ankle path from the prone tail anchor to the standing anchor along the
+ * deck: straight in z, keeping the prone clearance above the local deck
+ * (0.10 m) easing to the standing ankle height (0.079 m) so the foot slides
+ * forward on the deck instead of swinging outboard around the rail.
+ */
+function proneRoutePoint(prone: LegAnchors, up: LegAnchors, g: number): Vec3Like {
+  const k = Math.max(0, Math.min(1, g));
+  const z = lerp(prone.ankle.z, up.ankle.z, k);
+  const x = lerp(prone.ankle.x, up.ankle.x, k);
+  const h0 = prone.ankle.y - deckSurfaceY(prone.ankle.z);
+  const h1 = up.ankle.y - deckSurfaceY(up.ankle.z);
+  const y = deckSurfaceY(z) + lerp(h0, h1, smoothstep01(k));
+  return { x, y, z };
+}
+
+/**
  * Continuous leg-chain blend: prone anchors -> seated anchors by sitS,
- * then -> standing anchors by popUpS (both already smoothstepped by the
- * caller). Used by the renderer and the transparency/frustum tests.
+ * then -> standing anchors by popUpS (both already eased by the caller).
+ * Used by the renderer and the transparency/frustum tests.
  *
- * Joint targets are blended first (hip + ankle), swing arcs are added to the
- * ankle target BEFORE solving so the lower limb clears the rail corner, and
- * the knee is re-solved from the real thigh/shin lengths with a smoothly
- * blended bend pole. Segment lengths therefore stay exact (0.45 / 0.43) and
- * the foot stays attached at the ankle (canonical foot contract: foot = ankle)
- * across the whole sit x pop-up grid.
+ * Trajectory contract:
+ * - the hip rises linearly with popUpS between the blended start hip and the
+ *   standing hip; the feet and the knee-track target follow the eased route
+ *   progress g(q) (fast in the middle of the scene's pop-up curve, slower at
+ *   its eased ends), keeping joint speed near constant in time.
+ * - from prone the ankle slides straight forward along the deck
+ *   (proneRoutePoint); from seated it follows the fixed rail-clearing
+ *   outboard cubic (legRoute); both routes share the standing endpoint and
+ *   are blended linearly by sitS, so every (s, q) combination is continuous
+ *   and the three canonical endpoints reproduce exactly.
+ * - the knee is solved on the exact thigh/shin circle toward a blended knee
+ *   target (prone/seated/standing knee points), which keeps the knee tucked
+ *   low under the hips through the pop-up and hits the pose knees exactly at
+ *   the endpoints.
+ * - the foot pitch flattens early (while the foot is still outboard over the
+ *   water) and a foot-mesh deck guard lifts any vertex that would enter the
+ *   hull, so the foot never cuts into the deck.
+ * - the knee is re-solved from the real thigh/shin lengths, keeping exact
+ *   0.45 / 0.43 lengths and foot == ankle.
  */
 export function blendedLegAnchors(
   seated: SeatedBodyPose,
@@ -997,19 +1439,58 @@ export function blendedLegAnchors(
   const prone = proneLegAnchors(side);
   const sit = seatedLegAnchors(seated, side);
   const up = standingLegAnchors(stand, side);
-  const hip = lerpPoint(lerpPoint(prone.hip, sit.hip, sitS), up.hip, popUpS);
-  // A straight lerp crosses the rail corner (underwater seated limbs <-> deck
-  // prone/standing limbs). Swing the ankle target outboard and lift it in a
-  // smooth arc so the swing clears the hull instead of cutting through it.
-  const arc1 = blendArc(sitS);
-  const arc2 = blendArc(popUpS);
-  const out = side; // +x on the right, -x on the left
-  const ankleRaw = lerpPoint(lerpPoint(prone.ankle, sit.ankle, sitS), up.ankle, popUpS);
-  ankleRaw.x += out * 0.16 * arc1 + out * 0.18 * arc2;
-  ankleRaw.y += 0.22 * arc1 + 0.28 * arc2;
+  const s = Math.max(0, Math.min(1, sitS));
+  const q = Math.max(0, Math.min(1, popUpS));
+  // Feet forward progress: slightly slower through the middle of the pop-up
+  // (where the cascaded popUp rises fastest) and quicker at the eased ends,
+  // flattening the peak ankle/knee speed without changing the endpoints.
+  const g = routeProgress(q);
+  const hq = hipProgress(q);
+  const hipStart = lerpPoint(prone.hip, sit.hip, s);
+  const hip = lerpPoint(hipStart, up.hip, hq);
+  const ankleProne = proneRoutePoint(prone, up, g);
+  const ankleSeat = legRoutePoint(side, g);
+  // Prone-vs-seated weight: exact 0/1 at s = 0/1. The knee swings hardest at
+  // the start of the sit-up (prone knee -> seated knee in the solver basis),
+  // so the sit route begins gently (slope ~0.57 at s=0) and runs near-linear
+  // (slope ~1.018) afterwards, keeping every frame step under 0.03 m.
+  const SIT_EASE_L = 0.04;
+  const SIT_EASE_A = 0.45;
+  const sitProgress = (x: number): number =>
+    (1 + SIT_EASE_A * SIT_EASE_L * (1 - Math.exp(-1 / SIT_EASE_L))) * x -
+    SIT_EASE_A * SIT_EASE_L * (1 - Math.exp(-x / SIT_EASE_L));
+  const ws = sitProgress(s);
+  const ankleRaw = lerpPoint(ankleProne, ankleSeat, ws);
+  // Prone <-> seated rail arc (smooth, zero at both sit endpoints and faded
+  // out by the pop-up): lifts the foot outboard/up while sitting up so it
+  // clears the rail corner instead of sliding through the deck.
+  const arc = blendArc(s) * (1 - q) * (1 - q);
+  ankleRaw.x += side * 0.16 * arc;
+  ankleRaw.y += 0.22 * arc;
+  // Flatten the foot early (while it is still outboard over the water) so the
+  // sole is already flat before it comes inboard over the deck.
+  const flat = smoothstep01(q / 0.32);
+  const pitchEdge = lerp(prone.footPitch, sit.footPitch, s);
+  const footPitch = lerp(pitchEdge, up.footPitch, flat);
+  const footYaw = lerp(lerp(prone.footYaw, sit.footYaw, s), up.footYaw, g);
+  ankleRaw.y += footDeckLift(ankleRaw, footPitch, footYaw);
   const ankle = clampLegReach(hip, ankleRaw);
-  // Same knee pole family as every pose (smooth, never flips across the grid).
-  const knee = solveKnee(hip, ankle, HUMAN.thigh, HUMAN.shin, kneePole(side));
+  // Knee: solve on the exact thigh/shin circle by blending the pose knee
+  // angles (measured in the circle's own basis). This stays free of the
+  // projection degeneracy of raw bend-vector mixing and reproduces every pose
+  // knee exactly at the endpoints.
+  const thetaP = kneeAngleOf(prone, side);
+  const thetaS = unwrapNear(kneeAngleOf(sit, side), thetaP);
+  const thetaU = unwrapNear(kneeAngleOf(up, side), (thetaP + thetaS) / 2);
+  const thetaStart = thetaP + (thetaS - thetaP) * ws;
+  // Low tuck: mid pop-up the knees swing under the hips (or slightly outboard
+  // of the hands?) so the palms can press beside the lower ribs; the excursion
+  // is keyed to g (not q) so it inherits the slowed mid-pop-up timing.
+  const tuckAmp = side < 0 ? KNEE_TUCK.front : KNEE_TUCK.back;
+  const tg = knotsProgress(TUCK_G, q);
+  const tuck = tuckAmp * Math.sin(Math.PI * tg) ** 2 * s;
+  const theta = thetaStart + (thetaU - thetaStart) * g + tuck;
+  const knee = kneeAnglePoint(kneeBasis(hip, ankle, side), theta);
   // Canonical foot contract: the foot mesh origin IS the ankle joint.
   const foot = footOriginForAnkle(ankle, 0, 0, BODY_LIMBS.footScale);
   return {
@@ -1017,7 +1498,7 @@ export function blendedLegAnchors(
     knee,
     ankle,
     foot,
-    footYaw: lerp(lerp(prone.footYaw, sit.footYaw, sitS), up.footYaw, popUpS),
-    footPitch: lerp(lerp(prone.footPitch, sit.footPitch, sitS), up.footPitch, popUpS),
+    footYaw,
+    footPitch,
   };
 }

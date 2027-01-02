@@ -26,6 +26,7 @@ import {
   ridingEye,
   ridingFov,
 } from "../src/scene.ts";
+import { standingBodyPose } from "../src/body-pose.ts";
 import { wrapAngle } from "../src/state-machine.ts";
 
 const VIEW = 320;
@@ -141,14 +142,18 @@ test("riding camera is wider and lower, framing the wave shoulder and whitewater
   assert.equal(ridingFov(16 / 9, 5), ridingFov(16 / 9, 1));
   assert.equal(ridingFov(16 / 9, -2), ridingFov(16 / 9, 0));
 
-  // Lower eye: standing height drops substantially and shifts back over the
-  // tail; the eye line lifts toward the shoulder/whitewater instead of the deck.
+  // The riding eye POSITION is the standing skeleton's eye anchor (real
+  // 1.78 m surf crouch); RIDE_CAMERA no longer holds independent eye-height
+  // or eye-depth constants. Only the framing pitch lift blends with rideBlend.
   const base = ridingEye(0);
   const ride = ridingEye(1);
-  assert.ok(Math.abs(base.y - 1.73) < 1e-9 && Math.abs(base.z + 0.02) < 1e-9);
-  assert.ok(ride.y <= 1.48 && ride.y < base.y - 0.2, `riding eye height ${ride.y}`);
-  assert.ok(ride.z > base.z, "riding eye shifts slightly back over the tail");
+  const standEye = standingBodyPose(false, 0).eye;
+  assert.ok(Math.abs(base.y - standEye.y) < 1e-9 && Math.abs(base.z - standEye.z) < 1e-9);
+  assert.ok(Math.abs(ride.y - standEye.y) < 1e-9 && Math.abs(ride.z - standEye.z) < 1e-9);
+  assert.ok(standEye.y < 1.66 && standEye.y > 1.2, `crouched standing eye ${standEye.y} sits below upright 1.66`);
   assert.ok(ride.pitchLift >= 0.08, `riding gaze pitch lift ${ride.pitchLift}`);
+  assert.ok(base.pitchLift === 0 && ride.pitchLift > base.pitchLift, "pitch lift blends in with rideBlend");
+  assert.ok(!("standEyeY" in RIDE_CAMERA) && !("standEyeZ" in RIDE_CAMERA), "no independent eye constants");
   // The camera constants are shared with the scene and stay sane.
   assert.equal(SCENE_RIDE_CAMERA, RIDE_CAMERA);
   assert.ok(RIDE_CAMERA.fovLandscape > 68 && RIDE_CAMERA.fovPortrait > 80);

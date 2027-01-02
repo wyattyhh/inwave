@@ -981,3 +981,82 @@ export function blendedLegAnchors(
     footPitch: lerp(lerp(prone.footPitch, sit.footPitch, sitS), up.footPitch, popUpS),
   };
 }
+
+const PRONE_REF = proneBodyPose(false, 0);
+
+/**
+ * Continuous full-skeleton blend: prone -> seated by sitS, then -> standing
+ * by popUpS. The upper body (spine, neck, head, eye, torso frame) blends by
+ * sitS so the camera eye follows the body; the leg chains blend by legSitS
+ * (which may include the kick arc) through blendedLegAnchors. Endpoints
+ * reproduce the canonical poses exactly. Pure and allocation-only.
+ */
+export function blendedFullBodyPose(
+  seated: SeatedBodyPose,
+  stand: StandingBodyPose,
+  sitS: number,
+  popUpS: number,
+  legSitS: number = sitS,
+): FullBodyPose {
+  const s = Math.max(0, Math.min(1, sitS));
+  const p = Math.max(0, Math.min(1, popUpS));
+  const ls = Math.max(0, Math.min(1, legSitS));
+  const point = (a: Vec3Like, b: Vec3Like, c: Vec3Like): Vec3Like =>
+    lerpPoint(lerpPoint(a, b, s), c, p);
+  const dir = (a: Vec3Like, b: Vec3Like, c: Vec3Like, fallback: Vec3Like): Vec3Like => {
+    const raw = point(a, b, c);
+    const l = vLen(raw);
+    return l < 1e-6 ? { x: fallback.x, y: fallback.y, z: fallback.z } : vScale(raw, 1 / l);
+  };
+  const eye = point(PRONE_REF.eye, seated.eye, stand.eye);
+  const headCenter = point(PRONE_REF.headCenter, seated.headCenter, stand.headCenter);
+  const neckBase = point(PRONE_REF.neckBase, seated.neckBase, stand.neckBase);
+  const neckTop = point(PRONE_REF.neckTop, seated.neckTop, stand.neckTop);
+  const spineBase = point(PRONE_REF.spineBase, seated.spineBase, stand.spineBase);
+  const spineMid = point(PRONE_REF.spineMid, seated.spineMid, stand.spineMid);
+  const spineTop = point(PRONE_REF.spineTop, seated.spineTop, stand.spineTop);
+  const spineUp = dir(PRONE_REF.spineUp, seated.spineUp, stand.spineUp, { x: 0, y: 1, z: 0 });
+  const torsoRight = dir(PRONE_REF.torsoRight, seated.torsoRight, stand.torsoRight, { x: 1, y: 0, z: 0 });
+  const torsoForward = dir(PRONE_REF.torsoForward, seated.torsoForward, stand.torsoForward, { x: 0, y: 0, z: -1 });
+  const headUp = dir(PRONE_REF.headUp, seated.headUp, stand.headUp, { x: 0, y: 1, z: 0 });
+  const headForward = dir(PRONE_REF.headForward, seated.headForward, stand.headForward, { x: 0, y: 0, z: -1 });
+  const shoulders = {
+    left: point(PRONE_REF.shoulders.left, seated.shoulders.left, stand.shoulders.left),
+    right: point(PRONE_REF.shoulders.right, seated.shoulders.right, stand.shoulders.right),
+  };
+  const legs = {
+    left: blendedLegAnchors(seated, stand, -1, ls, p),
+    right: blendedLegAnchors(seated, stand, 1, ls, p),
+  };
+  return {
+    eye,
+    headCenter,
+    headUp,
+    headForward,
+    neckBase,
+    neckTop,
+    spineBase,
+    spineMid,
+    spineTop,
+    spineUp,
+    torsoRight,
+    torsoForward,
+    shoulders,
+    hips: { left: legs.left.hip, right: legs.right.hip },
+    legs,
+    torso: {
+      y: spineMid.y,
+      z: spineMid.z,
+      rotX: Math.atan2(spineUp.z, spineUp.y),
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+    },
+    eyeY: eye.y,
+    eyeZ: eye.z,
+    framingPitch: lerp(lerp(PRONE_REF.framingPitch, seated.framingPitch, s), stand.framingPitch, p),
+    fovWiden: lerp(lerp(PRONE_REF.fovWiden, seated.fovWiden, s), stand.fovWiden, p),
+    footScale: lerp(lerp(PRONE_REF.footScale, seated.footScale, s), stand.footScale, p),
+    footSoleOffset: lerp(lerp(PRONE_REF.footSoleOffset, seated.footSoleOffset, s), stand.footSoleOffset, p),
+  };
+}

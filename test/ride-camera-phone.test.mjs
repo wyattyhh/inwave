@@ -32,7 +32,9 @@ import {
   rideCameraConfig,
   stepRideCamera,
   wrapAngle,
+  RIDER_EYE_ABOVE_SURF,
 } from "../src/ride-camera.ts";
+import { standingBodyPose, CALM_WATERLINE_Y } from "../src/body-pose.ts";
 import { buildDragFrame, idleFrame } from "../src/input.ts";
 import { createSurfer, setOutcomeOverride, stepSurfer } from "../src/surfer.ts";
 import { WaveField, sampleWave } from "../src/wave.ts";
@@ -85,9 +87,11 @@ function rideFrames(maxFrames = 6) {
       const rideWave = state.rideWave;
       if (!rideWave) continue;
       // Eye height follows the wave surface under the board, exactly like the
-      // scene's standing eye (standEyeY above the local surface).
+      // scene's standing eye: the standing skeleton eye anchor above the
+      // board, measured from the local sea surface (derived, not hardcoded).
       const surf =
-        sampleWave(rideWave, state.locomotion.x, state.locomotion.z, t).height + 1.02;
+        sampleWave(rideWave, state.locomotion.x, state.locomotion.z, t).height +
+        RIDER_EYE_ABOVE_SURF;
       out.push({
         t,
         wave: rideWave,
@@ -245,6 +249,14 @@ test("phone camera: the arm-side composition offset scales with the aspect and t
 // ---------------------------------------------------------------------------
 // 3. Visibility guarantee on real ride frames
 // ---------------------------------------------------------------------------
+
+test("phone camera: the synthetic ride eye uses the standing skeleton eye height", () => {
+  const poseEye = standingBodyPose(false, 0).eye.y;
+  assert.ok(
+    Math.abs(RIDER_EYE_ABOVE_SURF - (poseEye - CALM_WATERLINE_Y)) < 1e-9,
+    `RIDER_EYE_ABOVE_SURF ${RIDER_EYE_ABOVE_SURF} must derive from the standing skeleton eye ${poseEye}`,
+  );
+});
 
 test("phone camera: the wave arm and the exit wave stay inside the frame in both phone orientations", () => {
   const rides = rideFrames(6);

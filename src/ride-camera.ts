@@ -13,6 +13,16 @@
 
 import { RIDE_CAMERA, type Params } from "./params.ts";
 import { sampleWave, waveCrestZ, type Wave } from "./wave.ts";
+import { CALM_WATERLINE_Y, standingBodyPose } from "./body-pose.ts";
+
+/**
+ * Rider eye height above the local sea surface, derived from the standing
+ * skeleton eye anchor plus the floating board's calm waterline offset
+ * (CALM_WATERLINE_Y). No independent eye constant: the wave-frame key points
+ * below (pocket / upcoming / arm / exit) sit on the real water surface
+ * relative to the eye the camera actually has.
+ */
+export const RIDER_EYE_ABOVE_SURF = standingBodyPose(false, 0).eye.y - CALM_WATERLINE_Y;
 
 export interface Vec3 {
   x: number;
@@ -357,7 +367,7 @@ function enforceSafeFrame(
     }
     if (n === 0) break;
     yaw = wrapAngle(yaw + clamp(yawCorr, -0.35, 0.35));
-    pitch = clamp(pitch + clamp(pitchCorr, -0.3, 0.3), -0.55, 1.25);
+    pitch = clamp(pitch + clamp(pitchCorr, -0.3, 0.3), -0.55, RIDE_CAMERA.ridePitchMax);
     if (iter >= 1 && maxViolation > 0.08) {
       // If opposing points cannot both fit, widen the glass a little rather
       // than clipping the rider or the wave (still bounded by zoom intent).
@@ -376,10 +386,11 @@ export function computeRideCameraFrame(
   const config = rideCameraConfig(input.params, o, input.aspect);
   const eye = { x: input.rider.x, y: input.rider.y, z: input.rider.z };
   const wave = input.wave;
-  const neutralPitch = 0.16;
+  const neutralPitch = RIDE_CAMERA.ridePitchNeutral;
+  const lookPitchGain = RIDE_CAMERA.rideLookPitchGain;
   if (!wave) {
     const yaw = input.gazeYaw ?? input.rider.yaw;
-    const pitch = clamp(neutralPitch + (input.lookPitchOffset ?? 0), -0.5, 1.2);
+    const pitch = clamp(neutralPitch + (input.lookPitchOffset ?? 0) * lookPitchGain, -0.5, RIDE_CAMERA.ridePitchMax);
     const ahead = 2;
     const riderPoint = {
       x: eye.x + Math.sin(input.rider.yaw) * 1.25,
@@ -436,7 +447,7 @@ export function computeRideCameraFrame(
   // Key wave-frame points: rider/board presence, the pocket just ahead of
   // the peel, and the upcoming unbroken face down the peel line.
   const riderWaveH = sampleWave(wave, input.rider.x, input.rider.z, input.t).height;
-  const baseSurf = input.rider.y - 1.02;
+  const baseSurf = input.rider.y - RIDER_EYE_ABOVE_SURF;
   const surfY = (x: number, z: number): number =>
     baseSurf + (sampleWave(wave, x, z, input.t).height - riderWaveH);
   // Pocket anchor: on the face just ahead of the peel, kept in front of the
@@ -493,7 +504,7 @@ export function computeRideCameraFrame(
   };
 
   let yaw = waveYaw;
-  let pitch = 0.20;
+  let pitch: number = neutralPitch;
   // Blend in the player's non-glance gaze direction (body line / turn), then
   // add the head-only glance at near-full weight so looking around still
   // works while the wave frame keeps the ride centred.
@@ -504,9 +515,9 @@ export function computeRideCameraFrame(
   }
   yaw = wrapAngle(yaw + glance * 0.9);
   if (input.lookPitchOffset !== undefined) {
-    pitch = clamp(pitch + input.lookPitchOffset * 0.85, -0.45, 1.2);
+    pitch = clamp(pitch + input.lookPitchOffset * lookPitchGain, -0.45, RIDE_CAMERA.ridePitchMax);
   } else if (input.gazePitch !== undefined) {
-    pitch = clamp(pitch + (input.gazePitch - 0.475) * 0.85, -0.45, 1.2);
+    pitch = clamp(pitch + (input.gazePitch - 0.475) * lookPitchGain, -0.45, RIDE_CAMERA.ridePitchMax);
   }
   // A kick-out is unbinding from the peel: fall back toward the rider's own
   // gaze heading while the camera blends back to its non-riding behaviour.

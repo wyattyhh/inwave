@@ -685,14 +685,33 @@ export const RIDE_CAMERA = {
   /** Vertical FOV while standing on the ride (landscape / portrait). */
   fovLandscape: 84,
   fovPortrait: 94,
-  /** Half-squat riding eye height above the deck: board + bent legs/feet fill the lower ~1/3. */
-  standEyeY: 1.02,
-  /** Eye back over the tail so the nose leads the lower frame and the right wave arm stays open. */
-  standEyeZ: 0.16,
+  // The riding eye POSITION is the standing skeleton's eye anchor
+  // (src/body-pose.ts standingBodyPose) - there are no independent stand eye
+  // height/depth constants here any more (AGENTS.md 2027-01-02, camera at the
+  // skeleton eye). FOV/framing below are tuned on top of that eye.
   /** Raise the riding eye line toward the shoulder/whitewater (rad off the downward gaze). */
   gazePitchLift: 0.12,
   /** Additional downward framing pitch while riding (rad): horizon upper, board+legs lower ~1/3. */
   rideLookDown: 0.30,
+  /**
+   * Seated framing on top of the skeleton eye anchor (the seated eye sits
+   * above the knees, so a deeper default look-down + wider glass is needed to
+   * keep thighs, knees, rail hands, submerged feet and the horizon in frame).
+   * Added to the seated pose framingPitch / fovWiden by src/scene.ts.
+   */
+  sitLookDownLandscape: 0.24,
+  sitLookDownPortrait: 0.31,
+  sitWidenLandscape: 26,
+  sitWidenPortrait: 18,
+  /**
+   * Wave-frame riding pitch mapping (src/ride-camera.ts): neutral pitch of
+   * the wave-frame aim, and the gain of the player's vertical look offset on
+   * top of it. Deep swipe-down look reaches the feet under the higher
+   * skeleton eye; limits are handled by the ride camera clamps.
+   */
+  ridePitchNeutral: 0.42,
+  rideLookPitchGain: 1.25,
+  ridePitchMax: 1.28,
   /** Blend time into/out of the riding camera framing (s). */
   blendTau: 0.42,
   /** Extra board roll into the carve (rad at full lean). */

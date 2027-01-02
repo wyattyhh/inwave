@@ -34,6 +34,12 @@ interface GlanceTracker {
 interface PoseFilters {
   baseGaze: CascadeStage;
   glance: GlanceTracker;
+  /**
+   * Fast standing-look cascade stages (RIDING look offset). Seeded with the
+   * current velocity/acceleration whenever the glance tracker hands over, so
+   * position, velocity and acceleration stay continuous across mode changes.
+   */
+  look: CascadeStage;
   body: CascadeStage;
   /** Body angular velocity (rad/s) actually applied on the last step. */
   bodyVel: number;
@@ -171,30 +177,54 @@ export const WAVE_ARM_RATE = 1.15;
 // every frame rate. Each stage is dt-correct (exp), so 30/60/120 Hz and
 // variable frame times trace the same continuous curve.
 export const GAZE_CASCADE_TAU = 0.1;
-export const GLANCE_TRACK_TAU = 0.2; // s, head glance pose lag
+export const GLANCE_TRACK_TAU = 0.2; // s, head glance pose lag (CHASE/TAKEOFF look-back)
 /** Bounds on the head-only glance tracker (rad/s, rad/s^2, rad/s^3). */
 export const GLANCE_MAX_RATE = 4.0;
 export const GLANCE_MAX_ACCEL = 80.0;
 export const GLANCE_MAX_JERK = 2000.0;
 export const GLANCE_VEL_TAU = 0.05;
+/**
+ * Standing ride camera-look time constant (s): exact 3-stage linear cascade
+ * (C2, monotone, zero overshoot, dt-exact). In RIDING the glance channel is
+ * the standing LOOK offset fed by the steering look (itself an already
+ * smoothed C2 cascade from src/steering.ts), so this layer must not stack a
+ * second slow filter on top: the 90% step response is 5.32 * tau ~= 21 ms
+ * continuous (~33 ms sampled at 60 Hz, ~25 ms at 120 Hz), i.e. the camera look
+ * tracks the steering target within 1-2 frames with no trailing or overshoot.
+ * The bounded GLANCE tracker above stays in charge of the CHASE/TAKEOFF
+ * look-back (head-only over-the-shoulder arc, never feeds the body chain).
+ */
+export const STANDING_LOOK_TAU = 0.004;
 export const BODY_CASCADE_TAU = 0.08;
 /**
  * Time the body's alignment velocity takes to reach the alignment rate (s).
- * The body eases into the limit instead of hitting it, so the torso never
- * changes speed in a single frame.
+ * The body eases into the limit instead of hitting it, but reaches it quickly
+ * (tau 0.10 -> ~95% of the alignment rate in ~0.1 s, accel bounded by
+ * BODY_MAX_JERK) so the torso tracks the route instead of trailing it.
  */
-export const BODY_RATE_TAU = 0.35;
+export const BODY_RATE_TAU = 0.1;
 /**
- * Time constant of the body's alignment velocity tracker (s). The velocity
- * approaches its target exponentially, so the follower never overshoots.
+ * Time constant of the body's alignment velocity tracker (s). Small enough
+ * that the follower tracks its velocity profile without the old 0.12 s lag
+ * that made it overshoot the target by ~14% and ring for over a second.
  */
-export const BODY_VEL_TAU = 0.12;
+export const BODY_VEL_TAU = 0.025;
+/**
+ * Near-target position time constant (s): the body's desired angular velocity
+ * is err / BODY_POS_TAU (capped at the alignment rate). With BODY_POS_TAU >=
+ * 4 * BODY_VEL_TAU the velocity tracker lags the linear profile by less than a
+ * critically damped second-order system would, so the torso eases into the
+ * route with zero overshoot, no sqrt-law chatter near the target, and an exact
+ * settle (90% of a 0.3 rad route change in ~0.47 s, 0.08 rad in ~0.23 s;
+ * measured at 30/60/120 Hz).
+ */
+export const BODY_POS_TAU = 0.09;
 /**
  * Hard bound on the body's angular jerk (rad/s^3). The acceleration of the
  * alignment follower may only change this fast, which keeps the torso's
  * motion C2-smooth at every frame rate (docs/movement-inertia.md).
  */
-export const BODY_MAX_JERK = 300;
+export const BODY_MAX_JERK = 400;
 export const GAZE_PITCH_CASCADE_TAU = 0.09;
 export const POPUP_RISE_CASCADE_TAU = 0.36;
 export const POPUP_FALL_CASCADE_TAU = 0.55;
@@ -226,6 +256,7 @@ export function createPose(): PoseState {
     filters: {
       baseGaze: { s1: 0, s2: 0, last: 0 },
       glance: { v: 0, a: 0, last: 0 },
+      look: { s1: 0, s2: 0, last: 0 },
       body: { s1: 0, s2: 0, last: 0 },
       bodyVel: 0,
       bodyAcc: 0,
@@ -282,34 +313,104 @@ function cascade(
   return { value, stage: { s1, s2, last: value } };
 }
 
+/**
+ * Exact dt-correct step of a 3-stage first-order cascade (equal taus) for a
+ * target held over dt: closed-form matrix exponential of the cascade ODE.
+ * Unlike the frame-stepped `cascade` above, the sampled trace is identical at
+ * 30/60/120 Hz and any variable dt (semigroup property), C2 continuous,
+ * monotone and overshoot-free for any target step. `stage.s1/s2` encode the
+ * derivatives exactly: v = (s2 - y) / tau, a = (s1 - 2 s2 + y) / tau^2.
+ */
+function exactCascade3(
+  prev: CascadeStage,
+  visible: number,
+  target: number,
+  tau: number,
+  dt: number,
+): { value: number; stage: CascadeStage } {
+  const t = Math.max(1e-4, tau);
+  const x = dt / t;
+  const decay = Math.exp(-x);
+  const e1 = target - prev.s1;
+  const e2 = target - prev.s2;
+  const e3 = target - visible;
+  const s1 = target - decay * e1;
+  const s2 = target - decay * (e2 + x * e1);
+  const value = target - decay * (e3 + x * e2 + 0.5 * x * x * e1);
+  return { value, stage: { s1, s2, last: value } };
+}
+
+/** Inverse of the derivative map: cascade stages for (position, v, a). */
+function seedLookStage(visible: number, v: number, a: number, tau: number): CascadeStage {
+  const s2 = visible + v * tau;
+  const s1 = visible + 2 * v * tau + a * tau * tau;
+  return { s1, s2, last: visible };
+}
+
 export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const dt = Math.max(0, input.dt);
   if (dt <= 0) return { ...prev };
 
-  // Head-only glance: a bounded 3rd-order tracker (velocity soft-capped by a
-  // tanh, acceleration and jerk hard-limited) so a left/right swipe reversal
-  // or a sudden release turns the head along one graceful, monotonic arc
-  // instead of whipping across in one frame. It never feeds the body chain.
+  // Head-only glance / standing look. It never feeds the body chain.
+  //
+  // Standing RIDING: the glance channel carries the steering LOOK offset
+  // (glanceTarget = ride.lookOffset = steering.look, an already-smoothed C2
+  // cascade). Camera look must track it with minimal lag, so it runs through
+  // the exact 3-stage cascade: fast (90% in ~21 ms continuous / ~33 ms at
+  // 60 Hz), monotone (zero overshoot), dt-exact and C2-continuous.
+  //
+  // Everywhere else (CHASE/TAKEOFF look-back, seated glance): the bounded
+  // 3rd-order tracker (velocity soft-capped by a tanh, acceleration and jerk
+  // hard-limited) keeps the graceful over-the-shoulder arc and never whips
+  // across in one frame. The two channels hand over position, velocity and
+  // acceleration continuously when the mode changes.
   const glanceTarget = input.glanceTarget ?? 0;
   const gPrev = prev.filters?.glance;
+  const glanceValid = !!gPrev && Math.abs(prev.glanceYaw - gPrev.last) <= 1e-9;
+  const lookPrev = prev.filters?.look;
+  const lookValid = !!lookPrev && Math.abs(prev.glanceYaw - lookPrev.last) <= 1e-9;
+  let glanceYaw: number;
   let gV = 0;
   let gA = 0;
-  if (gPrev && Math.abs(prev.glanceYaw - gPrev.last) <= 1e-9) {
-    gV = gPrev.v;
-    gA = gPrev.a;
+  let lookStage: CascadeStage;
+  if (input.mode === "RIDING") {
+    let stage: CascadeStage;
+    if (lookValid) {
+      stage = lookPrev!;
+    } else if (glanceValid) {
+      const v0 = clamp(gPrev!.v, -GLANCE_MAX_RATE, GLANCE_MAX_RATE);
+      const a0 = clamp(gPrev!.a, -GLANCE_MAX_ACCEL, GLANCE_MAX_ACCEL);
+      stage = seedLookStage(prev.glanceYaw, v0, a0, STANDING_LOOK_TAU);
+    } else {
+      stage = { s1: prev.glanceYaw, s2: prev.glanceYaw, last: prev.glanceYaw };
+    }
+    const res = exactCascade3(stage, prev.glanceYaw, glanceTarget, STANDING_LOOK_TAU, dt);
+    glanceYaw = res.value;
+    lookStage = res.stage;
+    // Store the applied derivatives (clamped to the glide tracker's bounds)
+    // so switching out of RIDING resumes from the same motion state.
+    const tau = STANDING_LOOK_TAU;
+    gV = clamp((res.stage.s2 - glanceYaw) / tau, -GLANCE_MAX_RATE, GLANCE_MAX_RATE);
+    gA = clamp((res.stage.s1 - 2 * res.stage.s2 + glanceYaw) / (tau * tau), -GLANCE_MAX_ACCEL, GLANCE_MAX_ACCEL);
+  } else {
+    if (glanceValid) {
+      gV = gPrev!.v;
+      gA = gPrev!.a;
+    }
+    const gVDes = GLANCE_MAX_RATE * Math.tanh((glanceTarget - prev.glanceYaw) / (GLANCE_TRACK_TAU * GLANCE_MAX_RATE));
+    const gADes = clamp((gVDes - gV) / GLANCE_VEL_TAU, -GLANCE_MAX_ACCEL, GLANCE_MAX_ACCEL);
+    gA += clamp(gADes - gA, -GLANCE_MAX_JERK * dt, GLANCE_MAX_JERK * dt);
+    gV += gA * dt;
+    if (gV > GLANCE_MAX_RATE) {
+      gV = GLANCE_MAX_RATE;
+      if (gA > 0) gA = 0;
+    } else if (gV < -GLANCE_MAX_RATE) {
+      gV = -GLANCE_MAX_RATE;
+      if (gA < 0) gA = 0;
+    }
+    glanceYaw = prev.glanceYaw + gV * dt;
+    lookStage = seedLookStage(glanceYaw, gV, gA, STANDING_LOOK_TAU);
   }
-  const gVDes = GLANCE_MAX_RATE * Math.tanh((glanceTarget - prev.glanceYaw) / (GLANCE_TRACK_TAU * GLANCE_MAX_RATE));
-  const gADes = clamp((gVDes - gV) / GLANCE_VEL_TAU, -GLANCE_MAX_ACCEL, GLANCE_MAX_ACCEL);
-  gA += clamp(gADes - gA, -GLANCE_MAX_JERK * dt, GLANCE_MAX_JERK * dt);
-  gV += gA * dt;
-  if (gV > GLANCE_MAX_RATE) {
-    gV = GLANCE_MAX_RATE;
-    if (gA > 0) gA = 0;
-  } else if (gV < -GLANCE_MAX_RATE) {
-    gV = -GLANCE_MAX_RATE;
-    if (gA < 0) gA = 0;
-  }
-  const glanceYaw = prev.glanceYaw + gV * dt;
 
   // Base gaze leads the desired direction; the head-only glance adds on top
   // without feeding the body chain. The body follows the base gaze (or an
@@ -342,14 +443,26 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     const stepDt = Math.min(dt, STEERING.maxStepDt);
     const maxAccel = bodyRate / BODY_RATE_TAU;
     const err = wrapAngle(bodyTarget - prev.bodyYaw);
-    // The fastest speed that can still be braked to a stop at the target.
-    const brake = Math.sqrt(2 * maxAccel * Math.abs(err));
-    const vDes = Math.sign(err) * Math.min(bodyRate, brake);
+    // Velocity profile: linear position law (err / BODY_POS_TAU) capped at the
+    // alignment rate. Monotone, zero overshoot, no sqrt-law chatter near the
+    // target, and the torso rolls into the route without the old 12% overshoot
+    // and 1.5 s ring.
+    const vDes = clamp(err / BODY_POS_TAU, -bodyRate, bodyRate);
     const aDes = clamp((vDes - prevBodyVel) / BODY_VEL_TAU, -maxAccel, maxAccel);
     const acc = prevBodyAcc + clamp(aDes - prevBodyAcc, -BODY_MAX_JERK * stepDt, BODY_MAX_JERK * stepDt);
-    const vel = prevBodyVel + acc * stepDt;
+    let vel = prevBodyVel + acc * stepDt;
+    let usedAcc = acc;
+    // Hard rate cap: the body may never exceed the alignment rate, not even by
+    // the acceleration tracker's transient.
+    if (vel > bodyRate) {
+      vel = bodyRate;
+      usedAcc = (vel - prevBodyVel) / stepDt;
+    } else if (vel < -bodyRate) {
+      vel = -bodyRate;
+      usedAcc = (vel - prevBodyVel) / stepDt;
+    }
     bodyVel = vel;
-    bodyAcc = acc;
+    bodyAcc = usedAcc;
     bodyYaw = wrapAngle(prev.bodyYaw + vel * stepDt);
     // Keep the smoothing state in step with the value the body actually took,
     // so handing the body back to the cascade (ride end) is continuous.
@@ -463,6 +576,7 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
     filters: {
       baseGaze: baseRes.stage,
       glance: { v: gV, a: gA, last: glanceYaw },
+      look: lookStage,
       body: bodyStage,
       bodyVel,
       bodyAcc,

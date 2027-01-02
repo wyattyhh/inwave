@@ -225,12 +225,17 @@ export const DEFAULT_PARAMS: Params = {
   camDampingPortrait: 0.20,
   camSafeMarginLandscape: 0.80,
   camSafeMarginPortrait: 0.78,
-  // Body follow-through (turning animation). Defaults are the shipped look.
-  bodyHeadLead: 0.5,
-  bodyChestTau: 0.14,
-  bodyChestOvershoot: 0.12,
-  bodyHipsTau: 0.26,
-  bodyLegsTau: 0.44,
+  // Body follow-through (turning animation). 2027-01-02 response retune
+  // (owner: faster + responsive, ~90% of a typical look/route alignment in
+  // 0.25-0.5 s): stronger chest lead toward the head, tauter chest spring,
+  // hips/legs follow with smaller progressive lags. Measured chain step
+  // (head 0.3 / body 0.15 rad, 60 Hz): chest 0.20 s, hips 0.30 s, legs 0.42 s
+  // (was 0.43 / 0.85 / 1.25 s), chest overshoot < 1% of the step.
+  bodyHeadLead: 0.7,
+  bodyChestTau: 0.065,
+  bodyChestOvershoot: 0.1,
+  bodyHipsTau: 0.07,
+  bodyLegsTau: 0.085,
   bodyChestYawClamp: 0.55,
   bodyHipsYawClamp: 0.4,
   bodyLegsYawClamp: 0.3,

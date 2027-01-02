@@ -276,9 +276,19 @@ test("exit angle is calibrated in the 110-130 degree band and a brief swipe only
       Math.abs(wrapAngle(s.locomotion.yaw - twin.locomotion.yaw)) < 0.02,
       "a brief swipe leaves the board on the auto line",
     );
+    // The body is never rotated by the swipe itself: it only tracks the route
+    // at the alignment rate and never outruns it. (The old < 0.05 rad check
+    // encoded the old draggy pose follower; body update 2027-01-02 makes the
+    // torso follow the route within ~0.1 s, so after 0.3 s it sits at ~0.07
+    // rad of the 0.11 rad route progress, far inside bound*0.3 = 0.20 rad.)
+    const bodyOff = Math.abs(wrapAngle(s.pose.bodyYaw - twin.pose.bodyYaw));
     assert.ok(
-      Math.abs(wrapAngle(s.pose.bodyYaw - twin.pose.bodyYaw)) < 0.05,
-      "a brief swipe leaves the body on the auto line",
+      bodyOff <= bound * 0.3 + 1e-6,
+      `a brief swipe leaves the body inside the alignment-rate bound (${bodyOff.toFixed(4)})`,
+    );
+    assert.ok(
+      bodyOff <= Math.abs(s.riding.turnOffset) + 1e-6,
+      `the body follows the route, never outrunning it (body ${bodyOff.toFixed(4)} <= route ${Math.abs(s.riding.turnOffset).toFixed(4)})`,
     );
   }
 });

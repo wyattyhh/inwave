@@ -136,6 +136,14 @@ export interface PoseStepInput {
   waveArmTarget?: number;
   /** Which arm waves: -1 = left, +1 = right, 0 = none. */
   waveArmSide?: -1 | 0 | 1;
+  /**
+   * Arm stroke cadence command (strokes/s) from the input layer
+   * (`LocomotionState.armRate`). The stroke phase advances at this rate
+   * exactly — decoupled from board speed/acceleration/inertia (AGENTS.md
+   * "Camera/arm decoupling + gimbal"). Omitted: effort-only fallback (still
+   * no board-speed term).
+   */
+  strokeRate?: number | undefined;
 }
 
 export const GAZE_TAU = 0.1;
@@ -419,8 +427,15 @@ export function stepPose(prev: PoseState, input: PoseStepInput): PoseState {
   const blendTarget = input.mode === "TAKEOFF" ? 0 : clamp((eNorm - 0.05) / 0.27, 0, 1);
   const paddleBlend = prev.paddleBlend + (blendTarget - prev.paddleBlend) * (1 - Math.exp(-dt / 0.8));
 
-  // Phase velocity varies continuously with actual speed/effort; no fixed clip.
-  const freq = (0.24 + 0.2 * eNorm + 0.05 * input.speed) * (0.22 + 0.78 * paddleBlend);
+  // Phase velocity is the INPUT cadence (the arm rate command), never a
+  // board-speed/effort mix (AGENTS.md "Camera/arm decoupling + gimbal": arms
+  // match player input rate directly, decoupled from board inertia). With no
+  // cadence command supplied an effort-only fallback keeps the motion alive —
+  // still decoupled from board speed.
+  const freq =
+    input.strokeRate !== undefined && Number.isFinite(input.strokeRate)
+      ? Math.max(0, input.strokeRate)
+      : (0.24 + 0.2 * eNorm) * (0.22 + 0.78 * paddleBlend);
   const strokePhase = (prev.strokePhase + dt * freq) % 1;
 
   return {

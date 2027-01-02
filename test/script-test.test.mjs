@@ -432,10 +432,9 @@ test("full loop: natural run completes every step and catches the seeded wave", 
     assert.ok(step.expectations.length > 0, `${step.id} lists its expectations`);
     assert.ok(step.duration > 0);
   }
-  // The single fixed opening wave arrives at ~14 s of chase lead, so the
-  // opening run is quick (19.97 s measured after the single-wave opening
-  // fixture); the threshold still proves every step ran in real time (no
-  // frame skipping).
+  // The single fixed opening wave reaches the lineup 16 s after the open, so
+  // the opening run stays well under the 45 s cap; the lower bound still
+  // proves every step ran in real time (no frame skipping).
   assert.ok(result.elapsed > 15 && result.elapsed < 45, `natural run ${result.elapsed.toFixed(1)}s`);
   assert.ok(result.paramsStart && result.paramsEnd);
 
@@ -560,11 +559,11 @@ test("live seed swap while waiting in READY steers the script onto the new sched
   const { result, t } = simulate(FULL_LOOP_SCRIPT, {
     outcome: "natural",
     onFrame({ t: now, state: live, setField }) {
-      // Reconcile 2027-01-02 (opening-wave readability): the opening wave
-      // now reaches the lineup 15 s after the open (its head breaks 1 s
-      // BEFORE the open), so the whole opening sequence moved ~5 s earlier
-      // and the READY window is over by 3 s. Swap while the script still
-      // waits, so the swap lands mid-READY as the test intends.
+      // Reconcile 2027-01-02 (opening-wave readability / forward-view
+      // composition): the opening wave reaches the lineup 16 s after the
+      // open (its head breaks ~1 s BEFORE the open), so the READY window
+      // ends early. Swap while the script still waits, so the swap lands
+      // mid-READY as the test intends.
       if (!swapped && now > 3.0 && live.mode === "READY") {
         swapped = true;
         setField(new WaveField({ ...DEFAULT_PARAMS }, "alpha"));

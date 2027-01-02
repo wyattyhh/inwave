@@ -57,6 +57,162 @@ export const SPAWN_VIEW_PORTRAIT: SpawnView = {
 /** Default spawn view: the landscape (narrower) frustum — the stricter one. */
 export const SPAWN_VIEW: SpawnView = SPAWN_VIEW_LANDSCAPE;
 
+/**
+ * Prone forward-view projection for the opening-wave composition proof.
+ *
+ * The scene's camera.fov is a VERTICAL field of view (Three.js perspective
+ * camera), so the horizontal half-angle depends on the viewport aspect:
+ * landscape 844x390 sees ~+/-57 deg horizontally, portrait 390x844 only
+ * ~+/-24 deg. The prone camera sits 0.45 m above the deck and pitches down
+ * 0.05 rad (BASE_GAZE_PITCH 0.135 minus the 0.085 rad prone framing lift in
+ * src/scene.ts), looking seaward along -z.
+ */
+export const FORWARD_VIEWS = {
+  landscape: { width: 844, height: 390, fovDeg: SPAWN_VIEW_LANDSCAPE.fovDeg },
+  portrait: { width: 390, height: 844, fovDeg: SPAWN_VIEW_PORTRAIT.fovDeg },
+} as const;
+
+export type ForwardOrientation = keyof typeof FORWARD_VIEWS;
+
+/** Prone camera pitch below the horizon at the idle spawn (radians, down). */
+export const PRONE_FORWARD_PITCH_DOWN = 0.05;
+
+/**
+ * World lattice projected through the prone forward camera. One metre
+ * resolution over the visible sea in front of the lineup ([x, z] metres).
+ */
+export const FORWARD_GRID = {
+  xMin: -60,
+  xMax: 60,
+  zMin: -100,
+  zMax: 0,
+  stepM: 1,
+} as const;
+
+/** Channel masks of the forward-view composition check. */
+export const FORWARD_COVERAGE_MASKS = {
+  foam: 0.05,
+  face: 0.2,
+  crest: 0.3,
+} as const;
+
+/**
+ * Acceptance targets (percent of the projected in-frame grid points).
+ * Landscape requires breaking whitewater and rideable face at the open and
+ * at t=6; portrait's narrower frame needs the breaking head and face through
+ * t=4..6; persistence requires at least one channel through t=0..10.
+ */
+export const FORWARD_COVERAGE_TARGETS = {
+  landscape: { atSeconds: [0, 6], foamPct: 5, facePct: 5 },
+  portrait: { atSeconds: [4, 5, 6], foamPct: 4, facePct: 7 },
+  persistence: { fromSeconds: 0, toSeconds: 10, maxChannelPct: 3 },
+  readableWindowSeconds: 8,
+} as const;
+
+export interface ForwardCoverage {
+  orientation: ForwardOrientation;
+  t: number;
+  /** In-frame grid points that make up the denominator. */
+  samples: number;
+  foamPct: number;
+  facePct: number;
+  crestPct: number;
+}
+
+/**
+ * Project the forward sea lattice through the prone spawn camera at time t
+ * and measure the share of in-frame points carrying breaking foam, unbroken
+ * face and crest lip. Uses the real CPU wave field (active waves at t, each
+ * sampled with `sampleWave`, aggregated the same way `WaveField.sample` is)
+ * and the wave surface height `max(0, height)` above the mean sea.
+ */
+export function forwardViewCoverage(
+  field: WaveFieldLike,
+  t: number,
+  orientation: ForwardOrientation,
+  options: { stepM?: number; view?: SpawnView } = {},
+): ForwardCoverage {
+  const layout = FORWARD_VIEWS[orientation];
+  const view = options.view ?? SPAWN_VIEW;
+  const step = Math.max(options.stepM ?? FORWARD_GRID.stepM, 0.1);
+  const aspect = layout.width / layout.height;
+  const tanV = Math.tan((layout.fovDeg * Math.PI) / 360);
+  const tanH = tanV * aspect;
+  const cosP = Math.cos(PRONE_FORWARD_PITCH_DOWN);
+  const sinP = Math.sin(PRONE_FORWARD_PITCH_DOWN);
+  const active = field.activeWavesAt(t);
+  let samples = 0;
+  let foam = 0;
+  let face = 0;
+  let crest = 0;
+  for (let x = FORWARD_GRID.xMin; x <= FORWARD_GRID.xMax; x += step) {
+    for (let z = FORWARD_GRID.zMin; z <= FORWARD_GRID.zMax; z += step) {
+      // Aggregate the active CPU wave samples exactly like WaveField.sample.
+      let height = 0;
+      let sFoam = 0;
+      let sFace = 0;
+      let sCrest = 0;
+      for (const w of active) {
+        const s = sampleWave(w, x, z, t);
+        height += s.height;
+        if (s.foam > sFoam) sFoam = s.foam;
+        if (s.face > sFace) sFace = s.face;
+        if (s.crest > sCrest) sCrest = s.crest;
+      }
+      const y = Math.max(0, height);
+      const dx = x - view.x;
+      const dz = z - view.z;
+      const dy = y - view.eyeY;
+      // Camera-space coordinates: forward = -z, pitched down by pitchDown.
+      const forward = -dz * cosP - dy * sinP;
+      if (forward <= 0.1) continue;
+      const up = dy * cosP - dz * sinP;
+      if (Math.abs(dx / forward) > tanH) continue;
+      if (Math.abs(up / forward) > tanV) continue;
+      samples++;
+      if (sFoam >= FORWARD_COVERAGE_MASKS.foam) foam++;
+      if (sFace >= FORWARD_COVERAGE_MASKS.face) face++;
+      if (sCrest >= FORWARD_COVERAGE_MASKS.crest) crest++;
+    }
+  }
+  const pct = (n: number): number => (samples > 0 ? (n / samples) * 100 : 0);
+  return {
+    orientation,
+    t,
+    samples,
+    foamPct: pct(foam),
+    facePct: pct(face),
+    crestPct: pct(crest),
+  };
+}
+
+/** Worst (minimum) single-channel coverage over t in [fromSeconds, toSeconds]. */
+export function worstForwardChannel(
+  field: WaveFieldLike,
+  orientation: ForwardOrientation,
+  options: { fromSeconds?: number; toSeconds?: number; dt?: number } = {},
+): { t: number; channel: "foam" | "face" | "crest"; pct: number } {
+  const from = options.fromSeconds ?? FORWARD_COVERAGE_TARGETS.persistence.fromSeconds;
+  const to = options.toSeconds ?? FORWARD_COVERAGE_TARGETS.persistence.toSeconds;
+  const dt = options.dt ?? 1;
+  const steps = Math.max(1, Math.round((to - from) / dt));
+  let worst = { t: from, channel: "crest" as "foam" | "face" | "crest", pct: Infinity };
+  for (let i = 0; i <= steps; i++) {
+    const t = from + ((to - from) * i) / steps;
+    const c = forwardViewCoverage(field, t, orientation);
+    const channels: Array<["foam" | "face" | "crest", number]> = [
+      ["foam", c.foamPct],
+      ["face", c.facePct],
+      ["crest", c.crestPct],
+    ];
+    // Use the strongest channel at this t (the bar is "at least one of ...").
+    channels.sort((a, b) => b[1] - a[1]);
+    const best = channels[0]!;
+    if (best[1] < worst.pct) worst = { t, channel: best[0], pct: best[1] };
+  }
+  return worst;
+}
+
 /** Half-angle of the spawn view's forward cone (radians). */
 export function spawnHalfAngle(view: SpawnView): number {
   return (view.fovDeg * Math.PI) / 360;
@@ -223,6 +379,38 @@ export function timeToFirstReadableWave(
     if (hit) return { seconds: t, hit, steps: i + 1 };
   }
   return { seconds: null, hit: null, steps };
+}
+
+export interface ReadableWindowResult {
+  /** Seconds from open until the wave first reads from the spawn view. */
+  firstReadableSeconds: number | null;
+  /** Seconds from open until the wave crest reaches the spawn camera. */
+  crestPassesCameraSeconds: number;
+  /** Readable seconds before the crest passes the camera (null if never readable). */
+  windowSeconds: number | null;
+}
+
+/**
+ * The readable window of one wave before its crest passes the spawn camera:
+ * from the first readable frame (same measure as timeToFirstReadableWave) to
+ * the moment the crest reaches the camera's z. Used as the persistence proof
+ * for the fixed opening wave.
+ */
+export function readableWindowBeforeCrestPasses(
+  field: WaveFieldLike,
+  wave: Wave,
+  options: { dt?: number; maxSeconds?: number; view?: SpawnView; rangeM?: number } = {},
+): ReadableWindowResult {
+  const view = options.view ?? SPAWN_VIEW;
+  const first = timeToFirstReadableWave(field, options);
+  const crestPassesCameraSeconds =
+    wave.arrival + view.z / Math.max(waveSpeed(wave), 1e-6);
+  return {
+    firstReadableSeconds: first.seconds,
+    crestPassesCameraSeconds,
+    windowSeconds:
+      first.seconds === null ? null : crestPassesCameraSeconds - first.seconds,
+  };
 }
 
 export interface CrestProfilePoint {

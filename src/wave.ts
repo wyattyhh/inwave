@@ -567,7 +567,27 @@ export const OPENING = {
    * The wave's head breaks `LIFECYCLE.breakLead` seconds before that, so
    * the wall is standing and peeling in view from the open onwards.
    */
-  firstArrival: 15,
+  firstArrival: 16,
+  /**
+   * Lateral peak offset (metres from the lineup axis, mirrored by peelDir)
+   * of the fixed opening wave. Pulls the peeling head into BOTH the
+   * landscape and portrait forward frames: portrait's narrow horizontal
+   * field sees roughly x within +-16 m before the crest arrives, and the
+   * head has to sit inside it so the whitewater reads from the first seconds.
+   */
+  firstPeakOffsetX: 19,
+  /**
+   * Fixed opening-wave face parameters. The opener is deliberately a
+   * long, open-faced wall rather than a pitchy exception: a moderate face
+   * (steepness 0.5) and a 52 deg peel keep the unbroken shoulder and
+   * whitewater inside BOTH prone forward views for the whole readable
+   * window without changing the wave equations or height. The 52 deg peel
+   * is faster than the baseline 60 deg (1.84 vs 1.55 m/s), so more of the
+   * whitewater and unbroken shoulder reads inside the narrow portrait frame
+   * through t = 4..6 s.
+   */
+  firstSteepness: 0.5,
+  firstPeelAngle: 52,
   /**
    * Horizontal half-angle of the player's forward view (radians). The prone
    * framing is 71.5 deg wide in landscape, so the head of a wave breaking
@@ -1537,8 +1557,14 @@ export class WaveSetScheduler {
     // offset is clamped to the spawn frustum at the wave's break distance.
     const breakDistance = waveSpeed({ period: params.periodS }) * LIFECYCLE.breakLead;
     const maxOffset = maxPeakOffsetInSpawnView(breakDistance);
-    const origin = 22 + (params.peakJitter * 4) / 18;
-    this.peakOrigin = -this.peelDir * Math.min(origin, maxOffset);
+    // Fixed opening-wave peak placement (mirrored by peel direction and
+    // clamped to the spawn frustum at the wave's break distance). The
+    // randomized sets keep their own peak anchor in drawSetBaseline.
+    this.peakOrigin = clamp(
+      -this.peelDir * OPENING.firstPeakOffsetX,
+      -maxOffset,
+      maxOffset,
+    );
     this.peakJitter = (params.peakJitter * 3.2) / 18;
   }
 
@@ -1651,6 +1677,19 @@ export class WaveSetScheduler {
       p.shoulderLengthMax,
       f.shoulderLength,
     );
+    // Opening composition shape: keep the fixture open-faced and peeling
+    // fast enough that the wall reads in both portrait and landscape forward
+    // views. Clamped to the live tuning bounds so ?tune still honours them.
+    const peelAngle = clamp(
+      OPENING.firstPeelAngle,
+      Math.min(p.peelAngleMin, p.peelAngleMax),
+      Math.max(p.peelAngleMin, p.peelAngleMax),
+    );
+    const steepness = clamp(
+      OPENING.firstSteepness,
+      Math.min(p.steepnessMin, p.steepnessMax),
+      Math.max(p.steepnessMin, p.steepnessMax),
+    );
     // Pleasant opening heights: a mid-band height that rises with the set
     // energy and the within-set hump, always inside the day's height band.
     const height = clamp(
@@ -1671,17 +1710,11 @@ export class WaveSetScheduler {
       arrival: this.nextArrival,
       height,
       period: p.periodS,
-      peelAngle: bandFraction(band.peelAngle, p.peelAngleMin, p.peelAngleMax, f.peelAngle),
+      peelAngle,
       // Peel speed derives from the reef contour angle under the LIVE tuning
       // ranges (createWave's default derivation would use DEFAULT_PARAMS).
-      peelSpeed: Math.max(
-        peelSpeedFromAngle(
-          bandFraction(band.peelAngle, p.peelAngleMin, p.peelAngleMax, f.peelAngle),
-          p,
-        ),
-        0.05,
-      ),
-      steepness: bandFraction(band.steepness, p.steepnessMin, p.steepnessMax, f.steepness),
+      peelSpeed: Math.max(peelSpeedFromAngle(peelAngle, p), 0.05),
+      steepness,
       shoulderLength,
       consistency: bandFraction(
         band.consistency,

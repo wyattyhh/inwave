@@ -191,23 +191,56 @@ with the merge report.
   30-55 s lulls between sets).
 - Drive: `?t=6&still&time=12` freezes the wave clock for a deterministic
   player-view still; `node scripts/opening-wave-probe.mjs --seeds 4` prints
-  the numbers per seed; `test/opening-wave.test.mjs` asserts presence/rhythm
-  against the CPU wave equation (the same equation the renderer reads);
-  `test/wave-field.test.mjs` audits the 20-minute cadence; `scripts/ride-duration-probe.mjs`
-  measures ride duration on the realistic schedule.
-- Proof (measured on branch `fix/opening-perfect-then-realistic`, base
-  `8bacc8e`, 4 seeds):
+  the numbers per seed including forward-view composition; `test/opening-wave.test.mjs`
+  asserts presence/rhythm and forward-view composition against the CPU wave
+  equation (the same equation the renderer reads); `test/wave-field.test.mjs`
+  audits the 20-minute cadence; `scripts/ride-duration-probe.mjs` measures
+  ride duration on the realistic schedule.
+- Proof (current branch `fix/opening-view-composition`, base `dd8580f`;
+  forward-view opener refit, 4 seeds; follows the earlier readability branch
+  `fix/opening-perfect-then-realistic`):
   - time to first **readable** wave (standing crest >= 0.8 m + breaking
     structure >= 0.05 foam + inside the spawn frustum + shape resolves
-    within 45 m): **4.52 s**, identical on every seed (bar: <= 8 s; was
-    9.57 s before the readability fix).
+    within 45 m): **5.03 s**, identical on every seed (bar: <= 8 s; was
+    9.57 s before the readability fix and 4.52 s before the forward-view
+    refit).
   - time to the first wave **visible** in the frame (standing + breaking
     within 120 m, well inside the 150 m horizon fog): **0.00 s** - the
     opening wave is already breaking in view when the page opens.
-  - opening fixture: **one** exceptional wave, arrival **15 s**, identical on
-    every seed (no lull in front of it; `firstSetSize = 1`, no RNG draws).
-    If `?tune` raises `firstSetSize`, the extra waves are still fixed and
-    deterministic.
+  - opening fixture: **one** exceptional wave, arrival **16 s** (shifted
+    1 s from 15 s to admit the refit; fixture gaps/lulls remain within
+    configured bounds), identical on every seed (no lull in front of it;
+    `firstSetSize = 1`, no RNG draws). If `?tune` raises `firstSetSize`,
+    the extra waves are still fixed and deterministic. Fixture shape:
+    peakX 19 m, peel 52 deg (1.84 m/s), steepness 0.50, height 1.49 m
+    (unchanged), period 9 s, breakStart -0.97 s, breakEnd 26.50 s,
+    shoulder 50.40 m; follow-on set schedule and quality are untouched.
+  - **prone forward-view composition** (real CPU `sampleField`/`sampleWave`
+    active-wave aggregation projected through the prone camera: 1 m sea
+    lattice x -60..60 m, z -100..0 m, y = max(0, height); eye 0.45 m,
+    pitch 0.05 rad down = `BASE_GAZE_PITCH` 0.135 minus the 0.085 rad scene
+    lift; vertical FOV 71.5 deg landscape 844x390, 88.025 deg portrait
+    390x844; masks foam >= 0.05, face >= 0.20, crest >= 0.30; percentages
+    of in-frame grid points, ~9812 landscape / ~4502 portrait samples):
+    - landscape 844x390: t=0 foam **9.45 %**, face **5.69 %**, crest
+      1.67 %; t=6 foam **9.63 %**, face **6.64 %**, crest 2.60 %
+      (bar: foam >= 5 %, face >= 5 % at both times).
+    - portrait 390x844: t=4 foam **4.46 %**, face **9.51 %**, crest
+      3.53 %; t=5 foam **4.49 %**, face **8.22 %**, crest 3.69 %; t=6
+      foam **4.53 %**, face **7.55 %**, crest 3.62 % (bar: foam >= 4 %,
+      face >= 7 % at all three times).
+    - persistence t=0..10 s, at least one channel >= 3 % in both
+      orientations: dense test (dt 0.1 s) worst landscape **6.41 %**
+      (foam @10.0 s), worst portrait **4.51 %** (foam @9.7 s); probe
+      (dt 0.5 s) reports landscape 6.41 % (foam @10.0 s), portrait
+      4.58 % (foam @8.5 s).
+    - readable window before the crest passes the camera at z=0: first
+      readable **5.03 s** -> crest reaches camera **16.00 s** = window
+      **10.97 s** (bar >= 8 s).
+    - baseline `dd8580f` fails these bars (landscape t=0 face 3.52 %,
+      t=6 face 3.97 %; portrait t=4/5/6 foam 0.87/0.91/0.69 %); the
+      refit changes only opener fixture placement/shape constants, not
+      the wave equations, height or follow-on rhythm.
   - inter-set lull 30-55 s (measured 30.07-54.95 s over 8 seeds x 20 min),
     in-set gap 12-18 s (measured 12.00-18.00 s), **no caps**: a tuned wide
     lull (30-90 s) is honoured (`test/opening-wave.test.mjs`). Longest
@@ -218,16 +251,20 @@ with the merge report.
     ~426 random waves).
   - every wave's head breaks inside the player's forward cone (peak anchor
     clamped to the frustum half-width at the wave's break distance; opening
-    head break angle 21.86 deg vs 35.75 deg half-angle).
+    head break angle 16.34 deg vs 35.75 deg half-angle).
   - worst saddle on a wave's crest line 1.83-2.20 % over the whole schedule
     - asserted, not assumed.
 - Gotchas: the spawn-view constants in `src/opening.ts` mirror the prone
-  framing in `src/scene.ts`; the test re-derives them from the scene source
-  so the two cannot drift. "Readable" and "visible" are two different
-  measures - do not swap them when quoting the number. The opening fixture
-  is `setIndex 0` and must be excluded from randomized set statistics;
-  `wavesAt(40)` no longer covers a whole set under the 30-55 s lull, so
-  tests that need a good wave scan `field.schedule()` instead.
+  framing in `src/scene.ts`, and `FORWARD_VIEWS`/`PRONE_FORWARD_PITCH_DOWN`
+  also mirror scene/pose source; the test re-derives them from those files
+  so they cannot drift. Forward coverage denominator is the in-frame grid
+  points only and surface height is clamped at mean sea (max(0, height));
+  do not change masks or grid without re-measuring both orientations.
+  "Readable" and "visible" are two different measures - do not swap them
+  when quoting the number. The opening fixture is `setIndex 0` and must be
+  excluded from randomized set statistics; `wavesAt(40)` no longer covers a
+  whole set under the 30-55 s lull, so tests that need a good wave scan
+  `field.schedule()` instead.
 
 ## Paddle back (manual only)
 - Player: after ride/kick-out, prone paddling back out manually.

@@ -15,6 +15,9 @@
 //      (in-set gap inside [waveGapMin, waveGapMax], lull inside [lullMin,
 //      lullMax], no caps) and the crest profile has NO SADDLE (a dip between
 //      two crests) beyond a small percentage.
+//   5. The opening wave READS AS A RAISED WALL in the actual prone forward
+//      camera in both landscape (844x390) and portrait (390x844), with a
+//      readable window of at least 8 s before its crest passes the camera.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -30,6 +33,9 @@ import {
   waveSpeed,
 } from "../src/wave.ts";
 import {
+  FORWARD_VIEWS,
+  FORWARD_COVERAGE_TARGETS,
+  PRONE_FORWARD_PITCH_DOWN,
   READABLE,
   SPAWN_VIEW,
   SPAWN_VIEW_LANDSCAPE,
@@ -37,11 +43,15 @@ import {
   crestProfile,
   crestSaddles,
   findReadableWave,
+  forwardViewCoverage,
   headBreakDistance,
   inSpawnFrustum,
+  readableWindowBeforeCrestPasses,
   spawnHalfAngle,
   timeToFirstReadableWave,
+  worstForwardChannel,
 } from "../src/opening.ts";
+import { BASE_GAZE_PITCH } from "../src/pose.ts";
 
 /** The acceptance bar: a readable wave within ~8 s of the open. */
 const MAX_FIRST_READABLE_SECONDS = 8;
@@ -113,7 +123,7 @@ test("the readable wave exists from the open: the opening set is already breakin
   );
   // The wave reads on the very first frames: it is already standing and
   // breaking in the forward view when the page opens (the strict "the
-  // shape resolves within 45 m" measure is reached at 4.52 s).
+  // shape resolves within 45 m" measure is reached at 5.03 s).
   const visible = findReadableWave(field, 0.1, SPAWN_VIEW, { rangeM: READABLE.visibleM });
   assert.ok(visible, "no visible wave at t=0.1 s");
   assert.equal(visible.wave.id, first.id, "the opening wave is not the one in view");
@@ -149,6 +159,64 @@ test("the opening is one fixed perfect wave, identical on every seed", () => {
   assert.ok(w0.peelAngle >= 40 - 1e-9 && w0.peelAngle <= 66 + 1e-9, `opening peel ${w0.peelAngle}`);
   // The opening wave arrives without a lull in front of it.
   assert.equal(w0.arrival, OPENING.firstArrival, "no lull in front of the opening wave");
+});
+
+test("the opening wave reads as a raised wall in both prone forward views", () => {
+  for (const seed of SEEDS) {
+    const field = new WaveField(cloneParams(DEFAULT_PARAMS), seed);
+    const opening = field.schedule().find((w) => w.setIndex === 0);
+    assert.ok(opening, `${seed}: opening wave exists`);
+
+    // Landscape 844x390: breaking whitewater and rideable face at the open
+    // and at t = 6 s.
+    for (const t of FORWARD_COVERAGE_TARGETS.landscape.atSeconds) {
+      const c = forwardViewCoverage(field, t, "landscape");
+      assert.ok(
+        c.foamPct >= FORWARD_COVERAGE_TARGETS.landscape.foamPct,
+        `${seed}/landscape @${t}s: foam ${c.foamPct.toFixed(2)}% < ${FORWARD_COVERAGE_TARGETS.landscape.foamPct}%`,
+      );
+      assert.ok(
+        c.facePct >= FORWARD_COVERAGE_TARGETS.landscape.facePct,
+        `${seed}/landscape @${t}s: face ${c.facePct.toFixed(2)}% < ${FORWARD_COVERAGE_TARGETS.landscape.facePct}%`,
+      );
+    }
+
+    // Portrait 390x844: the narrow horizontal frame still sees the breaking
+    // head and face through t = 4..6 s.
+    for (const t of FORWARD_COVERAGE_TARGETS.portrait.atSeconds) {
+      const c = forwardViewCoverage(field, t, "portrait");
+      assert.ok(
+        c.foamPct >= FORWARD_COVERAGE_TARGETS.portrait.foamPct,
+        `${seed}/portrait @${t}s: foam ${c.foamPct.toFixed(2)}% < ${FORWARD_COVERAGE_TARGETS.portrait.foamPct}%`,
+      );
+      assert.ok(
+        c.facePct >= FORWARD_COVERAGE_TARGETS.portrait.facePct,
+        `${seed}/portrait @${t}s: face ${c.facePct.toFixed(2)}% < ${FORWARD_COVERAGE_TARGETS.portrait.facePct}%`,
+      );
+    }
+
+    // Persistence: every t in 0..10 s keeps at least one of face/foam/crest
+    // reading over >= 3% of the forward grid in both orientations.
+    for (const orientation of ["landscape", "portrait"]) {
+      const worst = worstForwardChannel(field, orientation, { dt: 0.1 });
+      assert.ok(
+        worst.pct >= FORWARD_COVERAGE_TARGETS.persistence.maxChannelPct,
+        `${seed}/${orientation}: weakest signal ${worst.pct.toFixed(2)}% (${worst.channel}) at t=${worst.t.toFixed(1)}s`,
+      );
+    }
+
+    // Readable window: readable for >= 8 s before the crest passes the camera.
+    const first = timeToFirstReadableWave(field, { maxSeconds: 120 });
+    assert.equal(first.hit?.wave.id, opening.id, `${seed}: first readable is not the opener`);
+    const win = readableWindowBeforeCrestPasses(field, opening);
+    assert.ok(win.firstReadableSeconds !== null, `${seed}: never readable`);
+    assert.ok(win.firstReadableSeconds <= 8, `${seed}: first readable ${win.firstReadableSeconds.toFixed(2)}s`);
+    assert.ok(win.windowSeconds !== null, `${seed}: no readable window`);
+    assert.ok(
+      win.windowSeconds >= FORWARD_COVERAGE_TARGETS.readableWindowSeconds,
+      `${seed}: readable window ${win.windowSeconds.toFixed(2)}s < ${FORWARD_COVERAGE_TARGETS.readableWindowSeconds}s`,
+    );
+  }
 });
 
 test("the wave head breaks inside the player's forward view", () => {
@@ -261,6 +329,21 @@ test("the spawn view constants still match the player's prone camera", () => {
   // The landscape frustum is the stricter one: a readable wave in landscape
   // reads in portrait too.
   assert.ok(SPAWN_VIEW_PORTRAIT.fovDeg > SPAWN_VIEW_LANDSCAPE.fovDeg, "portrait frustum wider");
+
+  // Forward-view grid orientation and prone pitch must mirror scene.ts and
+  // pose.ts too (prone gaze minus the scene's prone framing lift).
+  const lift = /camPitch -= proneFrame \* ([0-9.]+)/.exec(scene);
+  assert.ok(lift, "could not read the prone framing lift out of scene.ts");
+  assert.equal(FORWARD_VIEWS.landscape.width, 844, "landscape reference width");
+  assert.equal(FORWARD_VIEWS.landscape.height, 390, "landscape reference height");
+  assert.equal(FORWARD_VIEWS.portrait.width, 390, "portrait reference width");
+  assert.equal(FORWARD_VIEWS.portrait.height, 844, "portrait reference height");
+  assert.equal(FORWARD_VIEWS.landscape.fovDeg, SPAWN_VIEW_LANDSCAPE.fovDeg);
+  assert.equal(FORWARD_VIEWS.portrait.fovDeg, SPAWN_VIEW_PORTRAIT.fovDeg);
+  assert.ok(
+    Math.abs(PRONE_FORWARD_PITCH_DOWN - (BASE_GAZE_PITCH - Number(lift[1]))) < 1e-9,
+    "prone forward pitch drifted from pose.ts BASE_GAZE_PITCH minus the scene lift",
+  );
 });
 
 test("the opening policy constants match the wave lifecycle", () => {

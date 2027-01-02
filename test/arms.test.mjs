@@ -81,6 +81,38 @@ test("embedded MakeHuman arm asset is low-poly, valid, and well under 80KB gzip"
   }
 });
 
+test("MakeHuman arm is scaled to the 1.78 m skeleton: upper/fore = HUMAN, hand = HUMAN.handLength", () => {
+  assert.equal(ARM_SCALE, HUMAN.armScale);
+  assert.ok(Math.abs(ARM_SCALE - 1.065) < 1e-12, `armScale ${ARM_SCALE}`);
+  // Rest skeleton: upper arm and forearm match HUMAN's actual scaled values.
+  const lUpper = REST_HEAD(0).distanceTo(REST_HEAD(1));
+  const lFore = REST_HEAD(1).distanceTo(REST_HEAD(2));
+  assert.ok(Math.abs(lUpper - HUMAN.upperArm) < 2e-4, `upper arm ${lUpper.toFixed(5)} vs HUMAN.upperArm ${HUMAN.upperArm.toFixed(5)}`);
+  assert.ok(Math.abs(lFore - HUMAN.foreArm) < 2e-4, `forearm ${lFore.toFixed(5)} vs HUMAN.foreArm ${HUMAN.foreArm.toFixed(5)}`);
+  assert.ok(Math.abs(lUpper + lFore - 0.5898) < 5e-4, `arm length ${(lUpper + lFore).toFixed(4)} vs 0.5898`);
+  assert.ok(Math.abs(lUpper - 0.2777 * 1.065) < 5e-4, "raw MakeHuman upper 0.2777 x 1.065");
+  assert.ok(Math.abs(lFore - 0.2761 * 1.065) < 5e-4, "raw MakeHuman fore 0.2761 x 1.065");
+  // Uniform 1.065 on the MakeHuman hand would give wrist -> middle fingertip
+  // 0.2297 m (21 % over the real 0.19 m hand); HAND_SCALE compresses the hand
+  // about the wrist so the final hand is exactly HUMAN.handLength = 0.19 m.
+  const rawScaledWrist = new THREE.Vector3(ARM_HEADS[6], ARM_HEADS[7], ARM_HEADS[8]).multiplyScalar(ARM_SCALE);
+  const rawScaledTip = new THREE.Vector3(ARM_TAILS[33], ARM_TAILS[34], ARM_TAILS[35]).multiplyScalar(ARM_SCALE);
+  const scaledMakeHumanHand = rawScaledWrist.distanceTo(rawScaledTip);
+  assert.ok(Math.abs(scaledMakeHumanHand - 0.2297) < 3e-4, `scaled MakeHuman hand ${scaledMakeHumanHand.toFixed(4)}`);
+  assert.ok(Math.abs(HAND_SCALE - 0.19 / scaledMakeHumanHand) < 1e-12, `HAND_SCALE ${HAND_SCALE}`);
+  assert.ok(HAND_SCALE > 0.82 && HAND_SCALE < 0.84, `HAND_SCALE ${HAND_SCALE.toFixed(4)}`);
+  const handLen = REST_HEAD(2).distanceTo(REST_TAIL(11));
+  assert.ok(Math.abs(handLen - HUMAN.handLength) < 2e-4, `wrist -> middle fingertip ${handLen.toFixed(4)} vs HUMAN.handLength ${HUMAN.handLength}`);
+  // Every finger bone keeps exact phalanx lengths of the compressed rest mesh.
+  for (let f = 0; f < 5; f++) {
+    for (let j = 0; j < 3; j++) {
+      const bi = 3 + f * 3 + j;
+      const len = REST_HEAD(bi).distanceTo(REST_TAIL(bi));
+      assert.ok(len > 0.012 && len < 0.045, `finger ${f} bone ${j} length ${len.toFixed(4)}`);
+    }
+  }
+});
+
 test("stroke keeps exact bone lengths, connected joints, and clean left/right mirror", () => {
   const { boardGroup, left, right } = makeRigPair();
   const params = new Array(10).fill(0);
@@ -271,7 +303,7 @@ test("prone rest hand lies palm-down on the deck with four readable, relaxed fin
   const toCam = camera.position.clone().sub(right.wristWorld).normalize();
   const dorsalVis = dorsal.dot(toCam);
   // Palm-down rest hand seen from above/behind: the back of the hand faces
-  // the eye obliquely (0.436 measured with the skeleton eye 0.253 m from the
+  // the eye obliquely (0.553 measured with the skeleton eye 0.254 m from the
   // wrist; the old eye was farther back at z -0.04). Under 0.40 means it
   // rolled palm-out or edge-on and reads as a flat blade.
   assert.ok(dorsalVis > 0.40, `dorsal hand barely faces camera (${dorsalVis.toFixed(3)})`);
@@ -340,9 +372,9 @@ test("prone rest hands keep readable digits and outline-safe finger gaps in both
     const depth = camera.position.distanceTo(knuckle);
     const foreshort = (projLen * depth / focalPx) / trueLen;
     // Palm-down hand on the deck ahead: measured with the skeleton eye
-    // (0.25 m from the wrist, 0.60 m from the knuckle) the middle finger
-    // segment projects at foreshortening 0.29 (landscape 21 px, portrait
-    // 9.1 px in a 390 px wide frame at the 126 deg GoPro portrait FOV; the
+    // (0.25 m from the wrist, ~0.6 m from the knuckle) the middle finger
+    // segment projects at foreshortening 0.315 (landscape 23.9 px, portrait
+    // 9.6 px in a 390 px wide frame at the 126 deg GoPro portrait FOV; the
     // old eye was 0.35 m from the hand at 102 deg so the same segment was
     // 1.6x larger). Thresholds: not down the view ray (>0.22) and at least
     // 8 px long so the finger still reads as a digit rather than a dot.
@@ -358,6 +390,10 @@ test("prone rest hands keep readable digits and outline-safe finger gaps in both
       .applyQuaternion(q).normalize();
     const toCam = camera.position.clone().sub(right.wristWorld).normalize();
     const dorsalVis = dorsal.dot(toCam);
+    // Measured 0.553 with the skeleton eye 0.254 m from the wrist (the old
+    // 0.45 floor was tuned to an eye 0.45 m above the deck; the eye moved
+    // nearer the nose so the wrist->eye ray is steeper, which actually
+    // raises back-of-hand visibility). Keep the 0.45 floor.
     assert.ok(
       dorsalVis > 0.45,
       `${c.name}: back of hand edge-on to camera (dorsal ${dorsalVis.toFixed(3)})`,

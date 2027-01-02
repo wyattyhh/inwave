@@ -22,11 +22,13 @@ import { HUMAN, PRONE_BODY, deckSurfaceY, seatedBodyPose, standingBodyPose } fro
 
 // The embedded MakeHuman rest arm was authored for a shorter character
 // (upper 0.2777 m, forearm 0.2761 m, sum 0.5538 m). The authoritative 1.78 m
-// skeleton in body-pose.ts (HUMAN) needs a 0.59 m shoulder->wrist arm
-// (upperArm 0.32 + foreArm 0.27), so every rest-space length is multiplied by
-// HUMAN.armScale = 1.065: upper 0.29575 m, forearm 0.29405 m, sum 0.5898 m.
-// One uniform factor keeps the rest mesh, bone heads/tails, finger bases/tips,
-// palm centre and cuff plane in the same space. The outline width stays an
+// skeleton in body-pose.ts (HUMAN) uses the scaled MakeHuman arm as its real
+// arm: upperArm 0.2777 x 1.065 = 0.2957505 m, foreArm 0.2761 x 1.065 =
+// 0.2940465 m, sum 0.589797 m. Every rest-space arm length is multiplied by
+// HUMAN.armScale = 1.065. The MakeHuman hand itself is oversized (scaled
+// wrist -> middle fingertip 0.2297 m vs the real 0.19 m hand = HUMAN.handLength),
+// so the hand bones and hand-weighted vertices get one extra wrist-pivot
+// compression HAND_SCALE = 0.8271 (see getAsset). The outline width stays an
 // absolute 2.2 mm post-skinning offset (a drawn line, not anatomy).
 export const ARM_SCALE = HUMAN.armScale;
 
@@ -482,22 +484,20 @@ const ARM_KEYS: readonly (readonly number[])[] = [
 
 // Prone rest (A-deck, 1.78 m skeleton): the hands rest palm-down on the deck
 // beside the rails, flanking the rolled-back deck wordmark, fingers pointing
-// forward with a gentle outboard yaw. The authoritative skeleton's default
-// handRest (x 0.20, z -0.84) is NOT usable as-is: at that target the hands sit
+// forward with a gentle outboard yaw. The skeleton's default handRest
+// (x 0.20, z -0.80) is NOT usable as-is: at that target the hands sit
 // squarely on the deck wordmark volume (|x| <= 0.204, z -0.875..-0.767) and
-// the fingertips drop through the rising nose deck. With the new eye anchor at
-// (0, 0.4251, -0.5187) the shoulders sit at z -0.377, so a 74..90 % reach on
-// the deck can only land at z <= ~-0.80 where the deck is at the logo/flank.
+// the fingertips drop through the rising nose deck. With the GoPro eye anchor
+// at (0, 0.4430, -0.4758) the shoulders sit at z -0.337 and the deck ahead is
+// at the logo/flank, so a 74..90 % reach can only land flanking the wordmark.
 // Chosen wrist target: x 0.276, z -0.835, 0.060 m above the local deck
-// surface (y = 0.1754): with the raised skeleton shoulder
-// (0.18, 0.2757, -0.3371) shoulder->wrist = 0.520 m = 88.2 % of the 0.5898 m
-// arm, elbow interior ~124 deg; with the earlier shoulder z -0.377 it is
-// 81.4 % / ~109 deg, so the target is natural across the skeleton lane's
-// prone height raise (it adapts through PRONE_BODY / pose anchors only in
-// reach, never colliding). The 0.31 rad outboard yaw keeps the whole hand
-// (incl. 2.2 mm contour) ~42 mm outboard of the wordmark panel edge while the
+// surface (y = 0.1765): with the merged skeleton shoulder
+// (0.18, 0.2757, -0.3371) shoulder->wrist = 0.517 m = 87.6 % of the 0.5898 m
+// arm, elbow interior 122.3 deg; with the earlier shoulder z -0.377 it was
+// 80.6 % / ~108 deg. The 0.31 rad outboard yaw keeps the whole hand
+// (incl. 2.2 mm contour) ~44 mm outboard of the wordmark panel edge while the
 // fingertips follow the narrowing nose rail without touching the hull
-// (outline hull clearance ~19 mm; hand compressed to the 0.19 m
+// (outline hull clearance 16-18 mm; hand compressed to the 0.19 m
 // HUMAN.handLength).
 // Channels: [wx, wz, wa, poleAzDeg, poleElDeg, wristFlex, yawOut, roll, mcpCurl, pipCurl]
 const PRONE_REST_HAND = {
@@ -559,9 +559,9 @@ const REST_VALUES = [
 // the seated shoulder height (shoulderY - 0.470) so the skeleton lane's seat
 // raise keeps the same arm shape: reach 0.505 m = 85.7 % of the 0.5898 m arm,
 // elbow 117.9 deg. Pole 90 deg / 25 deg lifts the elbow outboard so the
-// upper-arm sleeve root clears the torso side. Clearances (new seated body):
-// torso (sleeve root) 11.2 mm, hull 105 mm / outline 104 mm, all leg volumes
-// clear, eye 0.33 m.
+// upper-arm sleeve root clears the torso side. Clearances (merged seated
+// body, turnRate 0.3 sweep): torso (sleeve root) 7.0 mm (11.2 mm centered),
+// hull 100 mm / outline 99 mm, all leg volumes clear, eye 0.32 m.
 // Channels: [wx, wz, wa, poleAzDeg, poleElDeg, wristFlex, yawOut, roll, mcpCurl, pipCurl]
 const SEATED_ARM_SHOULDER_Y = seatedBodyPose(false, 0).shoulderY;
 const SIT_ARM_VALUES = [0.360, -0.070, SEATED_ARM_SHOULDER_Y - 0.470, 90.0, 25.0, 0.32, 1.35, 0.70, 0.22, 0.22];
@@ -575,8 +575,9 @@ const SIT_ARM_VALUES = [0.360, -0.070, SEATED_ARM_SHOULDER_Y - 0.470, 90.0, 25.0
 // the hip joint line and 0.15 m ahead of it, hands relaxed with a soft curl
 // and arms slightly abducted for balance. Shoulder->wrist 0.471 m = 79.8 %,
 // elbow 105.9 deg. Elbow pole 70 deg / 10 deg lifts the elbows outboard so
-// the upper-arm sleeve root clears the torso side by 10.5 mm (skeleton eye
-// 0.34 m away). Both shoulders/hands sit behind the eye plane in z, so
+// the upper-arm sleeve root clears the torso side by 8.5 mm with the 0.3
+// turn-rate sweep (10.5 mm centered; skeleton eye 0.32 m away). Both
+// shoulders/hands sit behind the eye plane in z, so
 // looking forward at the wave shows no arm lobes; looking down, the forearms
 // enter from the bottom corners. Clear of the hull/deck by > 0.6 m and all
 // leg volumes by > 0.1 m.
@@ -588,7 +589,6 @@ const STAND_ARM_VALUES = [0.360, -0.240, 0.670, 70.0, 10.0, -0.04, 0.15, -0.02, 
 // right-side values (the left arm mirrors them): the wrist rises above the
 // rail, the elbow lifts out and up, and the palm opens.
 const WAVE_ARM_VALUES = [0.215, -0.40, 0.50, 30.0, 28.0, -0.06, 0.26, -0.12, 0.03, 0.05];
-export const __probeTuning = { rest: REST_VALUES, sit: SIT_ARM_VALUES, stand: STAND_ARM_VALUES, wave: WAVE_ARM_VALUES };
 // The waving hand traces a small ellipse (metres): sideways sweep and lift.
 const WAVE_SWING_X = 0.055;
 const WAVE_SWING_Y = 0.045;
@@ -736,15 +736,15 @@ function computeCanonicalBoneMatrices(
   const mcp = paramsArr[8]!;
   const pip = paramsArr[9]!;
 
-  // Prone (A-deck): shoulder roots sit anatomically BEHIND and below the head
-  // camera (toward the tail, z = +0.11 > eyeZ + 0.06 in both portrait and
-  // landscape), ~0.07 m above the deck and 0.195 m either side of the
-  // centreline. With the hands resting on the deck ahead (wrist z = -0.38)
-  // the shoulder->wrist distance is 0.49 m (88.6% of arm length, elbow
-  // interior ~125 deg): elbows stay bent out over the rails, behind and below
-  // the frame, so only the forearms and hands enter from the bottom corners.
-  // Sitting: shoulders at the chest top under the head camera so the upper
-  // arms and forearms enter the frame from the bottom corners.
+  // Prone (A-deck, merged 1.78 m skeleton): shoulder roots sit behind the
+  // nose eye (z -0.337 vs eye z -0.476), 0.177 m above the deck and 0.18 m
+  // either side of the centreline. With the resting hands flanking the nose
+  // rail (wrist x 0.276, z -0.835, deck + 0.060) the shoulder->wrist distance
+  // is 0.517 m (87.6 % of the 0.5898 m arm, elbow interior 122.3 deg): the
+  // elbows stay bent outboard, behind and below the eye, so only the forearms
+  // and hands enter the GoPro frame from the lower outer corners.
+  // Sitting: shoulders rise with the seat (y 0.731) over the rails; the arm
+  // root follows smoothstep(sit) to match the rendered torso.
   const sitS = THREE.MathUtils.clamp(sit, 0, 1);
   const standS = THREE.MathUtils.smoothstep(popUp, 0.12, 0.62);
   // Seated hands drape over the rails with their own explicit grip shaping
@@ -812,12 +812,15 @@ function computeCanonicalBoneMatrices(
   );
   // Elbow pole clearance during sit/pop transitions: while the torso rises,
   // a stroke-recovery elbow (pole up-forward) would swing the upper-arm
-  // sleeve root through the chest wall. Ease the pole outboard on a smooth
-  // arc that is 0 at prone/sit/stand endpoints, so the elbow stays beside
-  // the torso throughout the transition.
-  const poleArc = Math.max(4 * sitS * (1 - sitS) * (1 - standS), 4 * standS * (1 - standS));
+  // sleeve root through the chest wall; during pop-up the rising knees/shins
+  // pass beside the hips. Ease the pole outboard on a smooth arc that is 0 at
+  // prone/sit/stand endpoints (pop arc: outboard + up to clear the lifting
+  // legs; sit arc: outboard + slightly down to stay beside the torso).
+  const sitPoleArc = 4 * sitS * (1 - sitS) * (1 - standS);
+  const popPoleArc = 4 * standS * (1 - standS);
+  const poleArc = Math.max(sitPoleArc, popPoleArc);
   vPole.x += poleArc * 0.55;
-  vPole.y -= poleArc * 0.10;
+  vPole.y += popPoleArc * 0.25 - poleArc * 0.10;
 
   const maxReach = L_UPPER + L_FORE - 0.012;
   const sw = vTmp.copy(vW).sub(vS);

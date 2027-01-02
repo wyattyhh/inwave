@@ -5,20 +5,20 @@
 // the renderer, the arms solver and the geometry regression tests read the
 // exact same numbers. No DOM or Three.js imports.
 //
-// The rig has three canonical poses that share one set of limb lengths and
-// one set of foot geometry:
-//   prone  - arms only, body flat on the deck (no rendered torso)
-//   seated - hips low on the deck, low knees, shins/feet hanging outside the
-//            rails into the water, hands on the rails
-//   stand  - surf crouch, both feet planted on the deck, arms up (the torso
-//            numbers remain shoulder-root anchors only and are never rendered)
+// One authoritative skeleton (HUMAN, 1.78 m upright) owns every pose:
+//   prone  - full body lying on the deck, chest/hips down, head lifted to
+//            look forward, arms reaching to hand rest targets beside the rails
+//   seated - hips low on the deck, real-length thighs forward to low knees,
+//            shins/feet hanging outboard into the water
+//   stand  - athletic surf crouch, staggered feet planted on the deck
 //
-// Seated and standing are defined as complete skeletons (hip -> knee -> ankle
-// -> foot solved with the same thigh/shin lengths), so the two states cannot
-// drift apart into mismatched anchors.
+// Every pose returns a FullBodyPose solved from the same real segment lengths
+// (HUMAN). The first-person camera eye is a pose output (eye = headCenter +
+// head offsets), never an independent tuned camera constant. Legacy scalar
+// fields (seated shoulderX/Y/Z, standing shoulders, TorsoPose, ...) are kept
+// as compatibility views of the same skeleton.
 
 import { BOARD_DIMS } from "./board-physics.ts";
-import { RIDE_CAMERA } from "./params.ts";
 
 export interface Vec3Like {
   x: number;
@@ -148,17 +148,75 @@ export function boardRailHalfWidth(z: number): number {
  */
 export const CALM_WATERLINE_Y = -0.055;
 
-/** Shared limb and foot dimensions (metres in board-local space). */
+/**
+ * Fixed real human dimensions (metres), upright barefoot, 1.78 m tall.
+ * Upright chain: ankleHeight (sole -> ankle) + shin + thigh = 0.955 to the
+ * hip joint line; + torsoLength = 1.465 to the shoulder joint line; +
+ * neckLength + headHeight = 1.78 to the head top. Upright eye height =
+ * ankleHeight + shin + thigh + torsoLength + neckLength + headCenterFromBottom
+ * = 1.66. This is the single source of truth for every pose and mesh.
+ */
+export const HUMAN = {
+  height: 1.78,
+  ankleHeight: 0.075,
+  shin: 0.43,
+  thigh: 0.45, // sole -> hip joint = 0.955
+  torsoLength: 0.51, // hip joint line -> shoulder joint line
+  neckLength: 0.085,
+  headHeight: 0.23, // shoulder line -> head top = 0.315; total 1.78
+  eyeHeight: 1.66, // upright eye height (head center 1.66, eye at center height)
+  headWidth: 0.155,
+  headDepth: 0.195,
+  headCenterFromBottom: 0.11,
+  shoulderJointWidth: 0.36,
+  shoulderOuterWidth: 0.42,
+  chestWidth: 0.34,
+  chestDepth: 0.23,
+  waistWidth: 0.29,
+  waistDepth: 0.19,
+  hipJointWidth: 0.18,
+  hipOuterWidth: 0.35,
+  upperArm: 0.32,
+  foreArm: 0.27, // shoulder -> wrist = 0.59
+  handLength: 0.19,
+  /** Existing MakeHuman arm mesh (upper 0.2777, fore 0.2761) -> 0.5898 m. */
+  armScale: 1.065,
+  footLength: 0.265,
+  footWidth: 0.095,
+} as const;
+
+/**
+ * Eye position inside the head, in head-local axes (headForward, headUp).
+ * Forward 0.085 m of the head center sits near the face plane (headDepth
+ * 0.195); vertical offset 0 keeps the upright eye at eyeHeight 1.66.
+ */
+export const EYE_OFFSET = {
+  forward: 0.085,
+  up: 0,
+} as const;
+
+/** Waist center position along the hip-joint -> shoulder-joint line. */
+const WAIST_FRACTION = 0.36;
+
+/**
+ * Shared limb and foot dimensions (metres in board-local space). Limb lengths
+ * come straight from HUMAN. Foot geometry assumptions: the existing extruded
+ * foot mesh spans 0.27 m at footScale 0.86 (real 0.265), its sole sits 0.094 *
+ * footScale below the mesh origin, and its origin is placed footForward 0.07
+ * m ahead of the ankle so the ankle sits ~26% back from the toes (heel 0.066 m
+ * behind the ankle, toe tip 0.204 m ahead). footAnkleY is the ankle joint
+ * height above the mesh origin: ankleHeight - soleLift (0.004) + footSoleOffset.
+ */
 export const BODY_LIMBS = {
-  thigh: 0.34,
-  shin: 0.34,
+  thigh: HUMAN.thigh,
+  shin: HUMAN.shin,
   footScale: 0.86,
   /** Bottom of the extruded foot geometry at footScale (sole offset). */
   footSoleOffset: 0.094 * 0.86,
   /** Foot geometry origin sits this far forward (-z) of the ankle. */
-  footForward: 0.14,
-  /** Ankle offset above the foot mesh origin in standing placement (metres). */
-  footAnkleY: 0.085 - 0.004 + 0.094 * 0.86,
+  footForward: 0.07,
+  /** Ankle offset above the foot mesh origin (metres). */
+  footAnkleY: HUMAN.ankleHeight - 0.004 + 0.094 * 0.86,
   /** Slimmer shin radii: seated shins pass outside the rail for clearance. */
   shinRadiusKnee: 0.034,
   shinRadiusAnkle: 0.024,
@@ -205,50 +263,78 @@ export function boardClearance(p: Vec3Like): number {
   return Math.max(side, above);
 }
 
-/**
- * Canonical prone first-person arm skeleton (A-deck).
- *
- * Board frame: x right, y up, z tail-positive (nose toward -z). The prone eye
- * sits at y = 0.450, z = +0.04 portrait / -0.04 landscape, so the shoulder
- * roots MUST sit toward the tail (larger z) of the eye - this is an anatomical
- * ordering constraint, not a framing preference. From there the 0.55 m arm
- * bends naturally (~125 deg elbow interior) to hands resting palm-down on the
- * deck ahead near the rails; the forearms enter from the bottom corners while
- * the upper arms stay behind/below the camera. `arms.ts` reads these anchors
- * directly so the rendered rig and the acceptance tests share one source.
- */
-export const PRONE_BODY = {
-  shoulder: { x: 0.195, y: 0.172, z: 0.110 },
-  /** Hand rest on the deck: wrist x/z board-local, `aboveDeck` over the local deck surface. */
-  handRest: { x: 0.190, z: -0.380, aboveDeck: 0.046 },
-  /** IK pole for the prone rest elbow (outboard / level, behind the frame). */
-  poleAzDeg: 86.0,
-  poleElDeg: -2.0,
-  /** Natural prone hand: neutral wrist, palm down, gentle relaxed finger curl. */
-  rest: {
-    wristFlex: 0.055,
-    yawOut: 0.04,
-    roll: 0.0,
-    mcpCurl: 0.04,
-    pipCurl: 0.08,
-  },
-} as const;
+// --- Small vector helpers (pure, allocation-only; no Three.js) ---------------
+
+function vAdd(a: Vec3Like, b: Vec3Like): Vec3Like {
+  return { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z };
+}
+
+function vSub(a: Vec3Like, b: Vec3Like): Vec3Like {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+}
+
+function vScale(a: Vec3Like, s: number): Vec3Like {
+  return { x: a.x * s, y: a.y * s, z: a.z * s };
+}
+
+function vDot(a: Vec3Like, b: Vec3Like): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function vCross(a: Vec3Like, b: Vec3Like): Vec3Like {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  };
+}
+
+function vLen(a: Vec3Like): number {
+  return Math.hypot(a.x, a.y, a.z);
+}
+
+function vNorm(a: Vec3Like): Vec3Like {
+  const l = vLen(a) || 1;
+  return { x: a.x / l, y: a.y / l, z: a.z / l };
+}
+
+/** Unit component of `a` perpendicular to unit `axis` (falls back if parallel). */
+function vOrtho(a: Vec3Like, axis: Vec3Like): Vec3Like {
+  const d = vDot(a, axis);
+  const p = vSub(a, vScale(axis, d));
+  if (vLen(p) < 1e-6) {
+    const alt = Math.abs(axis.y) < 0.9 ? { x: 0, y: 1, z: 0 } : { x: 0, y: 0, z: -1 };
+    return vNorm(vSub(alt, vScale(axis, vDot(alt, axis))));
+  }
+  return vNorm(p);
+}
+
+/** Orthonormal body frame from a spine direction: (up, right, forward). */
+function bodyFrame(torsoRightHint: Vec3Like, spineUpIn: Vec3Like): {
+  spineUp: Vec3Like;
+  torsoRight: Vec3Like;
+  torsoForward: Vec3Like;
+} {
+  const spineUp = vNorm(spineUpIn);
+  // torsoRight must be perpendicular to spineUp; keep the hint's sign.
+  const torsoRight = vOrtho(torsoRightHint, spineUp);
+  // Chest-facing normal: upright (spineUp +y) -> -z; leaning forward tilts it
+  // down-forward, matching rotation.x = atan2(spineUp.z, spineUp.y).
+  const torsoForward = vNorm(vCross(spineUp, torsoRight));
+  return { spineUp, torsoRight, torsoForward };
+}
 
 /**
- * Torso capsule anchor dimensions (before per-pose mesh scale). Originally
- * sized for a rendered capsule; the torso mesh is gone and these numbers now
- * exist ONLY to derive invisible shoulder-root anchors (torsoShoulder) so arm
- * roots keep their body-relative placement without drawing a torso in any
- * state.
+ * Deprecated capsule dimensions, kept only so torsoSurfacePoint/torsoShoulder
+ * still resolve for legacy callers. Poses no longer derive shoulders from it:
+ * shoulders come from the authoritative skeleton (spineTop +- shoulder width).
  */
 export const TORSO_CAPSULE = {
   radius: 0.145,
   length: 0.26,
   xScale: 1.12,
   zScale: 0.72,
-  /** Half height of the capsule geometry along local Y. */
   halfHeight: 0.13 + 0.145,
-  /** Local surface point (before mesh scale) where an arm shoulder attaches. */
   shoulderLocalX: 0.145 * 1.12 * 0.95,
   shoulderLocalY: 0.13,
 } as const;
@@ -271,6 +357,122 @@ export interface LegAnchors {
   footYaw: number;
   /** Foot mesh rotation.x: 0 = flat deck stance, negative = toes down underwater. */
   footPitch: number;
+}
+
+/**
+ * Authoritative full-body skeleton output in board-local metres (x right,
+ * y up, z tail-positive). Segment lengths are exactly the HUMAN dimensions
+ * and every chain is connected: spineBase -> spineTop (torsoLength),
+ * spineTop == neckBase -> neckTop (neckLength), neckTop -> headCenter
+ * (headCenterFromBottom), eye = headCenter + headForward * EYE_OFFSET.forward
+ * + headUp * EYE_OFFSET.up.
+ */
+export interface FullBodyPose {
+  /** Eye midpoint = first-person camera anchor. */
+  eye: Vec3Like;
+  headCenter: Vec3Like;
+  headUp: Vec3Like;
+  headForward: Vec3Like;
+  neckBase: Vec3Like;
+  neckTop: Vec3Like;
+  /** Pelvis / hip-joint-line center. */
+  spineBase: Vec3Like;
+  /** Waist center. */
+  spineMid: Vec3Like;
+  /** Shoulder-line center / chest top. */
+  spineTop: Vec3Like;
+  spineUp: Vec3Like;
+  /** Unit across shoulders (left -> right). */
+  torsoRight: Vec3Like;
+  /** Unit chest facing normal. */
+  torsoForward: Vec3Like;
+  shoulders: { left: Vec3Like; right: Vec3Like };
+  hips: { left: Vec3Like; right: Vec3Like };
+  legs: { left: LegAnchors; right: LegAnchors };
+  /** Legacy torso view derived from the same skeleton (spineMid + rotX). */
+  torso: TorsoPose;
+  eyeY: number;
+  eyeZ: number;
+  framingPitch: number;
+  fovWiden: number;
+  footScale: number;
+  footSoleOffset: number;
+}
+
+interface FullBodyInput {
+  spineBase: Vec3Like;
+  spineUp: Vec3Like;
+  torsoRight?: Vec3Like;
+  neckDir: Vec3Like;
+  headUp: Vec3Like;
+  headForward: Vec3Like;
+  legs: { left: LegAnchors; right: LegAnchors };
+  framingPitch: number;
+  fovWiden: number;
+}
+
+/** Solve the one full skeleton from a spine/neck/head frame and leg chains. */
+function buildFullBody(input: FullBodyInput): FullBodyPose {
+  const { spineUp, torsoRight, torsoForward } = bodyFrame(
+    input.torsoRight ?? { x: 1, y: 0, z: 0 },
+    input.spineUp,
+  );
+  const spineBase = input.spineBase;
+  const spineMid = vAdd(spineBase, vScale(spineUp, HUMAN.torsoLength * WAIST_FRACTION));
+  const spineTop = vAdd(spineBase, vScale(spineUp, HUMAN.torsoLength));
+  const neckBase = { x: spineTop.x, y: spineTop.y, z: spineTop.z };
+  const neckDir = vNorm(input.neckDir);
+  const neckTop = vAdd(neckBase, vScale(neckDir, HUMAN.neckLength));
+  const headUp = vNorm(input.headUp);
+  const headForward = vOrtho(input.headForward, headUp);
+  const headCenter = vAdd(neckTop, vScale(headUp, HUMAN.headCenterFromBottom));
+  const eye = vAdd(
+    vAdd(headCenter, vScale(headForward, EYE_OFFSET.forward)),
+    vScale(headUp, EYE_OFFSET.up),
+  );
+  const halfShoulder = HUMAN.shoulderJointWidth / 2;
+  const shoulders = {
+    left: vAdd(spineTop, vScale(torsoRight, -halfShoulder)),
+    right: vAdd(spineTop, vScale(torsoRight, halfShoulder)),
+  };
+  const hips = {
+    left: input.legs.left.hip,
+    right: input.legs.right.hip,
+  };
+  // Legacy torso view: mid-torso center + rotation.x that maps local +Y onto
+  // spineUp in the yz-plane (scale = 1, real dimensions live on the skeleton).
+  const torso: TorsoPose = {
+    y: spineMid.y,
+    z: spineMid.z,
+    rotX: Math.atan2(spineUp.z, spineUp.y),
+    scaleX: 1,
+    scaleY: 1,
+    scaleZ: 1,
+  };
+  return {
+    eye,
+    headCenter,
+    headUp,
+    headForward,
+    neckBase,
+    neckTop,
+    spineBase,
+    spineMid,
+    spineTop,
+    spineUp,
+    torsoRight,
+    torsoForward,
+    shoulders,
+    hips,
+    legs: input.legs,
+    torso,
+    eyeY: eye.y,
+    eyeZ: eye.z,
+    framingPitch: input.framingPitch,
+    fovWiden: input.fovWiden,
+    footScale: BODY_LIMBS.footScale,
+    footSoleOffset: BODY_LIMBS.footSoleOffset,
+  };
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -330,8 +532,8 @@ export function solveKnee(
 }
 
 /**
- * Surface point of the (never rendered) torso anchor for a pose, given local
- * capsule coordinates. Used only to bind arm shoulder roots.
+ * Surface point of the deprecated torso capsule for a TorsoPose. Kept for
+ * legacy callers only; authoritative poses read shoulders from the skeleton.
  */
 export function torsoSurfacePoint(torso: TorsoPose, local: Vec3Like): Vec3Like {
   const x = local.x * torso.scaleX;
@@ -347,6 +549,7 @@ export function torsoSurfacePoint(torso: TorsoPose, local: Vec3Like): Vec3Like {
   };
 }
 
+/** Deprecated capsule shoulder anchor; poses use FullBodyPose.shoulders. */
 export function torsoShoulder(torso: TorsoPose, side: number): Vec3Like {
   return torsoSurfacePoint(torso, {
     x: side * TORSO_CAPSULE.shoulderLocalX,
@@ -355,18 +558,53 @@ export function torsoShoulder(torso: TorsoPose, side: number): Vec3Like {
   });
 }
 
-export interface SeatedBodyPose {
+// --- Seated pose -------------------------------------------------------------
+
+const SEATED = {
+  hipZ: 0.06,
+  /** Hip-joint line above the deck when sitting on the deck. */
+  hipSeatLift: 0.075,
+  ankleX: 0.50,
+  ankleY: -0.16,
+  ankleZ: -0.32,
+  footYaw: 0.18,
+  footPitch: BODY_LIMBS.seatedFootPitch,
+  torsoLean: 0.18,
+  neckLean: 0.12,
+  headLean: 0.12,
+} as const;
+
+function seatedLeg(side: number): LegAnchors {
+  const hip = {
+    x: (side * HUMAN.hipJointWidth) / 2,
+    y: deckSurfaceY(SEATED.hipZ) + SEATED.hipSeatLift,
+    z: SEATED.hipZ,
+  };
+  const ankle = { x: SEATED.ankleX * side, y: SEATED.ankleY, z: SEATED.ankleZ };
+  const knee = solveKnee(
+    hip,
+    ankle,
+    HUMAN.thigh,
+    HUMAN.shin,
+    { x: 0.25 * side, y: 0.85, z: -0.45 },
+  );
+  const footYaw = -SEATED.footYaw * side;
+  const foot = footOriginForAnkle(ankle, SEATED.footPitch, footYaw, BODY_LIMBS.footScale);
+  return { hip, knee, ankle, foot, footYaw, footPitch: SEATED.footPitch };
+}
+
+export interface SeatedBodyPose extends FullBodyPose {
+  /** Legacy scalar views of legs.right (positive magnitudes, mirrored by side). */
   hipX: number; hipY: number; hipZ: number;
   kneeX: number; kneeY: number; kneeZ: number;
   ankleX: number; ankleY: number; ankleZ: number;
   footX: number; footY: number; footZ: number; footYaw: number; footPitch: number; footScale: number;
   torsoY: number; torsoZ: number; torsoRotX: number;
   torsoScaleX: number; torsoScaleY: number; torsoScaleZ: number;
+  /** Right shoulder-joint magnitude/view (arms.ts legacy input). */
   shoulderX: number; shoulderY: number; shoulderZ: number;
-  eyeY: number; eyeZ: number; framingPitch: number; fovWiden: number;
   /** Bottom of the extruded foot geometry at footScale (sole offset). */
   footSoleOffset: number;
-  torso: TorsoPose;
 }
 
 /**
@@ -374,159 +612,125 @@ export interface SeatedBodyPose {
  * (pitch included) as the body, so the pose itself stays fixed relative to
  * the board at every pitch.
  *
- * Layout: hips low on the deck (deck + 0.075), thighs nearly flat on the
- * deck, low knees just above the hips near the rails (x ~0.276, z ~-0.224),
- * shins angling down and outboard past the rails into the water, ankles
- * below the calm waterline, feet hanging toes-down fully submerged. Hands
- * rest on the rail edges beside the hips/knees. The torso numbers are
- * invisible shoulder-root anchors only: never rendered.
+ * Layout: hip joints low on the deck (deck + 0.075), real-length thighs
+ * (0.45) forward and outboard to low knees (x ~0.38, ~0.15 above deck), shins
+ * (0.43) angling down/outboard past the rails into the water, ankles below
+ * the calm waterline (-0.16) and well outboard (x 0.50); feet hang toes-down
+ * fully submerged. Spine rises 0.51 m leaning 0.18 rad forward, neck and head
+ * continue it; the eye is the skeleton eye (no independent camera constant).
  */
 export function seatedBodyPose(_portrait: boolean, _boardPitch = 0): SeatedBodyPose {
-  const footScale = BODY_LIMBS.footScale;
-  const footSoleOffset = BODY_LIMBS.footSoleOffset;
-  const hipX = 0.08;
-  const hipZ = 0.05;
-  const hipY = deckSurfaceY(hipZ) + 0.075;
-  // Ankles below the calm waterline and well outside the rail. Exact
-  // thigh = shin = 0.34 with the knee as low/inboard as a non-penetrating
-  // calf allows: the solved knee sits ~0.046 m above the hip near the rail
-  // (x ~0.276, z ~-0.224). Moving the knee to x 0.22-0.24 would push the
-  // straight shin through the rail top corner because the limb lengths are
-  // fixed and the shin has real thickness, so the geometric optimum is used.
-  const ankleX = 0.45;
-  const ankleY = -0.07;
-  const ankleZ = -0.26;
-  const footYaw = -0.18;
-  const footPitch = BODY_LIMBS.seatedFootPitch;
-  const knee = solveKnee(
-    { x: hipX, y: hipY, z: hipZ },
-    { x: ankleX, y: ankleY, z: ankleZ },
-    BODY_LIMBS.thigh,
-    BODY_LIMBS.shin,
-    { x: 0.051, y: 0.813, z: -0.579 },
-  );
-  const foot = footOriginForAnkle(
-    { x: ankleX, y: ankleY, z: ankleZ },
-    footPitch,
-    footYaw,
-    footScale,
-  );
-  const torso: TorsoPose = {
-    y: 0.405,
-    z: 0.075,
-    rotX: -0.30,
-    scaleX: 0.92,
-    scaleY: 0.78,
-    scaleZ: 0.88,
-  };
-  const shoulder = torsoShoulder(torso, 1);
-  return {
-    hipX, hipY, hipZ,
-    kneeX: Math.abs(knee.x), kneeY: knee.y, kneeZ: knee.z,
-    ankleX, ankleY, ankleZ,
-    footX: Math.abs(foot.x), footY: foot.y, footZ: foot.z,
-    footYaw, footPitch, footScale, footSoleOffset,
-    torsoY: torso.y, torsoZ: torso.z, torsoRotX: torso.rotX,
-    torsoScaleX: torso.scaleX, torsoScaleY: torso.scaleY, torsoScaleZ: torso.scaleZ,
-    shoulderX: Math.abs(shoulder.x), shoulderY: shoulder.y, shoulderZ: shoulder.z,
-    // Eye above the low seated shoulders, set back from the knees so the low
-    // thighs/knees, rail hands and the submerged calves read below the horizon
-    // in both portrait and landscape (horizon stays in frame with the
-    // framing pitch below the vertical half-FOV).
-    eyeY: 0.90,
-    eyeZ: 0.48,
+  const left = seatedLeg(-1);
+  const right = seatedLeg(1);
+  const hipY = right.hip.y;
+  const hipZ = SEATED.hipZ;
+  const spineBase = { x: 0, y: hipY, z: hipZ };
+  const spineUp = { x: 0, y: Math.cos(SEATED.torsoLean), z: -Math.sin(SEATED.torsoLean) };
+  const neckDir = { x: 0, y: Math.cos(SEATED.neckLean), z: -Math.sin(SEATED.neckLean) };
+  const headUp = { x: 0, y: Math.cos(SEATED.headLean), z: -Math.sin(SEATED.headLean) };
+  const headForward = { x: 0, y: -Math.sin(SEATED.headLean), z: -Math.cos(SEATED.headLean) };
+  const full = buildFullBody({
+    spineBase,
+    spineUp,
+    neckDir,
+    headUp,
+    headForward,
+    legs: { left, right },
+    // Eye above the low seated shoulders; low thighs/knees, rail hands and
+    // submerged calves read below the horizon in portrait and landscape.
     framingPitch: 0.22,
     fovWiden: 10,
-    torso,
+  });
+  const torso = full.torso;
+  return {
+    ...full,
+    hipX: Math.abs(right.hip.x), hipY, hipZ,
+    kneeX: Math.abs(right.knee.x), kneeY: right.knee.y, kneeZ: right.knee.z,
+    ankleX: SEATED.ankleX, ankleY: SEATED.ankleY, ankleZ: SEATED.ankleZ,
+    footX: Math.abs(right.foot.x), footY: right.foot.y, footZ: right.foot.z,
+    footYaw: right.footYaw, footPitch: right.footPitch,
+    torsoY: torso.y, torsoZ: torso.z, torsoRotX: torso.rotX,
+    torsoScaleX: torso.scaleX, torsoScaleY: torso.scaleY, torsoScaleZ: torso.scaleZ,
+    shoulderX: Math.abs(full.shoulders.right.x),
+    shoulderY: full.shoulders.right.y,
+    shoulderZ: full.shoulders.right.z,
   };
 }
 
 export function seatedLegAnchors(pose: SeatedBodyPose, side: number): LegAnchors {
-  return {
-    hip: { x: pose.hipX * side, y: pose.hipY, z: pose.hipZ },
-    knee: { x: pose.kneeX * side, y: pose.kneeY, z: pose.kneeZ },
-    ankle: { x: pose.ankleX * side, y: pose.ankleY, z: pose.ankleZ },
-    foot: { x: pose.footX * side, y: pose.footY, z: pose.footZ },
-    footYaw: pose.footYaw * side,
-    footPitch: pose.footPitch,
-  };
+  return side < 0 ? pose.legs.left : pose.legs.right;
 }
 
-export interface StandingBodyPose {
-  legs: { left: LegAnchors; right: LegAnchors };
-  torso: TorsoPose;
-  shoulders: { left: Vec3Like; right: Vec3Like };
-  eyeY: number;
-  eyeZ: number;
-  footScale: number;
-  footSoleOffset: number;
-  framingPitch: number;
+// --- Standing pose -----------------------------------------------------------
+
+const STANDING = {
+  hipZ: -0.02,
+  /** Hip-joint line above the deck in the athletic crouch. */
+  hipHeight: 0.68,
+  torsoLean: 0.46,
+  neckLean: 0.10,
+  headLean: 0.12,
+  /** Front (left) foot forward toward the nose; back (right) near the tail. */
+  frontAnkleX: 0.115,
+  frontAnkleZ: -0.29,
+  backAnkleX: 0.115,
+  backAnkleZ: 0.17,
+  footYaw: 0.26,
+  kneeOut: 0.22,
+} as const;
+
+function standingLeg(side: number, ankleX: number, ankleZ: number, hipY: number): LegAnchors {
+  const ankle = {
+    x: ankleX * side,
+    y: deckSurfaceY(ankleZ) + HUMAN.ankleHeight,
+    z: ankleZ,
+  };
+  const hip = {
+    x: (side * HUMAN.hipJointWidth) / 2,
+    y: hipY,
+    z: STANDING.hipZ,
+  };
+  const knee = solveKnee(
+    hip,
+    ankle,
+    HUMAN.thigh,
+    HUMAN.shin,
+    { x: STANDING.kneeOut * side, y: 0.05, z: -1 },
+  );
+  const footYaw = -STANDING.footYaw * side;
+  // footPitch 0 + footAnkleY place the sole 4 mm above the local deck.
+  const foot = footOriginForAnkle(ankle, 0, footYaw, BODY_LIMBS.footScale);
+  return { hip, knee, ankle, foot, footYaw, footPitch: 0 };
 }
+
+export interface StandingBodyPose extends FullBodyPose {}
 
 /**
- * Standing surf crouch: staggered feet planted on the deck, knees solved
- * forward from the hips with the same thigh/shin lengths as the seated rig,
- * invisible torso anchor numbers giving shoulder roots, and the ride eye
- * above the shoulders. Left foot is the front foot (toward the nose).
+ * Standing surf crouch: staggered feet planted flat on the deck (front/left
+ * foot forward at z -0.29, back/right foot at z +0.17, outer stance ~0.34 m),
+ * hip joints ~0.68 m above the deck between the feet, knees solved with real
+ * thigh/shin lengths, torso leaning 0.46 rad forward, head upright. Left foot
+ * is the front foot (toward the nose).
  */
 export function standingBodyPose(_portrait: boolean, _boardPitch = 0): StandingBodyPose {
-  const footScale = BODY_LIMBS.footScale;
-  const footSoleOffset = BODY_LIMBS.footSoleOffset;
-  // Surf crouch: hips sit low over the board centre (between the staggered
-  // feet), both knees solved below the hips and forward over the toes, and
-  // the invisible torso anchor rises from pelvis to shoulder roots.
-  const hipZ = -0.04;
-  const hipY = deckSurfaceY(hipZ) + 0.48;
-  const torso: TorsoPose = {
-    y: 0.72,
-    z: 0.02,
-    rotX: -0.15,
-    scaleX: 1.0,
-    scaleY: 0.85,
-    scaleZ: 0.95,
-  };
-  const leftShoulder = torsoShoulder(torso, -1);
-  const rightShoulder = torsoShoulder(torso, 1);
-  const makeLeg = (
-    side: number,
-    ankleX: number,
-    ankleZ: number,
-  ): LegAnchors => {
-    const ankleY = deckSurfaceY(ankleZ) + 0.085;
-    const footZ = ankleZ - BODY_LIMBS.footForward;
-    const hip = { x: 0.09 * side, y: hipY, z: hipZ };
-    const ankle = { x: ankleX * side, y: ankleY, z: ankleZ };
-    const knee = solveKnee(
-      hip,
-      ankle,
-      BODY_LIMBS.thigh,
-      BODY_LIMBS.shin,
-      { x: 0.15 * side, y: -0.22, z: -1 },
-    );
-    const foot = {
-      x: ankleX * side,
-      y: deckSurfaceY(footZ) + 0.004 - footSoleOffset,
-      z: footZ,
-    };
-    // Same outward foot splay convention as the seated feet: toes turn away
-    // from the board centreline on each side. Standing feet stay flat on the
-    // deck (footPitch 0), so their behaviour is unchanged.
-    return { hip, knee, ankle, foot, footYaw: -0.22 * side, footPitch: 0 };
-  };
-  return {
-    legs: {
-      // Front foot forward toward the nose; back foot near the tail.
-      left: makeLeg(-1, 0.14, -0.28),
-      right: makeLeg(1, 0.14, 0.12),
-    },
-    torso,
-    shoulders: { left: leftShoulder, right: rightShoulder },
-    eyeY: RIDE_CAMERA.standEyeY,
-    eyeZ: RIDE_CAMERA.standEyeZ,
-    footScale,
-    footSoleOffset,
+  const hipY = deckSurfaceY(STANDING.hipZ) + STANDING.hipHeight;
+  const left = standingLeg(-1, STANDING.frontAnkleX, STANDING.frontAnkleZ, hipY);
+  const right = standingLeg(1, STANDING.backAnkleX, STANDING.backAnkleZ, hipY);
+  const spineBase = { x: 0, y: hipY, z: STANDING.hipZ };
+  const spineUp = { x: 0, y: Math.cos(STANDING.torsoLean), z: -Math.sin(STANDING.torsoLean) };
+  const neckDir = { x: 0, y: Math.cos(STANDING.neckLean), z: -Math.sin(STANDING.neckLean) };
+  const headUp = { x: 0, y: Math.cos(STANDING.headLean), z: -Math.sin(STANDING.headLean) };
+  const headForward = { x: 0, y: -Math.sin(STANDING.headLean), z: -Math.cos(STANDING.headLean) };
+  return buildFullBody({
+    spineBase,
+    spineUp,
+    neckDir,
+    headUp,
+    headForward,
+    legs: { left, right },
     framingPitch: 0,
-  };
+    fovWiden: 0,
+  });
 }
 
 export function standingLegAnchors(pose: StandingBodyPose, side: number): LegAnchors {
@@ -537,21 +741,141 @@ export function standingShoulder(pose: StandingBodyPose, side: number): Vec3Like
   return side < 0 ? pose.shoulders.left : pose.shoulders.right;
 }
 
+// --- Prone pose --------------------------------------------------------------
+
 /**
- * Legs tucked along the tail for the prone -> seated transition. Every anchor
- * rides above the deck (deck-relative, not a fixed world height) so the old
- * tail-tuck ankle below deck / inside the tail hull can never recur.
+ * Prone layout (board-local). The 1.78 m body lies along the 2.34 m board:
+ * hip joints 0.13 m behind center, straight/slightly bent legs trailing to
+ * ankles at z 0.99 (feet inside the tail at 1.17), spine arching 5.5 cm up to
+ * the chest, neck and head lifted to look forward so the eye sits ~0.33 m
+ * above the deck. Arms reach forward-outboard to hand rest wrists beside the
+ * rails; the real 0.59 m arm reaches at ~80% with a ~110 deg elbow.
  */
-export function proneLegAnchors(side: number): LegAnchors {
+const PRONE = {
+  hipZ: 0.13,
+  hipLift: 0.105,
+  torsoArch: 0.055,
+  neckLean: 0.42,
+  headLean: 0.22,
+  ankleX: 0.10,
+  ankleLift: 0.10,
+  ankleZ: 0.99,
+  kneeBendX: 0.08,
+  footYaw: 0.18,
+  /** Rotated around x so the plantar-flexed toes point back toward the tail. */
+  footPitch: 2.6,
+  handRestX: 0.20,
+  handRestZ: -0.84,
+  handRestAboveDeck: 0.046,
+  poleAzDeg: 86.0,
+  poleElDeg: -2.0,
+  rest: {
+    wristFlex: 0.055,
+    yawOut: 0.04,
+    roll: 0.0,
+    mcpCurl: 0.04,
+    pipCurl: 0.08,
+  },
+} as const;
+
+function proneLeg(side: number): LegAnchors {
+  const hip = {
+    x: (side * HUMAN.hipJointWidth) / 2,
+    y: deckSurfaceY(PRONE.hipZ) + PRONE.hipLift,
+    z: PRONE.hipZ,
+  };
+  const ankle = {
+    x: PRONE.ankleX * side,
+    y: deckSurfaceY(PRONE.ankleZ) + PRONE.ankleLift,
+    z: PRONE.ankleZ,
+  };
+  const knee = solveKnee(
+    hip,
+    ankle,
+    HUMAN.thigh,
+    HUMAN.shin,
+    { x: PRONE.kneeBendX * side, y: 1, z: 0.15 },
+  );
+  const footYaw = -PRONE.footYaw * side;
+  const foot = footOriginForAnkle(ankle, PRONE.footPitch, footYaw, BODY_LIMBS.footScale);
+  return { hip, knee, ankle, foot, footYaw, footPitch: PRONE.footPitch };
+}
+
+function proneHandRest(side: number): Vec3Like {
   return {
-    hip: { x: 0.09 * side, y: deckSurfaceY(0.46) + 0.075, z: 0.46 },
-    knee: { x: 0.12 * side, y: deckSurfaceY(0.95) + 0.074, z: 0.95 },
-    ankle: { x: 0.10 * side, y: deckSurfaceY(1.15) + 0.055, z: 1.15 },
-    foot: { x: 0.12 * side, y: deckSurfaceY(1.30) + 0.055, z: 1.30 },
-    footYaw: -0.18 * side,
-    footPitch: 0,
+    x: PRONE.handRestX * side,
+    y: deckSurfaceY(PRONE.handRestZ) + PRONE.handRestAboveDeck,
+    z: PRONE.handRestZ,
   };
 }
+
+export interface ProneBodyPose extends FullBodyPose {
+  /** Wrist targets resting palm-down on the deck beside the rails. */
+  handRest: { left: Vec3Like; right: Vec3Like };
+}
+
+/**
+ * Prone full-body pose on the deck. Chest/hips rest on the deck (hip joints
+ * ~0.105 m above it), spine runs toward the nose with a slight 5.5 cm arch to
+ * the shoulders, neck/head lift to look forward, hips/shoulders solved at
+ * their real widths; the eye anchor is the skeleton eye.
+ */
+export function proneBodyPose(_portrait: boolean, _boardPitch = 0): ProneBodyPose {
+  const left = proneLeg(-1);
+  const right = proneLeg(1);
+  const spineBase = { x: 0, y: right.hip.y, z: PRONE.hipZ };
+  const arch = PRONE.torsoArch;
+  const spineUp = vNorm({ x: 0, y: arch, z: -HUMAN.torsoLength });
+  const neckDir = { x: 0, y: Math.cos(PRONE.neckLean), z: -Math.sin(PRONE.neckLean) };
+  const headUp = { x: 0, y: Math.cos(PRONE.headLean), z: -Math.sin(PRONE.headLean) };
+  const headForward = { x: 0, y: -Math.sin(PRONE.headLean), z: -Math.cos(PRONE.headLean) };
+  const full = buildFullBody({
+    spineBase,
+    spineUp,
+    neckDir,
+    headUp,
+    headForward,
+    legs: { left, right },
+    framingPitch: 0,
+    fovWiden: 0,
+  });
+  return {
+    ...full,
+    handRest: { left: proneHandRest(-1), right: proneHandRest(1) },
+  };
+}
+
+/**
+ * Canonical prone arm skeleton (A-deck), derived from proneBodyPose:
+ * shoulder = right shoulder joint of the prone skeleton; handRest = wrist
+ * target on the deck beside the rail; pole/rest keep the relaxed palm-down
+ * arm solver inputs for arms.ts.
+ */
+export const PRONE_BODY = (() => {
+  const pose = proneBodyPose(false, 0);
+  const s = pose.shoulders.right;
+  return {
+    shoulder: { x: s.x, y: s.y, z: s.z },
+    handRest: {
+      x: PRONE.handRestX,
+      z: PRONE.handRestZ,
+      aboveDeck: PRONE.handRestAboveDeck,
+    },
+    poleAzDeg: PRONE.poleAzDeg,
+    poleElDeg: PRONE.poleElDeg,
+    rest: PRONE.rest,
+  };
+})();
+
+/**
+ * Legs of the prone pose (single source with proneBodyPose): slightly bent
+ * along the deck toward the tail, every anchor above the deck.
+ */
+export function proneLegAnchors(side: number): LegAnchors {
+  return proneLeg(side);
+}
+
+// --- Blending / camera frame helpers ----------------------------------------
 
 /** Smooth 0 -> 1 -> 0 transition arc (zero at both ends, zero slope). */
 function blendArc(t: number): number {

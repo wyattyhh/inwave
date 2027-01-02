@@ -94,7 +94,10 @@ export const HUMAN = {
   shin: 0.43,
   thigh: 0.45,
   torsoLength: 0.51,
-  neckLength: 0.085,
+  // Keep in sync with src/body-pose.ts HUMAN (neck .07 + head center .13 +
+  // headTop .115 = .315 above the shoulder line; eye height 1.66).
+  neckLength: 0.07,
+  headCenterFromBottom: 0.13,
   headHeight: 0.23,
   shoulderJointWidth: 0.36,
   shoulderOuterWidth: 0.42,

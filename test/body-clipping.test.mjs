@@ -18,7 +18,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
-import { createArm, bindArm, poseArmAndHand, sampleArmCycle } from "../src/arms.ts";
+import { createArm, bindArm, OUTLINE_WIDTH, poseArmAndHand, sampleArmCycle } from "../src/arms.ts";
 import {
   BOARD_OUTLINE,
   CALM_WATERLINE_Y,
@@ -42,24 +42,36 @@ function makeRigs() {
 }
 
 // CPU skinning of a rig's mesh (same linear-blend formula the GPU uses).
-function skinnedPoints(rig, mesh) {
+// `expand` mirrors the outline material's vertex-shader offset: the outline
+// hull keeps the solid rest positions and pushes each posed vertex out along
+// its skinned normal by OUTLINE_WIDTH (see src/arms.ts onBeforeCompile).
+function skinnedPoints(rig, mesh, expand = 0) {
   const pos = mesh.geometry.getAttribute("position");
   const si = mesh.geometry.getAttribute("skinIndex");
   const sw = mesh.geometry.getAttribute("skinWeight");
+  const nrm = expand > 0 ? mesh.geometry.getAttribute("normal") : null;
+  const boneM3 = rig.bones.map((b) => new THREE.Matrix3().setFromMatrix4(b.matrix));
   const v = new THREE.Vector3();
   const acc = new THREE.Vector3();
   const tmp = new THREE.Vector3();
+  const nAcc = new THREE.Vector3();
   const out = [];
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
     acc.set(0, 0, 0);
+    nAcc.set(0, 0, 0);
     for (let k = 0; k < 4; k++) {
       const w = sw.getComponent(i, k);
       if (w === 0) continue;
       const bi = si.getComponent(i, k);
       tmp.copy(v).applyMatrix4(rig.bones[bi].matrix).multiplyScalar(w);
       acc.add(tmp);
+      if (nrm) {
+        tmp.fromBufferAttribute(nrm, i).applyMatrix3(boneM3[bi]).multiplyScalar(w);
+        nAcc.add(tmp);
+      }
     }
+    if (nrm && nAcc.lengthSq() > 1e-10) acc.addScaledVector(nAcc.normalize(), expand);
     out.push(acc.clone());
   }
   return out;
@@ -105,8 +117,8 @@ function verifyPose({ sit, pop, blend, u, wave, mod, label, worst }) {
     for (const waveSide of wave ? [-1, 1] : [0]) {
       const armWave = wave && rig.side === waveSide ? wave : 0;
       poseArmAndHand(rig, params, 0.3, 1, pop, CALM_WATERLINE_Y, water, 1 / 60, boardGroup, sit, armWave, 0.25);
-      for (const [which, mesh] of [["mesh", rig.mesh], ["outline", rig.outlineMesh]]) {
-        for (const p of skinnedPoints(rig, mesh)) {
+      for (const [which, mesh, expand] of [["mesh", rig.mesh, 0], ["outline", rig.outlineMesh, OUTLINE_WIDTH]]) {
+        for (const p of skinnedPoints(rig, mesh, expand)) {
           const c = hullClearance(p);
           if (c < worst.c) {
             worst.c = c;
@@ -203,7 +215,10 @@ test("no arm/hand vertex crowds the prone, seated or standing eye (near-plane sa
         sampleArmCycle(u, blend, params);
         for (const rig of rigs) {
           poseArmAndHand(rig, params, 0, 1, pop, CALM_WATERLINE_Y, water, 1 / 60, boardGroup, sit, 0, 0);
-          for (const p of skinnedPoints(rig, rig.mesh)) {
+          for (const p of [
+            ...skinnedPoints(rig, rig.mesh),
+            ...skinnedPoints(rig, rig.outlineMesh, OUTLINE_WIDTH),
+          ]) {
             const d = p.distanceTo(eye);
             if (d < worst.d) {
               worst.d = d;

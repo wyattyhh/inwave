@@ -267,111 +267,18 @@ function buildGeometry(side: number): { geo: THREE.BufferGeometry; outline: THRE
   // Inverted-hull outline (house linework style, like the board and the
   // landmarks). The arms were the only first-person body part without one,
   // so the sleeve read as a flat dark wedge and the hand as a flat tan blob
-  // with no drawn edge to separate the fingers. The hull is the same skinned
-  // surface pushed out along its own rest normals, so it deforms with the
-  // arm exactly and draws a thin dark contour around the sleeve, the wrist
-  // cuff and every finger. Only back faces are rendered, so the front faces
-  // of the solid arm still win the depth test.
-  const outlinePos = positions.slice();
-  const nrm = geo.getAttribute("normal") as THREE.BufferAttribute;
-  // Sleeve vertices are expanded radially away from the arm's spine instead
-  // of along their own normals. A normal offset crosses itself wherever the
-  // surface folds back on itself - the crook of the elbow - and the crossed
-  // hull punches a black needle straight out through the sleeve, right in
-  // the middle of the first-person frame. A radial expansion from the spine
-  // (shoulder -> elbow -> wrist) can never cross itself, so the sleeve keeps
-  // a clean drawn contour with no needle.
-  // Rounded shoulder -> elbow -> wrist spine (corner fillet at the elbow),
-  // mirrored for the left arm like the mesh itself. The old 3-point
-  // polyline switched nearest segment discontinuously at the elbow bisector,
-  // which made the radial outline expansion spray a dark sawtooth wedge out
-  // through the sleeve front when the seated elbow bent ~120 deg. A filleted
-  // spine moves the radial origin smoothly around the bend, so the outline
-  // can never fold back through the sleeve.
-  const spinePts: THREE.Vector3[] = [];
-  {
-    const S = REST_HEADS[0]!.clone();
-    const E = REST_HEADS[1]!.clone();
-    const W = REST_HEADS[2]!.clone();
-    if (side < 0) {
-      S.x *= -1;
-      E.x *= -1;
-      W.x *= -1;
-    }
-    const lU = S.distanceTo(E);
-    const lF = E.distanceTo(W);
-    const r = Math.min(0.075, lU * 0.42, lF * 0.42);
-    const a = E.clone().addScaledVector(E.clone().sub(S).normalize(), -r);
-    const b = E.clone().addScaledVector(W.clone().sub(E).normalize(), r);
-    // S -> a straight
-    for (let i = 0; i < 4; i++) spinePts.push(S.clone().lerp(a, i / 4));
-    // a -> b quadratic Bezier with control E (rounded elbow)
-    for (let i = 0; i <= 12; i++) {
-      const t = i / 12;
-      const u = 1 - t;
-      spinePts.push(
-        new THREE.Vector3(
-          u * u * a.x + 2 * u * t * E.x + t * t * b.x,
-          u * u * a.y + 2 * u * t * E.y + t * t * b.y,
-          u * u * a.z + 2 * u * t * E.z + t * t * b.z,
-        ),
-      );
-    }
-    // b -> W straight
-    for (let i = 1; i <= 4; i++) spinePts.push(b.clone().lerp(W, i / 4));
-  }
-  const spineDir = new THREE.Vector3();
-  const spineOff = new THREE.Vector3();
-  const spineClosest = new THREE.Vector3();
-  const sleeveVerts = new Set<number>();
-  for (let i = 0; i < sleeve.length; i++) sleeveVerts.add(sleeve[i]!);
-  const closestOnSpine = (p: THREE.Vector3, out: THREE.Vector3): void => {
-    let best = Infinity;
-    for (let s = 0; s < spinePts.length - 1; s++) {
-      const a = spinePts[s]!;
-      const b = spinePts[s + 1]!;
-      spineDir.copy(b).sub(a);
-      const len2 = spineDir.lengthSq();
-      let t = len2 > 1e-12 ? spineOff.copy(p).sub(a).dot(spineDir) / len2 : 0;
-      t = Math.max(0, Math.min(1, t));
-      spineClosest.copy(a).addScaledVector(spineDir, t);
-      const d = spineClosest.distanceToSquared(p);
-      if (d < best) {
-        best = d;
-        out.copy(spineClosest);
-      }
-    }
-  };
-  const radial = new THREE.Vector3();
-  for (let v = 0; v < nrm.count; v++) {
-    const o = v * 3;
-    let dx = nrm.getX(v);
-    let dy = nrm.getY(v);
-    let dz = nrm.getZ(v);
-    let w = OUTLINE_WIDTH;
-    if (sleeveVerts.has(v)) {
-      spineClosest.set(positions[o]!, positions[o + 1]!, positions[o + 2]!);
-      closestOnSpine(spineClosest, spineOff);
-      radial.copy(spineClosest).sub(spineOff);
-      if (radial.lengthSq() > 1e-8) {
-        radial.normalize();
-        dx = radial.x;
-        dy = radial.y;
-        dz = radial.z;
-      }
-      // The sleeve carries most of the screen area, so a fat contour there
-      // costs a lot of ink - and any residual hull crossing shows up as a
-      // needle on the biggest object in frame. The hand keeps the full
-      // width, because that is where the linework actually has to separate
-      // one finger from the next.
-      w *= 0.85;
-    }
-    outlinePos[o] = outlinePos[o]! + dx * w;
-    outlinePos[o + 1] = outlinePos[o + 1]! + dy * w;
-    outlinePos[o + 2] = outlinePos[o + 2]! + dz * w;
-  }
+  // with no drawn edge to separate the fingers. The hull stores the SOLID
+  // mesh's rest positions; the outline material pushes every vertex out
+  // along its skinned normal in the vertex shader, AFTER linear-blend
+  // skinning. Pre-expanding in rest space (the old approach) lost the
+  // offset wherever the elbow bends: upper-arm and forearm bone rotations
+  // cancel the rest-space outward vector on the inner bend, so the hull
+  // dipped back inside the sleeve and its back faces punched dark sawtooth
+  // spikes through the bright sleeve at the seated 120 deg elbow. Offsetting
+  // in posed space keeps the contour outside the surface at every bend.
   const outline = new THREE.BufferGeometry();
-  outline.setAttribute("position", new THREE.Float32BufferAttribute(outlinePos, 3));
+  outline.setAttribute("position", new THREE.Float32BufferAttribute(positions.slice(), 3));
+  outline.setAttribute("normal", geo.getAttribute("normal").clone());
   outline.setAttribute("skinIndex", new THREE.Uint8BufferAttribute(skinIdx.slice(), 4));
   const outlineSw = new THREE.Uint8BufferAttribute(skinWt.slice(), 4);
   outlineSw.normalized = true;
@@ -426,7 +333,7 @@ const FINGER_AXES = Array.from({ length: 5 }, (_, f) => {
 // apart; the old table converged them back together, which closed every
 // finger gap into a mitten once the outline hull was drawn. A gentle outward
 // fan opens the gaps just enough to read four digits without a starfish.
-const FINGER_SPLAY = [0, -0.02, 0, -0.08, -0.16] as const;
+const FINGER_SPLAY = [0, -0.02, 0, -0.05, -0.16] as const;
 const qThumbAdd = new THREE.Quaternion();
 const qThumbTilt = new THREE.Quaternion();
 const AXIS_X_LOCAL = new THREE.Vector3(1, 0, 0);
@@ -539,7 +446,7 @@ const REST_VALUES = [
 // drapes over the rail broadside to the steep seated camera instead of
 // pointing down the view ray, keeping all four digits inside the narrow
 // portrait frame.
-const SIT_ARM_VALUES = [0.330, -0.220, 0.150, 16.0, 16.0, 0.36, 1.75, 0.65, 0.20, 0.32];
+const SIT_ARM_VALUES = [0.312, -0.100, 0.140, 24.0, 16.0, 0.32, 1.46, 0.78, 0.22, 0.22];
 
 // Standing balance pose: hands relaxed beside the hips, elbows out and
 // slightly bent, fingers softly curled (used once the pop-up reaches the
@@ -623,6 +530,18 @@ export function createArm(
     opacity: 0.92,
     depthWrite: true,
   });
+  // Expand after skinning: transformed/objectNormal are already posed, so a
+  // bent elbow can never cancel the outward offset and fold the hull inside
+  // the solid arm the way a rest-space expansion did.
+  outlineMaterial.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <skinning_vertex>",
+      `#include <skinning_vertex>
+      vec3 outlineN = objectNormal;
+      float outlineNLen = length(outlineN);
+      if (outlineNLen > 1e-5) transformed += (outlineN / outlineNLen) * ${OUTLINE_WIDTH.toFixed(4)};`,
+    );
+  };
   const outlineMesh = new THREE.SkinnedMesh(outline, outlineMaterial);
   outlineMesh.frustumCulled = false;
   group.add(outlineMesh);
@@ -729,9 +648,15 @@ function computeCanonicalBoneMatrices(
   const restRefY = THREE.MathUtils.lerp(waterRefLocalY, deckSurfaceY(wz), relax);
   const railHop = 0.10 * 4 * relax * (1 - relax);
   const railOut = 0.10 * 4 * relax * (1 - relax);
+  // Pop-up clearance arc: while the surfer springs from seated to standing the
+  // legs swing up and outboard through the rail space (see blendedLegAnchors).
+  // Lift the arms outboard and up in a smooth balance arc that is exactly zero
+  // at both endpoints (seated and standing poses are unchanged) so the hands
+  // and forearms never pass through the rising feet, knees or shins.
+  const popClear = 4 * standS * (1 - standS);
   vW.set(
-    wx + railOut + turnSpread * 0.5 - popUp * 0.05,
-    restRefY + wa + railHop + popUp * 0.12,
+    wx + railOut + turnSpread * 0.5 - popUp * 0.05 + popClear * 0.36,
+    restRefY + wa + railHop + popUp * 0.12 + popClear * 0.45,
     wz + popUp * 0.07,
   );
   vPole.set(
@@ -801,7 +726,11 @@ function computeCanonicalBoneMatrices(
   // four separate digits on screen instead of a closed mitten. Active-stroke
   // fingers (relax 0) stay a touch tighter so the recovery sweep clears the
   // rail with the same margin as before.
-  const splayFactor = (0.78 + mcp * 0.8) * (1 + 5.5 * sitS);
+  // Gate the seated splay boost so a pop-up from seated blends the hand back to
+  // its standing shape while the shins rise; leaving the 6x fan on mid-pop-up
+  // spread the fingers straight into the legs.
+  const seatedSplay = sitS * (1 - standS);
+  const splayFactor = (0.78 + mcp * 0.8) * (1 + 5.5 * seatedSplay);
   for (let f = 0; f < 5; f++) qSplayArr[f]!.setFromAxisAngle(AXIS_Z_LOCAL, FINGER_SPLAY[f]! * splayFactor);
   for (let f = 0; f < 5; f++) {
     const bi0 = 3 + f * 3;

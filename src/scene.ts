@@ -1894,8 +1894,13 @@ export function createScene(
     shin.visible = false;
     shinWet.visible = false;
     footWet.visible = false;
-    shinWet.renderOrder = 6;
-    footWet.renderOrder = 6;
+    // Underwater shin/foot tint must paint over the opaque sea (depthTest
+    // off) but sit BEHIND the opaque first-person hands/arms in the
+    // transparent pass; renderOrder -1 draws it before the hands so a hand
+    // resting on the rail occludes the submerged foot instead of being tinted
+    // teal by it.
+    shinWet.renderOrder = -1;
+    footWet.renderOrder = -1;
     boardGroup.add(thigh, knee, shin, foot, shinWet, footWet);
     legRigs.push({ side, thigh, knee, shin, foot, tint: null, shinWet, footWet, wetMaterial, wetPlane });
   }

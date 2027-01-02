@@ -44,37 +44,65 @@ export interface PackedWaves {
 
 /** Pack active waves into the GPU uniform layout. Pure, shared by scene + tests. */
 export function packWaves(waves: readonly Wave[]): PackedWaves {
-  const core = new Float32Array(MAX_WAVES * 4);
-  const peel = new Float32Array(MAX_WAVES * 4);
-  const misc = new Float32Array(MAX_WAVES * 4);
-  const cap = new Float32Array(MAX_WAVES).fill(1);
+  return packWavesInto(waves, {
+    core: new Float32Array(MAX_WAVES * 4),
+    peel: new Float32Array(MAX_WAVES * 4),
+    misc: new Float32Array(MAX_WAVES * 4),
+    cap: new Float32Array(MAX_WAVES).fill(1),
+    count: 0,
+  });
+}
+
+/** Preallocated scratch for packWavesInto (scene keeps one, refilled per frame). */
+export interface PackWavesScratch {
+  core: Float32Array;
+  peel: Float32Array;
+  misc: Float32Array;
+  cap: Float32Array;
+  count: number;
+}
+
+export function packWavesScratch(): PackWavesScratch {
+  return {
+    core: new Float32Array(MAX_WAVES * 4),
+    peel: new Float32Array(MAX_WAVES * 4),
+    misc: new Float32Array(MAX_WAVES * 4),
+    cap: new Float32Array(MAX_WAVES).fill(1),
+    count: 0,
+  };
+}
+
+/** Same packing as packWaves, written into a reusable scratch (no per-frame allocations). */
+export function packWavesInto(waves: readonly Wave[], out: PackWavesScratch): PackWavesScratch {
+  out.cap.fill(1);
   const count = Math.min(waves.length, MAX_WAVES);
   for (let i = 0; i < count; i++) {
     const w = waves[i]!;
     const o = i * 4;
-    core[o] = w.arrival;
-    core[o + 1] = w.height;
-    core[o + 2] = w.period;
-    core[o + 3] = w.steepness;
-    peel[o] = w.peakX;
-    peel[o + 1] = w.peelAngle;
-    peel[o + 2] = w.peelSpeed;
-    peel[o + 3] = w.shoulderLength;
+    out.core[o] = w.arrival;
+    out.core[o + 1] = w.height;
+    out.core[o + 2] = w.period;
+    out.core[o + 3] = w.steepness;
+    out.peel[o] = w.peakX;
+    out.peel[o + 1] = w.peelAngle;
+    out.peel[o + 2] = w.peelSpeed;
+    out.peel[o + 3] = w.shoulderLength;
     // The wave's ACTUAL break depth (the local reef depth where this wave
     // breaks). The GPU needs it for the same face-onset normalisation the
     // CPU uses (sampleWave in wave.ts): a wave that breaks over the shallow
     // reef crest breaks in less water than the McCowan depth of its own
     // offshore height, so the two normalisations differ. misc.x used to
     // carry `consistency`, which the new wave model no longer reads.
-    misc[o] = w.breakDepth;
-    misc[o + 1] = w.breakStart;
-    misc[o + 2] = w.peelDir;
+    out.misc[o] = w.breakDepth;
+    out.misc[o + 1] = w.breakStart;
+    out.misc[o + 2] = w.peelDir;
     // Rideable width core: the along-strip hold before the wall envelope
     // eases into the shoulder tail (mirrors coreTaperAt in wave.ts).
-    misc[o + 3] = w.coreWidth;
-    cap[i] = w.capFade ?? 1;
+    out.misc[o + 3] = w.coreWidth;
+    out.cap[i] = w.capFade ?? 1;
   }
-  return { core, peel, misc, cap, count };
+  out.count = count;
+  return out;
 }
 
 export function waveFieldGlsl(): string {

@@ -813,3 +813,58 @@ test("schedule audit catches degenerate rhythm and handles empty schedules", () 
     ),
   );
 });
+test("activeWavesAt same-t memo returns results identical to a fresh field (semantics unchanged)", () => {
+  const P = cloneParams(DEFAULT_PARAMS);
+  const field = new WaveField(P, "memo-check");
+  // A same-t repeat must return the identical list the first call computed.
+  const first = field.activeWavesAt(30);
+  const second = field.activeWavesAt(30);
+  assert.equal(second, first, "same-t repeat returns the already-computed list");
+  const ids = first.map((w) => w.id).join(",");
+  const capFades = first.map((w) => w.capFade).join(",");
+  const again = field.activeWavesAt(30);
+  assert.equal(again.map((w) => w.id).join(","), ids);
+  assert.equal(again.map((w) => w.capFade).join(","), capFades);
+
+  // A fresh field asked the same questions must produce the same answers,
+  // across a time sweep (memo must never leak stale state between t values).
+  const fresh = new WaveField(P, "memo-check");
+  for (let t = 0; t <= 240; t += 7) {
+    const a = field.activeWavesAt(t).map((w) => `${w.id}:${w.capFade.toFixed(4)}`);
+    const b = fresh.activeWavesAt(t).map((w) => `${w.id}:${w.capFade.toFixed(4)}`);
+    assert.deepEqual(a, b, `active list at t=${t} matches a field without the memo`);
+  }
+  // The height queries that drive the memo's main consumer stay identical.
+  for (let t = 0; t <= 240; t += 11) {
+    assert.equal(
+      field.sampleHeight(4, -14, t),
+      fresh.sample(4, -14, t).height,
+      `sampleHeight == sample().height at t=${t}`,
+    );
+  }
+});
+
+test("activeWavesAt memo invalidates on protectWave and on a setParams rebuild", () => {
+  const P = cloneParams(DEFAULT_PARAMS);
+  const field = new WaveField(P, "memo-invalidate");
+  const t = 40;
+  const bare = field.activeWavesAt(t).map((w) => w.id);
+  // Pin the first listed wave: the protected wave must appear in the list.
+  const wave = field.activeWavesAt(t)[0];
+  field.protectWave(wave);
+  const pinned = field.activeWavesAt(t).map((w) => w.id);
+  assert.ok(pinned.includes(wave.id), "protected wave is listed");
+  if (!bare.includes(wave.id)) assert.notEqual(bare.join(","), pinned.join(","));
+
+  // Changing wave-generation params rebuilds the stream; the memo must not
+  // serve the old schedule after that.
+  const next = cloneParams(P);
+  next.goodWaveShare = Math.min(1, P.goodWaveShare + 0.2);
+  field.setParams(next);
+  const fresh = new WaveField(next, "memo-invalidate");
+  for (let tt = 0; tt <= 120; tt += 9) {
+    const a = field.activeWavesAt(tt).map((w) => `${w.id}:${w.capFade.toFixed(4)}`);
+    const b = fresh.activeWavesAt(tt).map((w) => `${w.id}:${w.capFade.toFixed(4)}`);
+    assert.deepEqual(a, b, `post-setParams active list at t=${tt} matches a fresh field`);
+  }
+});

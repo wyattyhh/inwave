@@ -146,6 +146,8 @@ const QUALITY_DEFAULTS: Required<QualityGovernorOptions> = {
 export class QualityGovernor {
   private readonly cfg: Required<QualityGovernorOptions>;
   private samples: number[] = [];
+  /** Reused scratch copy of `samples` for quantiles (no per-frame slice). */
+  private readonly sortedBuf: number[] = [];
   private windowSpanMs = 0;
   private timeMs = 0;
   private slowMs = 0;
@@ -219,7 +221,10 @@ export class QualityGovernor {
     }
     if (this.samples.length < c.minSamples) return null;
 
-    const sorted = this.samples.slice().sort((a, b) => a - b);
+    const sorted = this.sortedBuf;
+    sorted.length = this.samples.length;
+    for (let i = 0; i < this.samples.length; i++) sorted[i] = this.samples[i]!;
+    sorted.sort((a, b) => a - b);
     const at = (fraction: number): number =>
       sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * fraction))]!;
     const base = Math.min(c.maxRefreshMs, Math.max(c.minRefreshMs, at(0.2)));
@@ -715,6 +720,39 @@ function boot(): void {
   let firstFrameMarked = false;
   let canvasRevealed = false;
 
+  // --- Per-frame palette cache ------------------------------------------------
+  // The palette follows the real clock, which moves over hours; recomputing it
+  // every frame (a fresh Date + a fresh Palette object + the full curve) was
+  // pure per-frame waste. Recompute at most every PALETTE_REFRESH_MS, and
+  // immediately whenever a tune slider or an hour override changes, so the
+  // rendered palette is identical to before while the per-frame cost drops.
+  const PALETTE_REFRESH_MS = 10000;
+  let cachedPalette: Palette | null = null;
+  let cachedPaletteAtNow = -Infinity;
+  let cachedNightLift = Number.NaN;
+  let cachedSunsetWarmth = Number.NaN;
+  let cachedHourOverride: number | undefined = undefined;
+  function paletteForFrame(now: number): Palette {
+    if (
+      cachedPalette !== null &&
+      now - cachedPaletteAtNow < PALETTE_REFRESH_MS &&
+      params.nightLift === cachedNightLift &&
+      params.sunsetWarmth === cachedSunsetWarmth &&
+      hourOverride === cachedHourOverride
+    ) {
+      return cachedPalette;
+    }
+    cachedPalette = paletteAt(new Date(), hourOverride, {
+      nightLift: params.nightLift,
+      sunsetWarmth: params.sunsetWarmth,
+    });
+    cachedPaletteAtNow = now;
+    cachedNightLift = params.nightLift;
+    cachedSunsetWarmth = params.sunsetWarmth;
+    cachedHourOverride = hourOverride;
+    return cachedPalette;
+  }
+
   // --- Visibility pause / resume ---------------------------------------------
   // rAF stops while hidden; when the page returns, the FrameClock drops the
   // hidden gap (no wave-clock jump, no gameplay step), the governor forgets
@@ -766,10 +804,7 @@ function boot(): void {
     // __inwave* survives production minification via RESERVE_PROPS.
     (globalThis as Record<string, unknown>)["__inwaveWaveFade"] = waveFade;
     if (review) reviewState.waveFade = waveFade;
-    const palette = paletteAt(new Date(), hourOverride, {
-      nightLift: params.nightLift,
-      sunsetWarmth: params.sunsetWarmth,
-    });
+    const palette = paletteForFrame(now);
     const realInput = drag.sample();
 
     if (hintState.phase === "visible" && isFirstPaddleGesture(realInput.active, realInput.action, realInput.distance)) {

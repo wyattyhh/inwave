@@ -650,16 +650,26 @@ void main() {
       pixelWorld, uTime, lowSunAmt, proneAmt);
     foamAlpha = ww.x;
     float litRaw = ww.z;
-    vec3 foamShadow = mix(uFoam * mix(0.66, 0.58, proneAmt), shallowTone * 1.08, 0.42 - 0.10 * proneAmt);
-    vec3 foamMid = mix(uFoam * 0.88, shallowTone * 1.22, 0.16);
+    vec3 foamShadow = mix(uFoam * mix(0.78, 0.70, proneAmt), shallowTone * 1.12, 0.24 - 0.06 * proneAmt);
+    vec3 foamMid = mix(uFoam * 0.92, shallowTone * 1.20, 0.10);
     float lit = mix(litRaw, floor(litRaw * 3.0 + 0.5) / 3.0, 0.22 * (1.0 - lodHi));
     vec3 foamToneLit = mix(foamShadow, foamMid, smoothstep(0.18, 0.58, lit));
     foamToneLit = mix(foamToneLit, uFoam, smoothstep(0.56, 0.90, lit));
     float foamCap = mix(0.90, 0.80, lowSunAmt);
     foamTone = mix(foamToneLit, uFoam * mix(0.94, 1.0, lit), ww.w);
-    // Translucent torn edges: thin foam sinks toward the water beneath it.
+    // Thin foam at the torn boundary: alpha compositing already lets the
+    // water show through, so keep the edge colour clean white. The old
+    // pre-mix toward shallowTone double-darkened the foam grain and read as
+    // a dirty grey slush fringe along the whitewater edge. Gate the lift by
+    // the analytic foamField AND alpha thickness so the clean white margin
+    // dissolves smoothly into the sculpted interior instead of a grey fringe.
     float foamThin = 1.0 - foamAlpha / max(foamCap, 0.001);
-    foamTone = mix(foamTone, mix(foamTone, shallowTone * 1.15, 0.58), foamThin * 0.52);
+    vec3 edgeFoamTone = mix(uFoam * 0.96, uFoam, 0.70);
+    float edgeLift = max(
+      1.0 - smoothstep(0.05, 0.30, foamField),
+      smoothstep(0.10, 0.85, foamThin) * 0.70
+    );
+    foamTone = mix(foamTone, edgeFoamTone, clamp(edgeLift * 0.90, 0.0, 0.90));
     // Beauty pass on the freshest whitewater only: at night the breaking
     // front catches a cool moonlit lift so it reads over dark water; at low
     // sun it picks up a faint golden cast. Older veils stay dim and neutral.

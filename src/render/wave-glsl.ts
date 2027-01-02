@@ -617,12 +617,17 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float nHi = iwSceneNoise2(vec2(mpX * 3.4 + 4.7, mpY * 2.7 - 2.2));
   float clump = nLow * 0.55 + nMid * 0.45;
 
-  // Ragged, torn advancing front - never a clean curved sheet edge. The
-  // wide ramp keeps the front soft aerated lace instead of hard shards.
-  float frontRag = iwSceneNoise2(vec2(mpX * 0.85 + 3.1, mpY * 0.62 + 0.4)) * 0.52 +
-    iwSceneNoise2(vec2(mpX * 2.3 + 1.4, mpY * 1.8 + 2.6)) * 0.32 +
-    iwSceneNoise2(vec2(mpX * 5.4 - 2.1, mpY * 4.3)) * 0.16 * lodHi;
-  float edgeGate = smoothstep(-0.20, 0.22, foamBehind + (frontRag - 0.5) * 2.6);
+  // Ragged, torn advancing front - coherent tongues instead of separate
+  // shards. The broader ramp and low-frequency rag let the whitewater edge
+  // fade in gradually; the old high-frequency 5.4 octave + 2.6 m noise
+  // amplitude flipped whole pixels at the front and read as dirty slush.
+  float frontRag = iwSceneNoise2(vec2(mpX * 0.42 + 3.1, mpY * 0.31 + 0.4)) * 0.58 +
+    iwSceneNoise2(vec2(mpX * 1.15 + 1.4, mpY * 0.90 + 2.6)) * 0.32 +
+    iwSceneNoise2(vec2(mpX * 2.70 - 2.1, mpY * 2.15)) * 0.10 * lodHi;
+  float edgeGate = smoothstep(-0.55, 0.55, foamBehind + (frontRag - 0.5) * 1.5);
+  // Fine lace/grain detail is attenuated toward the thin margin so the edge
+  // stays a clean soft veil instead of granular grey-blue debris.
+  float edgeCalm = smoothstep(0.03, 0.24, foamField);
 
   // Two-scale domain warp breaks blobby contours into organic torn flow.
   float wcX = fAlong + (nLow - 0.5) * 2.3 + (nMid - 0.5) * 0.95;
@@ -660,7 +665,7 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   // the lace still tears open (openHole > 0.5 kept <= 20% of samples).
   float holeR = mix(0.15, 0.28, ageT) * (0.75 + 0.45 * clump);
   float openHole = 1.0 - smoothstep(holeR * 0.62, holeR * 1.08,
-    f1 + (nMid - 0.5) * 0.14 + (nHi - 0.5) * 0.16 * lodHi);
+    f1 + (nMid - 0.5) * 0.14 * edgeCalm + (nHi - 0.5) * 0.16 * lodHi * edgeCalm);
 
   // Fine lace web: warped F2-F1 filaments (~1 m cells) hold the foam
   // around the holes; slow scale modulation prevents a repeating net.
@@ -694,7 +699,7 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   }
   lf1 = sqrt(lf1);
   lf2 = sqrt(lf2);
-  float web = 1.0 - smoothstep(0.03, 0.24, lf2 - lf1 + (nHi - 0.5) * 0.20 * lodHi + (nMid - 0.5) * 0.08);
+  float web = 1.0 - smoothstep(0.03, 0.24, lf2 - lf1 + (nHi - 0.5) * 0.20 * lodHi * (0.35 + 0.65 * edgeCalm) + (nMid - 0.5) * 0.08);
   web *= 0.62 + 0.38 * smoothstep(0.25, 0.62, nMid);
 
   // Mid-scale torn openings and froth clumps at three octaves.
@@ -704,7 +709,11 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float frothCell = iwSceneNoise2(vec2(wcX * 2.1 + 3.7, wcY * 1.7 - 2.2)) * 0.54 +
     iwSceneNoise2(vec2(wcX * 4.6 - 1.7, wcY * 3.8 + 4.1)) * 0.30 +
     iwSceneNoise2(vec2(wcX * 9.2 + 2.4, wcY * 7.6 - 3.3)) * 0.16 * lodHi;
-  float surface = smoothstep(0.09, 0.19, foamField + (nMid - 0.5) * 0.06 + (nHi - 0.5) * 0.08 * lodHi);
+  // Multiplicative edge ramp: noise only scales the analytic foamField, so
+  // alpha reaches zero continuously at the boundary instead of letting noise
+  // alone cross an additive threshold into isolated bright slush islands.
+  float edgeField = foamField * (0.78 + 0.44 * clump + (nMid - 0.5) * 0.10);
+  float surface = smoothstep(0.0, 0.34, edgeField);
   float body = edgeGate * tongue * surface;
   float fresh = 1.0 - smoothstep(0.10, 2.6, foamAge);
 
@@ -728,6 +737,7 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float frontZone = exp(-fz * fz) * smoothstep(0.04, 0.18, foamField);
   float fleck = smoothstep(0.62, 0.68, fleckField + 0.10 * frontZone + 0.12 * web) * surface;
   fleck *= 1.0 - 0.65 * openHole;
+  fleck *= smoothstep(0.05, 0.22, foamField);
 
   // Sculpted froth shading inputs: bright filament ridges and fresh churn,
   // cool recessed troughs and older veil.
@@ -735,13 +745,13 @@ vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamB
   float gx = iwSceneNoise2(vec2(wcX * 2.2 + 0.18, wcY * 1.7)) - litBase;
   float gz = iwSceneNoise2(vec2(wcX * 2.2, wcY * 1.7 + 0.16)) - litBase;
   float litRaw = clamp(0.52 + 0.26 * (web - 0.4) + 0.22 * (frothCell - 0.5)
-    - gx * 1.9 + gz * 1.4 + 0.16 * fresh - (0.16 + 0.10 * proneAmt) * openHole, 0.0, 1.0);
+    - gx * 1.9 + gz * 1.4 + 0.16 * fresh - (0.16 + 0.10 * proneAmt) * openHole * (0.45 + 0.55 * edgeCalm), 0.0, 1.0);
   // Fine froth grain: the inline shader mixed this into the tone pass; fold
   // it into the lit input so the extracted helper keeps the same fine
   // light/dark surface grain (litRaw stays 0..1, lod-limited).
   float frothGrain = iwSceneNoise2(vec2(wcX * 17.0 + 2.7, wcY * 14.0 - 4.1)) * 0.62 +
     iwSceneNoise2(vec2(wcX * 35.0 - 6.3, wcY * 29.0 + 1.8)) * 0.38 * lodFle;
-  litRaw = clamp(litRaw + (frothGrain - 0.5) * 0.30 * lodHi, 0.0, 1.0);
+  litRaw = clamp(litRaw + (frothGrain - 0.5) * 0.30 * lodHi * edgeCalm, 0.0, 1.0);
   float foamCap = mix(0.90, 0.80, lowSunAmt);
   float foamAlphaRaw = smoothstep(0.13, 0.58, cover) * mix(0.82, 0.96, fresh);
   float foamAlpha = clamp(max(foamAlphaRaw, fleck * 0.82), 0.0, foamCap);

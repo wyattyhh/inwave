@@ -7,12 +7,16 @@ import { PointerDrag } from "./input.ts";
 import { createSurfer, setOutcomeOverride, stepSurfer } from "./surfer.ts";
 import {
   HINT_KEY,
-  createHintState,
-  hintOnFadeDone,
-  hintOnFirstPaddle,
-  isFirstPaddleGesture,
-  type HintState,
+  HINT_STEPS,
+  HINT_STEP_SWAP_MS,
+  HINT_SWAP_FADE_MS,
+  advanceHintController,
+  createHintController,
+  hintRemovalDelay,
+  type HintController,
+  type HintStepId,
 } from "./hint.ts";
+import type { SurferState } from "./state-machine.ts";
 import type { SeaState, SoundToggleState } from "./sound.ts";
 import type { OceanSound } from "./audio.ts";
 import type { ScriptRunner, ScriptWaveConfig } from "./script-test.ts";
@@ -580,7 +584,10 @@ function boot(): void {
     });
   }
 
-  // --- First-visit hint ------------------------------------------------------
+  // --- First-minute, state-driven hints -------------------------------------
+  // The hint is a quiet reflection of the surfer's physical state: it appears
+  // only when the current state asks for a gesture, and dissolves as soon as
+  // that state completes. No timers hanging over the player, no repeated nudges.
   const hintEl = document.querySelector<HTMLElement>("#hint");
   const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
   function readHintStorage(): string | null {
@@ -595,25 +602,65 @@ function boot(): void {
     try {
       window.localStorage.setItem(HINT_KEY, value);
     } catch {
-      // Storage can be unavailable in private modes; the hint still works once.
+      // Storage can be unavailable in private modes; the hints still end after
+      // the first minute.
     }
   }
-  let hintState: HintState = createHintState(readHintStorage());
-  if (hintState.shouldPersist) writeHintStorage(hintState.persisted);
-  if (hintState.phase === "visible" && hintEl) {
-    const show = (): void => hintEl.classList.add("is-visible");
-    if (reducedMotion) show();
-    else requestAnimationFrame(() => requestAnimationFrame(show));
-  }
-  function dismissHint(): void {
-    hintState = hintOnFirstPaddle(hintState);
-    if (hintState.shouldPersist) writeHintStorage(hintState.persisted);
+  let hintController: HintController = createHintController(readHintStorage());
+  let renderedHint: HintStepId | null = null;
+  let hintTimer = 0;
+  let hintSwapTimer = 0;
+  let hintQuickTimer = 0;
+
+  function applyHintStep(step: HintStepId, quick: boolean): void {
     if (!hintEl) return;
-    hintEl.classList.remove("is-visible");
-    window.setTimeout(() => {
-      hintState = hintOnFadeDone(hintState);
-      hintEl.remove();
-    }, reducedMotion ? 30 : 1650);
+    hintEl.hidden = false;
+    hintEl.dataset.step = step;
+    hintEl.textContent = HINT_STEPS[step];
+    if (quick) hintEl.classList.add("is-swap");
+    if (reducedMotion) {
+      hintEl.classList.add("is-visible");
+      return;
+    }
+    // Let the opacity-0 state settle before rising, so the fade always plays.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (renderedHint === step) hintEl.classList.add("is-visible");
+    }));
+    if (quick) {
+      window.clearTimeout(hintQuickTimer);
+      hintQuickTimer = window.setTimeout(() => hintEl.classList.remove("is-swap"), HINT_SWAP_FADE_MS + 60);
+    }
+  }
+
+  function renderHintStep(step: HintStepId | null): void {
+    if (!hintEl || step === renderedHint) return;
+    const previous = renderedHint;
+    renderedHint = step;
+    window.clearTimeout(hintTimer);
+    window.clearTimeout(hintSwapTimer);
+    window.clearTimeout(hintQuickTimer);
+    hintEl.classList.remove("is-swap");
+    if (step === null) {
+      hintEl.classList.remove("is-visible");
+      hintTimer = window.setTimeout(() => {
+        hintEl.hidden = true;
+        hintEl.removeAttribute("data-step");
+      }, hintRemovalDelay(reducedMotion));
+      return;
+    }
+    if (previous !== null && !reducedMotion) {
+      hintEl.classList.remove("is-visible");
+      hintSwapTimer = window.setTimeout(() => applyHintStep(step, true), HINT_STEP_SWAP_MS);
+    } else {
+      applyHintStep(step, false);
+    }
+  }
+
+  function syncHint(mode: SurferState, elapsedMs: number): void {
+    const next = advanceHintController(hintController, mode, elapsedMs);
+    hintController = next.controller;
+    if (next.persist !== null) writeHintStorage(next.persist);
+    renderHintStep(hintController.step);
   }
 
   // --- Procedural ocean sound (lazy, default off) ----------------------------
@@ -807,10 +854,6 @@ function boot(): void {
     const palette = paletteForFrame(now);
     const realInput = drag.sample();
 
-    if (hintState.phase === "visible" && isFirstPaddleGesture(realInput.active, realInput.action, realInput.distance)) {
-      dismissHint();
-    }
-
     let simT = t;
     if (dtReal > 0) {
       const substeps = review ? reviewSteps : 1;
@@ -821,6 +864,7 @@ function boot(): void {
         const stepT = review || scriptClock ? waveClock : t;
         simT = stepT;
         surfer = stepSurfer(surfer, inputFrame, dtReal, stepT, field, params).state;
+        syncHint(surfer.mode, elapsed * 1000);
         if (activeRunner) {
           activeRunner.observe(surfer, dtReal, waveClock, params, field);
           if (!activeRunner.running) {
@@ -920,7 +964,7 @@ function boot(): void {
         reviewState.chaseAngle = surfer.chaseAngle;
         reviewState.turnBack = surfer.turnBack;
         reviewState.strokePhase = scene.getStrokePhase();
-        reviewState.hint = hintState.phase;
+        reviewState.hint = hintController.done ? "done" : hintController.step ?? "hidden";
         reviewState.sound = soundState.enabled;
         reviewState.quality = qualityScale;
       }

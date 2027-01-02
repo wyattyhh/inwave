@@ -35,7 +35,7 @@
     --iw-shadow: rgba(2, 18, 28, 0.55);
     --iw-shadow-soft: rgba(2, 18, 28, 0.32);
     --iw-shadow-deep: rgba(2, 18, 28, 0.7);
-    --iw-hint-bg: rgba(4, 26, 36, 0.44);
+    --iw-hint-bg: rgba(4, 26, 36, 0.8);
     --iw-toggle-bg: rgba(6, 42, 58, 0.24);
     --iw-toggle-bg-hover: rgba(6, 42, 58, 0.38);
     --iw-panel-bg: rgba(6, 42, 58, 0.86);
@@ -100,20 +100,22 @@
   #corner img { display: block; width: clamp(96px, 18vw, 132px); height: auto; }
   #corner a:focus-visible { outline: 1px solid var(--iw-hairline-strong);
     outline-offset: 3px; border-radius: 7px; }
-  #hint { position: fixed; left: 50%; bottom: calc(54px + env(safe-area-inset-bottom, 0px)); z-index: 15;
-    transform: translate(-50%, 4px); opacity: 0; box-sizing: border-box;
-    width: max-content; max-width: calc(100vw - 28px);
-    /* Fade-out: crisp and complete before main.ts removes the element (1650ms). */
-    transition: opacity 900ms ease, transform 900ms ease;
-    color: var(--iw-foam-soft); font: 400 12px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-    letter-spacing: 0.06em; white-space: normal; text-align: center; pointer-events: none;
+  #hint { position: fixed; left: 50%; bottom: calc(50px + env(safe-area-inset-bottom, 0px)); z-index: 15;
+    transform: translate(-50%, 3px); opacity: 0; box-sizing: border-box;
+    width: max-content; max-width: calc(100vw - 28px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    /* Quick completion dissolve: the hint leaves as soon as its action is done. */
+    transition: opacity 300ms ease, transform 300ms ease;
+    color: var(--iw-foam-soft); font: 400 11.5px/1.35 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+    letter-spacing: 0.04em; white-space: normal; text-align: center; pointer-events: none;
     text-shadow: 0 1px 3px var(--iw-shadow-deep), 0 0 10px var(--iw-shadow-soft);
-    padding: 6px 14px; border-radius: 999px; background: var(--iw-hint-bg); }
-  /* Fade-in only: let the calm sea land first (1000ms), then rise gently to be
-     fully legible by 2.1s. The delay lives only in the visible state, so
-     dismissing on the first drag starts immediately. */
+    padding: 5px 13px; border-radius: 999px; background: var(--iw-hint-bg); }
+  #hint[hidden] { display: none; }
+  /* Fade-in only: let the calm sea land first (700ms), then rise gently. The
+     delay lives only in the visible state, so dismissal starts immediately. */
   #hint.is-visible { opacity: 1; transform: translate(-50%, 0);
-    transition: opacity 1100ms ease 1000ms, transform 1100ms ease 1000ms; }
+    transition: opacity 650ms ease 700ms, transform 650ms ease 700ms; }
+  /* Phase-to-phase line changes skip the entry delay so short states stay legible. */
+  #hint.is-swap, #hint.is-visible.is-swap { transition: opacity 200ms ease, transform 200ms ease; }
   #sound-toggle { position: fixed; right: max(12px, env(safe-area-inset-right, 0px));
     bottom: max(8px, env(safe-area-inset-bottom, 0px)); z-index: 21;
     width: 36px; height: 36px; padding: 0; border-radius: 50%;
@@ -131,16 +133,16 @@
   @media (max-width: 520px) {
     #corner { font-size: 10.5px; letter-spacing: 0.06em; padding: 4px 8px 5px; border-radius: 10px; }
     #corner img { width: clamp(84px, 22vw, 108px); }
-    #hint { font-size: 12px; letter-spacing: 0.05em; bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+    #hint { font-size: 11.5px; letter-spacing: 0.04em; bottom: calc(50px + env(safe-area-inset-bottom, 0px)); }
   }
-  /* Short landscape phones: the hint pill sits at 46px from the bottom, so the
+  /* Short landscape phones: the hint pill sits at 44px from the bottom, so the
      corner tightens to stay fully below it (and clear of the sound toggle). */
   @media (max-height: 460px) and (orientation: landscape) {
     #corner { bottom: max(8px, env(safe-area-inset-bottom, 0px)); padding: 3px 8px 4px; }
     #corner img { width: clamp(76px, 13vw, 92px); }
   }
   @media (prefers-reduced-motion: reduce) {
-    #hint, #sound-toggle { transition: none; }
+    #hint, #hint.is-visible, #hint.is-swap, #hint.is-visible.is-swap, #sound-toggle { transition: none; }
     #corner { transition: none; }
     #scene { transition: none; }
   }
@@ -179,7 +181,7 @@
 <body>
 <canvas id="scene"></canvas>
 <footer id="corner"><a href="https://github.com/wyattyhh/inwave" target="_blank" rel="noopener noreferrer" aria-label="inwave on GitHub"><img src="/logo.webp" alt="inwave" width="900" height="225" loading="lazy" decoding="async" fetchpriority="low"></a></footer>
-<div id="hint" role="status" aria-live="polite">Drag up to paddle · hold back to turn</div>
+<div id="hint" role="status" aria-live="polite" hidden></div>
 <button id="sound-toggle" type="button" aria-label="Ocean sound off" aria-pressed="false" data-sound="off" title="Ocean sound">
   <svg class="sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M3.5 10.2c1.6-1.4 3.2-1.4 4.8 0s3.2 1.4 4.8 0 3.2-1.4 4.8 0 1.9 1.2 2.6.4"/>

@@ -5,9 +5,41 @@
 // phase plus a motion-report.json with the script's own pass/fail report.
 //
 // Usage:
-//   node scripts/body-motion-check.mjs [--out-dir <dir>] [--width 390 --height 844 --dpr 2]
-//     [--hour 12] [--tick-ms 45] [--build] [--names paddle,lookdown,...]
-//     [--timeout-ms 300000] [--poll-ms 80] [--angle auto|swiftshader|d3d11|default]
+//   node scripts/body-motion-check.mjs [--out-dir <dir>] [--preset portrait|landscape]
+//     [--width 390 --height 844 --dpr 2] [--hour 12] [--tick-ms 45] [--build]
+//     [--names paddle,ride_forward,...] [--timeout-ms 300000] [--poll-ms 80]
+//     [--angle auto|swiftshader|d3d11|default]
+//
+//   --preset portrait  = 390x844 @ dpr 2 (default)
+//   --preset landscape = 844x390 @ dpr 2
+//   Explicit --width/--height/--dpr override the preset. There is no --views
+//   flag: run the script twice (e.g. --preset portrait then --preset landscape)
+//   with different --out-dir values.
+//
+// Targets: prone_rest, paddle, sit, turn, lookback, popup, ride_forward,
+// ride_lookup, ride_lookdown, ride_lookright, ride_lookleft.
+// - paddle is captured LATE in the 1.0 s "Paddle out" step (board speed under
+//   paddle and the right arm inside its underwater pull phase, reviewState
+//   strokePhase 0.03..0.34) so the hands/arms are in a real stroke, not still
+//   resting on the deck.
+// - ride_forward is captured during the "Ride the shoulder" row while standing
+//   in RIDING (popUp >= 0.9), before the script's swipe-down camera step.
+// - ride_lookdown is the script's own "Swipe down — camera look only" step.
+// - ride_lookup / ride_lookright / ride_lookleft: the full-loop script has NO
+//   look-up/look-right/look-left steps (those exist only in the pure-logic
+//   ?script=perfect-wave scenario), and during a script run the runner's input
+//   replaces real pointer input (src/main.ts: activeRunner ? activeRunner.input()
+//   : realInput). So after the completed full-loop run (whose report is kept as
+//   `scriptReport`), this script starts a second run and clicks the tune
+//   panel's own Stop button (#tune-script-stop) once state.mode === "RIDING";
+//   stopping aborts the second runner and hands input back to PointerDrag
+//   (src/input.ts). It then dispatches real PointerEvents (pointerType touch:
+//   pointerdown -> held drag right / left / up -> pointerup) on #scene, waits
+//   until window.__inwave shows the look changed (gazeYaw offset >= 0.55 rad
+//   for right/left, gazePitch lifted >= 0.32 rad and gazeYaw back near forward
+//   for up), and freezes the clock to save each PNG. No product hooks or src
+//   changes are involved; the second (aborted) run is recorded under `lookRun`
+//   in motion-report.json and never replaces the completed scriptReport.
 //
 // Notes:
 // - Serves local dist/ over 127.0.0.1 (fails clearly if dist is missing; --build
@@ -39,10 +71,9 @@
 //   condition hold it freezes window.inwaveCaptureTickMs = 0 on that exact
 //   frame. Node polls for the request (~poll-ms), waits 2 raw frames (frozen
 //   frame drawn + tune DOM repaint), saves the PNG, then resumes the monitor.
-// - The full-loop script in this build has no "look up"/"look right"/"look
-//   left" steps (those exist only in the legacy pure-logic ?script=perfect-wave
-//   scenario). Such targets are reported as missed with a warning and the run
-//   continues.
+// - Look targets that cannot be reached (look run never reaches RIDING, the
+//   ride ends before the settle condition, or a pointer drag condition times
+//   out) are reported as missed with the concrete reason and the run continues.
 // - Stale <out-dir>/<name>.png files for the requested targets are removed at
 //   start so a missed target can never reuse an older image.
 //
@@ -97,9 +128,19 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const width = Number(args.width ?? 390);
-const height = Number(args.height ?? 844);
-const dpr = Number(args.dpr ?? 2);
+const PRESETS = {
+  portrait: { width: 390, height: 844, dpr: 2 },
+  landscape: { width: 844, height: 390, dpr: 2 },
+};
+const presetName = args.preset === undefined ? "portrait" : String(args.preset).toLowerCase();
+if (!Object.prototype.hasOwnProperty.call(PRESETS, presetName)) {
+  console.error(`[error] --preset must be portrait or landscape (got ${args.preset})`);
+  process.exit(2);
+}
+const preset = PRESETS[presetName];
+const width = Number(args.width ?? preset.width);
+const height = Number(args.height ?? preset.height);
+const dpr = Number(args.dpr ?? preset.dpr);
 const hour = Number(args.hour ?? 12);
 const tickMs = Number(args["tick-ms"] ?? 45);
 const timeoutMs = Number(args["timeout-ms"] ?? 300000);
@@ -170,6 +211,7 @@ function computeSchedule(frameMs) {
     turn: quantizeTick(ts * 2),
     lookback: quantizeTick(ts * 1.25),
     popup: quantizeTick(ts * 2),
+    ridefwd: quantizeTick(ts * 1.6),
     lookdown: quantizeTick(ts * 1.3),
     lookup: quantizeTick(ts * 1.25),
     lookright: quantizeTick(ts * 1.25),
@@ -185,6 +227,7 @@ function computeSchedule(frameMs) {
     turn: quantizeTick(Math.min(90, fastDesired)),
     lookback: quantizeTick(Math.min(150, fastDesired)),
     popup: quantizeTick(Math.min(150, fastDesired)),
+    ridefwd: quantizeTick(Math.min(150, fastDesired)),
     lookdown: quantizeTick(Math.min(140, fastDesired)),
     lookup: quantizeTick(Math.min(150, fastDesired)),
     lookright: quantizeTick(Math.min(150, fastDesired)),
@@ -199,17 +242,20 @@ let schedule = computeSchedule(900);
 // `kind` is the phase kind used by the in-page monitor (buildMonitorExpr) to
 // match LIVE rows and decide the capture condition; `label` is the human name
 // shown in reports when the step is missing.
+const LOOK_TARGET_NAMES = ["ride_lookup", "ride_lookright", "ride_lookleft"];
+
 const TARGETS = [
   { name: "prone_rest", label: "Rest in lineup before Run script (pre-run)", kind: null },
-  { name: "paddle", label: "Paddle out", kind: "paddle" },
+  { name: "paddle", label: "Paddle out (late step, right arm in underwater pull)", kind: "paddle" },
   { name: "sit", label: "Sit up", kind: "sit" },
   { name: "turn", label: "Seated pivot (state TURNING)", kind: "turn" },
   { name: "lookback", label: "Look back over the shoulder", kind: "lookback" },
   { name: "popup", label: "Pop up (state TAKEOFF)", kind: "popup" },
-  { name: "ride_lookup", label: "Look up (camera only)", kind: "lookup" },
+  { name: "ride_forward", label: "Ride the shoulder (standing RIDING, forward view)", kind: "ridefwd" },
+  { name: "ride_lookup", label: "Look up (synthetic swipe in RIDING, camera only)", kind: "lookup" },
   { name: "ride_lookdown", label: "Swipe down / look down (camera only)", kind: "lookdown" },
-  { name: "ride_lookright", label: "Look right (camera only)", kind: "lookright" },
-  { name: "ride_lookleft", label: "Look left (camera only)", kind: "lookleft" },
+  { name: "ride_lookright", label: "Look right (synthetic swipe in RIDING, camera only)", kind: "lookright" },
+  { name: "ride_lookleft", label: "Look left (synthetic swipe in RIDING, camera only)", kind: "lookleft" },
 ];
 
 // Target kind implied by a step row label (pending rows carry the same labels
@@ -221,6 +267,7 @@ function labelKind(name) {
   if (/seated pivot|turn \(seated pivot\)|turn to shore/i.test(n)) return "turn";
   if (/look back/i.test(n)) return "lookback";
   if (/pop-?up/i.test(n)) return "popup";
+  if (/ride the shoulder/i.test(n)) return "ridefwd";
   if (/look down|swipe down/i.test(n)) return "lookdown";
   if (/look up|swipe up/i.test(n)) return "lookup";
   if (/look right/i.test(n)) return "lookright";
@@ -482,6 +529,7 @@ const POLL_EXPR = `(() => {
     outcome: st.outcome ?? null, holdTime: st.holdTime ?? null,
     line: st.line ?? null, trim: st.trim ?? null, zone: st.zone ?? null,
     quality: st.quality ?? null, hint: st.hint ?? null,
+    strokePhase: st.strokePhase ?? null,
   } : null;
   const rep = window.__inwaveScriptReport || null;
   let report = null;
@@ -548,6 +596,7 @@ const TARGET_KIND_BY_NAME = {
   turn: "turn",
   lookback: "lookback",
   popup: "popup",
+  ride_forward: "ridefwd",
   ride_lookup: "lookup",
   ride_lookdown: "lookdown",
   ride_lookright: "lookright",
@@ -598,6 +647,7 @@ function buildMonitorExpr(pendingNames, scheduleObj) {
       if (/seated pivot|turn \\(seated pivot\\)|turn to shore/i.test(name)) return 'turn';
       if (/look back/i.test(name)) return 'lookback';
       if (/pop-?up/i.test(name)) return 'popup';
+      if (/ride the shoulder/i.test(name)) return 'ridefwd';
       if (/look down|swipe down/i.test(name)) return 'lookdown';
       if (/look up|swipe up/i.test(name)) return 'lookup';
       if (/look right/i.test(name)) return 'lookright';
@@ -615,6 +665,7 @@ function buildMonitorExpr(pendingNames, scheduleObj) {
           return /seated pivot|turn \\(seated pivot\\)|turn to shore/i.test(name) || s === 'TURNING' || mode === 'TURNING';
         case 'lookback': return /look back/i.test(name) && (s === 'CHASE' || mode === 'CHASE');
         case 'popup': return /pop-?up/i.test(name) || s === 'TAKEOFF' || mode === 'TAKEOFF';
+        case 'ridefwd': return /ride the shoulder/i.test(name) && (s === 'RIDING' || mode === 'RIDING');
         case 'lookdown': return /look down|swipe down/i.test(name) && (s === 'RIDING' || mode === 'RIDING');
         case 'lookup': return /look up|swipe up/i.test(name) && (s === 'RIDING' || mode === 'RIDING');
         case 'lookright': return /look right/i.test(name) && (s === 'RIDING' || mode === 'RIDING');
@@ -632,6 +683,7 @@ function buildMonitorExpr(pendingNames, scheduleObj) {
           return /seated pivot|turn \\(seated pivot\\)|turn to shore/i.test(name) || ms === 'TURNING' || mode === 'TURNING';
         case 'lookback': return /look back/i.test(name);
         case 'popup': return /pop-?up/i.test(name) || ms === 'TAKEOFF' || mode === 'TAKEOFF';
+        case 'ridefwd': return /ride the shoulder/i.test(name);
         case 'lookdown': return /look down|swipe down/i.test(name);
         case 'lookup': return /look up|swipe up/i.test(name);
         case 'lookright': return /look right/i.test(name);
@@ -645,17 +697,29 @@ function buildMonitorExpr(pendingNames, scheduleObj) {
       const mode = String(st.mode || '');
       const stateNow = mode || ms;
       const popUp = Number(st.popUp);
+      const speed = Number(st.speed);
+      const strokePhase = Number(st.strokePhase);
       const gazePitch = Number(st.gazePitch);
       const gazeOverBoard = Math.abs(Math.atan2(
         Math.sin(Number(st.gazeYaw || 0) - Number(st.yaw || 0)),
         Math.cos(Number(st.gazeYaw || 0) - Number(st.yaw || 0)),
       ));
       switch (kind) {
-        case 'paddle': return stateNow === 'PADDLE' && elapsed >= 0.35;
+        // Late in the 1.0 s "Paddle out" step: the board has picked up paddle
+        // speed AND the right arm (scene.getStrokePhase) is inside its
+        // underwater pull window (phase 0.04..0.30, src/arms.ts stroke knots),
+        // so the arms/hands are genuinely stroking, not resting on the deck.
+        case 'paddle': {
+          if (stateNow !== 'PADDLE') return false;
+          const phaseOk = Number.isFinite(strokePhase) ? strokePhase >= 0.03 && strokePhase <= 0.34 : elapsed >= 0.8;
+          const speedOk = Number.isFinite(speed) ? speed >= 0.5 : elapsed >= 0.8;
+          return phaseOk && speedOk;
+        }
         case 'sit': return stateNow === 'SITTING' && (gazePitch >= 0.24 || elapsed >= 0.13);
         case 'turn': return stateNow === 'TURNING' && special >= 0.5;
         case 'lookback': return stateNow === 'CHASE' && (gazeOverBoard >= 1.2 || elapsed >= 0.4);
         case 'popup': return stateNow === 'TAKEOFF' && (popUp >= 0.5 || elapsed >= 1.3);
+        case 'ridefwd': return stateNow === 'RIDING' && popUp >= 0.9 && elapsed >= 0.35;
         case 'lookdown': return stateNow === 'RIDING' && (gazePitch >= 0.55 || elapsed >= 0.25);
         case 'lookup': return stateNow === 'RIDING' && (gazePitch <= -0.03 || elapsed >= 0.2);
         case 'lookright': return stateNow === 'RIDING' && elapsed >= 0.2;
@@ -672,6 +736,7 @@ function buildMonitorExpr(pendingNames, scheduleObj) {
       outcome: st.outcome ?? null, holdTime: st.holdTime ?? null,
       line: st.line ?? null, trim: st.trim ?? null, zone: st.zone ?? null,
       quality: st.quality ?? null, hint: st.hint ?? null,
+      strokePhase: st.strokePhase ?? null,
     });
     const motion = {
       pending: init.pending.slice(),
@@ -1323,19 +1388,402 @@ async function main() {
     // ignore
   }
 
+  // --- Look run: ride_lookup / ride_lookright / ride_lookleft ----------------
+  // The full-loop script has no look up/right/left steps, and while a script
+  // runner is active the runner's input replaces real pointer input. So after
+  // the completed run above (its report stays in `scriptReport`), start a
+  // second run and click the tune panel's own Stop button (#tune-script-stop)
+  // as soon as state.mode === "RIDING": that aborts the second runner and
+  // gives input back to PointerDrag (src/input.ts). Then drive real
+  // PointerEvents (pointerType touch) on #scene: one held drag right, left,
+  // up; after the review state proves the look moved, freeze the clock, save
+  // the PNG, resume. The second run's aborted report is recorded under
+  // `lookRun` and never replaces the completed `scriptReport`.
+  const wrapPi = (a) => {
+    let w = Number(a) % (Math.PI * 2);
+    if (w > Math.PI) w -= Math.PI * 2;
+    if (w < -Math.PI) w += Math.PI * 2;
+    return w;
+  };
+  const num3 = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Number(n.toFixed(3)) : null;
+  };
+  const lookTargets = pendingTargets.filter((t) => LOOK_TARGET_NAMES.includes(t.name));
+  const lookMissDetails = new Map();
+  const lookRun = {
+    performed: false,
+    reason: null,
+    error: null,
+    note: "Full-loop script has no look up/right/left steps. A second full-loop run was started, stopped through the product Stop button (#tune-script-stop) when state.mode === RIDING (runner aborted, real pointer input active), then real PointerEvents (pointerType touch) were dispatched on #scene through PointerDrag (src/input.ts): one held drag right (+dx), left (-dx), up (-dy). Each make capture froze window.inwaveCaptureTickMs = 0 only after window.__inwave showed the gaze change. This aborted second run never replaces the completed scriptReport.",
+    stopRow: null,
+    stopState: null,
+    abortedRun: null,
+    baseline: null,
+    drag: null,
+    stages: [],
+  };
+  if (lookTargets.length > 0) {
+    if (timedOut) {
+      lookRun.reason = `overall --timeout-ms (${timeoutMs} ms) reached before the full-loop script completed; look run skipped`;
+    } else if (!scriptReport) {
+      lookRun.reason = "full-loop script produced no report; look run skipped";
+    } else {
+      const LOOK_TIMEOUT_MS = 15000;
+      let pointerDown = false;
+      let lastPointer = null;
+      const pointerExpr = (type, x, y, buttons) => `(() => {
+        const c = document.querySelector('#scene');
+        if (!c) return 'no-canvas';
+        const ev = new PointerEvent(${JSON.stringify(type)}, {
+          pointerId: 47, pointerType: 'touch', isPrimary: true,
+          bubbles: true, cancelable: true, composed: true,
+          clientX: ${Number(x).toFixed(2)}, clientY: ${Number(y).toFixed(2)},
+          button: 0, buttons: ${buttons},
+        });
+        c.dispatchEvent(ev);
+        return true;
+      })()`;
+      const waitLookState = async (predicate, label) => {
+        const start = Date.now();
+        let last = null;
+        while (Date.now() - start < LOOK_TIMEOUT_MS) {
+          const snap = await poll();
+          if (snap) {
+            last = snap;
+            const st = snap.state || {};
+            if (st.mode !== "RIDING") {
+              return { ok: false, rideEnded: true, reason: `left RIDING (mode ${st.mode ?? "?"}) before '${label}' settled`, last };
+            }
+            if (predicate(st)) return { ok: true, snap, st };
+          }
+          await sleep(40);
+        }
+        const st = last?.state || {};
+        return {
+          ok: false,
+          rideEnded: false,
+          reason: `'${label}' condition not reached within ${LOOK_TIMEOUT_MS} ms wall (last mode=${st.mode ?? "?"}, gazeYaw=${num3(st.gazeYaw)}, gazePitch=${num3(st.gazePitch)})`,
+          last,
+        };
+      };
+      try {
+        lookRun.performed = true;
+        await evalJs(`(() => {
+          const m = window.__inwaveMotion;
+          if (m && typeof m.stop === 'function') m.stop();
+          return true;
+        })()`);
+        currentEffectiveTick = 0;
+        await applyTick(MAX_FAST_TICK);
+        // Make sure the second run also forces outcome=ride (select still holds it).
+        await evalJs(`(() => {
+          const sel = document.querySelector('#tune-script-outcome');
+          if (!sel) return false;
+          sel.value = 'ride';
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`);
+        const run2ClickedAt = Date.now();
+        const clicked2 = await evalJs(`(() => {
+          const b = document.querySelector('#tune-script-run');
+          if (!b || b.disabled) return false;
+          b.click();
+          return true;
+        })()`);
+        if (!clicked2) throw new Error("could not click #tune-script-run for the look run (button missing or disabled)");
+        // Fast-forward the second run (max 12 substeps/frame) until RIDING.
+        const atRide = await waitFor(
+          async () => {
+            const snap = await poll();
+            return snap && snap.state?.mode === "RIDING" ? snap : null;
+          },
+          { timeout: 30000, every: 35, label: "look run reaching RIDING" },
+        );
+        const stopRow = atRide.rows.find((r) => r.status === "LIVE") || null;
+        lookRun.stopRow = stopRow ? { name: stopRow.name, meta: stopRow.meta } : null;
+        const stopState = atRide.state || {};
+        lookRun.stopState = {
+          mode: stopState.mode ?? null,
+          simT: num3(stopState.simT),
+          gazeYaw: num3(stopState.gazeYaw),
+          gazePitch: num3(stopState.gazePitch),
+          yaw: num3(stopState.yaw),
+          popUp: num3(stopState.popUp),
+          speed: num3(stopState.speed),
+        };
+        const stopClicked = await evalJs(`(() => {
+          const b = document.querySelector('#tune-script-stop');
+          if (!b || b.disabled) return false;
+          b.click();
+          return true;
+        })()`);
+        if (!stopClicked) throw new Error("could not click #tune-script-stop for the look run (button missing or disabled)");
+        await sleep(30);
+        const afterStop = await poll();
+        lookRun.abortedRun = afterStop?.report?.run
+          ? {
+              status: afterStop.report.run.status ?? "",
+              stepsOk: afterStop.report.run.stepsOk ?? 0,
+              stepsTotal: afterStop.report.run.stepsTotal ?? 0,
+              stepsOff: afterStop.report.run.stepsOff ?? 0,
+            }
+          : null;
+        if (!afterStop || afterStop.state?.mode !== "RIDING") {
+          throw new Error(`after clicking Stop the state left RIDING (mode ${afterStop?.state?.mode ?? "?"}); look run aborted`);
+        }
+        // Back to the capture-grade pace; let the forward pose/gaze settle.
+        currentEffectiveTick = 0;
+        await applyTick(schedule.fast);
+        const forwardReady = await waitLookState(
+          (st) =>
+            (st.gazePitch ?? 0) >= 0.285 &&
+            Math.abs(wrapPi((st.gazeYaw ?? Math.PI) - Math.PI)) <= 0.12 &&
+            (st.simT ?? 0) >= (stopState.simT ?? 0) + 0.15,
+          "forward RIDING baseline",
+        );
+        if (!forwardReady.ok) throw new Error(`baseline: ${forwardReady.reason}`);
+        const baselineSnap = forwardReady.snap;
+        const baseline = baselineSnap.state || {};
+        lookRun.baseline = {
+          mode: baseline.mode ?? null,
+          simT: num3(baseline.simT),
+          yaw: num3(baseline.yaw),
+          gazeYaw: num3(baseline.gazeYaw),
+          gazePitch: num3(baseline.gazePitch),
+          popUp: num3(baseline.popUp),
+          speed: num3(baseline.speed),
+        };
+        const geom = await evalJs(`(() => {
+          const c = document.querySelector('#scene');
+          if (!c) return null;
+          const r = c.getBoundingClientRect();
+          const w = c.clientWidth || window.innerWidth || 360;
+          const h = c.clientHeight || window.innerHeight || 640;
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, min: Math.min(w, h) };
+        })()`);
+        if (!geom) throw new Error("canvas #scene not found for synthetic pointer drags");
+        // Same reference distance as PointerDrag.viewportMin/referenceDistance:
+        // max(120, min(clientW, clientH) * 0.38). Swipe right/left by 0.32 ref
+        // widths -> steering look target ~0.32 * 2.4 = 0.77 rad; drag up by
+        // 0.62 ref -> lookY distance 0.593 -> gazePitch target clamps to -0.12.
+        const refPx = Math.max(120, geom.min * 0.38);
+        const dxPx = Math.round(0.32 * refPx);
+        const dyPx = -Math.round(0.62 * refPx);
+        const cx = geom.x;
+        const cy = geom.y;
+        lookRun.drag = {
+          refPx: num3(refPx),
+          dxPx,
+          dyPx,
+          pointerType: "touch",
+          pointerId: 47,
+          canvas: { x: num3(cx), y: num3(cy), w: num3(geom.w), h: num3(geom.h), minSide: num3(geom.min) },
+          note: "right/left = +dx/-dx from press point; up = dy -0.62 ref; same held pointer across all three stages",
+        };
+        const baseYaw = Number(baseline.gazeYaw ?? 0);
+        const basePitch = Number(baseline.gazePitch ?? 0);
+        const stages = [
+          {
+            name: "ride_lookright",
+            phase: "right",
+            label: "Hold-drag right (camera look right)",
+            x: cx + dxPx,
+            y: cy,
+            describe: "state RIDING and wrapPi(gazeYaw - baseline.gazeYaw) >= +0.55 rad",
+            test: (st) => wrapPi((st.gazeYaw ?? 0) - baseYaw) >= 0.55,
+          },
+          {
+            name: "ride_lookleft",
+            phase: "left",
+            label: "Hold-drag left (camera look left)",
+            x: cx - dxPx,
+            y: cy,
+            describe: "state RIDING and wrapPi(gazeYaw - baseline.gazeYaw) <= -0.55 rad",
+            test: (st) => wrapPi((st.gazeYaw ?? 0) - baseYaw) <= -0.55,
+          },
+          {
+            name: "ride_lookup",
+            phase: "up",
+            label: "Hold-drag up (camera look up)",
+            x: cx,
+            y: cy + dyPx,
+            describe: "state RIDING, gazePitch lift >= 0.32 rad below baseline and gazeYaw within 0.22 rad of forward",
+            test: (st) =>
+              (st.gazePitch ?? 0) - basePitch <= -0.32 &&
+              Math.abs(wrapPi((st.gazeYaw ?? 0) - baseYaw)) <= 0.22,
+          },
+        ];
+        const captureLookNow = async (target, label, phase, wallBase) => {
+          await evalJs("window.inwaveCaptureTickMs = 0; true");
+          currentEffectiveTick = 0;
+          await evalJs(WAIT_TWO_RAF_EXPR, { timeoutMs: 20000 });
+          await sleep(40);
+          const frozenSnap = await evalJs(POLL_EXPR);
+          const st = frozenSnap?.state || {};
+          if (!frozenSnap || st.mode !== "RIDING") {
+            return { ok: false, reason: `state left RIDING at freeze (mode ${st.mode ?? "?"})`, frozenSnap };
+          }
+          const freezeStart = Date.now();
+          const shot = await send("Page.captureScreenshot", { format: "png", fromSurface: true }, 30000);
+          const buf = Buffer.from(shot.data, "base64");
+          const pngPath = join(outDir, `${target.name}.png`);
+          writeFileSync(pngPath, buf);
+          const frozenMs = Date.now() - freezeStart;
+          const stepLabel = `${label} [synthetic pointer drag, script stopped]`;
+          const entry = makeCaptureEntry(target.name, stepLabel, frozenSnap, "", buf, pngPath, wallBase, frozenMs);
+          entry.rowStatus = "STOPPED";
+          entry.stepLabel = stepLabel;
+          entry.state = st.mode || entry.state;
+          entry.meta = `synthetic ${phase} look drag · second script run stopped in RIDING`;
+          entry.headingDeg = Math.round(((st.yaw ?? 0) * 180) / Math.PI);
+          entry.gazeDeg = Math.round(((st.gazeYaw ?? 0) * 180) / Math.PI);
+          entry.gazePitchDeg = Math.round(((st.gazePitch ?? 0) * 180) / Math.PI);
+          entry.reviewState = st;
+          entry.headingRad = st.yaw ?? null;
+          entry.gazeYawRad = st.gazeYaw ?? null;
+          entry.gazePitchRad = st.gazePitch ?? null;
+          entry.tickMsAtCapture = schedule.fast;
+          entry.substepsAtCapture = substepsFor(schedule.fast);
+          entry.substepMsAtCapture = SUBSTEP_MS;
+          entry.monitorPhaseElapsedSec = null;
+          entry.monitorSpecialElapsedSec = null;
+          entry.runPhase = "look";
+          entry.lookPhase = phase;
+          entry.deltaGazeYawRad = num3(wrapPi((st.gazeYaw ?? 0) - baseYaw));
+          entry.deltaGazePitchRad = num3((st.gazePitch ?? 0) - basePitch);
+          entry.deltaHeadingRad = num3(wrapPi((st.yaw ?? 0) - (baseline.yaw ?? 0)));
+          captures.push(entry);
+          return { ok: true, entry, frozenSnap, frozenMs };
+        };
+        try {
+          const downRes = await evalJs(pointerExpr("pointerdown", cx, cy, 1));
+          if (downRes !== true) throw new Error(`pointerdown dispatch failed (${downRes})`);
+          pointerDown = true;
+          lastPointer = { x: cx, y: cy };
+          let rideGone = false;
+          for (const stage of stages) {
+            const target = lookTargets.find((t) => t.name === stage.name) || null;
+            const record = {
+              name: stage.name,
+              phase: stage.phase,
+              label: stage.label,
+              requested: Boolean(target),
+              captured: false,
+              condition: stage.describe,
+              pointer: { x: num3(stage.x), y: num3(stage.y) },
+              detail: null,
+            };
+            lookRun.stages.push(record);
+            if (rideGone) {
+              record.detail = `skipped: ${lookRun.reason ?? "ride already ended"}`;
+              if (target) lookMissDetails.set(stage.name, `look run: ${record.detail}`);
+              continue;
+            }
+            const moveRes = await evalJs(pointerExpr("pointermove", stage.x, stage.y, 1));
+            lastPointer = { x: stage.x, y: stage.y };
+            if (moveRes !== true) {
+              record.detail = `pointermove dispatch failed (${moveRes})`;
+              if (target) lookMissDetails.set(stage.name, `look run: ${record.detail}`);
+              continue;
+            }
+            if (!target) continue; // not requested: pointer just moves on
+            const ready = await waitLookState(stage.test, stage.label);
+            if (!ready.ok) {
+              record.detail = ready.reason;
+              lookMissDetails.set(stage.name, `look run: ${ready.reason}`);
+              console.error(`[warn] ${stage.name}: look run: ${ready.reason}`);
+              if (ready.rideEnded) {
+                rideGone = true;
+                lookRun.reason = ready.reason;
+              }
+              continue;
+            }
+            const frozen = await captureLookNow(target, stage.label, stage.phase, run2ClickedAt);
+            if (!frozen.ok) {
+              record.detail = frozen.reason;
+              lookMissDetails.set(stage.name, `look run: ${frozen.reason}`);
+              console.error(`[warn] ${stage.name}: look run: ${frozen.reason}`);
+              currentEffectiveTick = 0;
+              await applyTick(schedule.fast);
+              continue;
+            }
+            const st = frozen.entry.reviewState || {};
+            record.captured = true;
+            record.gazeYawRad = num3(st.gazeYaw);
+            record.gazePitchRad = num3(st.gazePitch);
+            record.yawRad = num3(st.yaw);
+            record.deltaGazeYawRad = frozen.entry.deltaGazeYawRad;
+            record.deltaGazePitchRad = frozen.entry.deltaGazePitchRad;
+            record.deltaHeadingRad = frozen.entry.deltaHeadingRad;
+            record.mode = st.mode ?? null;
+            record.simT = num3(st.simT);
+            record.frames = frozen.frozenSnap.frames ?? null;
+            record.pngBytes = frozen.entry.bytes;
+            const idx = pendingTargets.indexOf(target);
+            if (idx >= 0) pendingTargets.splice(idx, 1);
+            currentEffectiveTick = 0;
+            await applyTick(schedule.fast);
+            console.error(
+              `[capture] ${target.name} <- ${stage.label} (${st.mode || "?"}, gazeYaw ${num3(st.gazeYaw)} (${frozen.entry.deltaGazeYawRad >= 0 ? "+" : ""}${frozen.entry.deltaGazeYawRad} vs forward), gazePitch ${num3(st.gazePitch)} (${frozen.entry.deltaGazePitchRad} vs forward), ${frozen.entry.bytes} B, frame ${frozen.frozenSnap.frames}, png ${frozen.frozenMs}ms)`,
+            );
+            // Brief settle so the ride camera damping follows the new look
+            // before the next stage moves the pointer again.
+            const settle = await waitLookState((s) => (s.simT ?? 0) >= (st.simT ?? 0) + 0.18, `${stage.label} settle`);
+            if (!settle.ok) {
+              if (settle.rideEnded) {
+                rideGone = true;
+                lookRun.reason = settle.reason;
+              }
+            }
+          }
+        } finally {
+          if (pointerDown && lastPointer) {
+            try {
+              await evalJs(pointerExpr("pointerup", lastPointer.x, lastPointer.y, 0));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch (err) {
+        lookRun.error = String(err?.message ?? err);
+        console.error(`[warn] look run failed: ${lookRun.error}`);
+      }
+      for (const t of lookTargets) {
+        if (!captures.some((c) => c.name === t.name) && !lookMissDetails.has(t.name)) {
+          lookMissDetails.set(
+            t.name,
+            `look run: ${lookRun.error || lookRun.reason || "target was not captured by the synthetic pointer drag sequence"}`,
+          );
+        }
+      }
+    }
+    if (lookRun.reason && !lookRun.error && lookRun.stages.length === 0) {
+      for (const t of lookTargets) {
+        if (!captures.some((c) => c.name === t.name) && !lookMissDetails.has(t.name)) {
+          lookMissDetails.set(t.name, `look run: ${lookRun.reason}`);
+        }
+      }
+    }
+  }
+
   // Remaining pending targets never captured.
   const seenLiveSet = new Set(monitorSeenLive || []);
   for (const t of pendingTargets) {
     const wasSeen = seenLiveSet.has(t.name);
+    const lookDetail = lookMissDetails.get(t.name) || null;
     const detail = timedOut
       ? `overall --timeout-ms (${timeoutMs} ms) reached before '${t.label}' was captured`
-      : wasSeen
-        ? `step for '${t.label}' went LIVE but its capture condition was not reached before the script finished`
-        : `no LIVE row matched '${t.label}' during the whole run (not a step in this build's full-loop script?)`;
+      : lookDetail
+        ? lookDetail
+        : wasSeen
+          ? `step for '${t.label}' went LIVE but its capture condition was not reached before the script finished`
+          : `no LIVE row matched '${t.label}' during the whole run (not a step in this build's full-loop script?)`;
     console.error(`[warn] ${t.name}: ${detail}`);
     missed.push({
       name: t.name,
-      reason: timedOut ? "timeout" : wasSeen ? "condition-not-met" : "step-never-live",
+      reason: timedOut ? "timeout" : wasSeen ? "condition-not-met" : lookDetail ? "look-condition-not-met" : "step-never-live",
       detail,
       stepLabel: t.label,
     });
@@ -1381,6 +1829,7 @@ async function main() {
     liveStepsSeen,
     seenLiveTargets: monitorSeenLive,
     scriptReport,
+    lookRun,
     pageErrors,
   };
   const reportPath = join(outDir, "motion-report.json");
@@ -1405,6 +1854,13 @@ async function main() {
     }
   } else {
     console.error(`[warn] no __inwaveScriptReport captured${timedOut ? " (overall timeout)" : ""}`);
+  }
+  if (targetsToRun.some((t) => LOOK_TARGET_NAMES.includes(t.name))) {
+    const okLooks = captures.filter((c) => LOOK_TARGET_NAMES.includes(c.name)).length;
+    const lookReq = targetsToRun.filter((t) => LOOK_TARGET_NAMES.includes(t.name)).length;
+    console.error(
+      `[look] synthetic pointer look run: performed=${lookRun.performed} captured ${okLooks}/${lookReq}${lookRun.error ? ` · error: ${lookRun.error}` : ""}${lookRun.reason && lookRun.stages.length === 0 ? ` · ${lookRun.reason}` : ""}`,
+    );
   }
   const pad = (s, n) => {
     const str = String(s ?? "");

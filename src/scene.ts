@@ -72,11 +72,21 @@ import {
 import {
   BOARD_TONE,
   DECK_CANVAS,
+  DECK_GRAIN,
   DECK_LAYOUT,
   DECK_PALETTE,
+  DECK_WEAR,
+  deckRegionAt,
+  deckWearAmountAt,
   traceDeckOutline,
   traceRoundedRect,
 } from "./board-deck.ts";
+import {
+  BOARD_RAIL_RIM,
+  BOARD_WET,
+  boardMaterialGlsl,
+} from "./board-material.ts";
+import { rngFromSeed } from "./rng.ts";
 import {
   MAX_WAVES,
   packWaves,
@@ -116,6 +126,7 @@ const legWaterPoints = Array.from({ length: 4 }, () => new THREE.Vector3());
 const legTintLocal = Array.from({ length: 2 }, () => new THREE.Vector3());
 const legTintWorld = new THREE.Vector3();
 const legWetWorld = new THREE.Vector3();
+const tailSplashTmp = new THREE.Vector3();
 function placeSegment(
   mesh: THREE.Mesh,
   ax: number,
@@ -1069,12 +1080,63 @@ function makeDeckTexture(): THREE.CanvasTexture {
     // renderer paints.
     ctx.fillStyle = DECK_PALETTE.base;
     ctx.fillRect(0, 0, DECK_CANVAS.width, DECK_CANVAS.height);
-    // Subtle wax speckle on the base only; keeps the glass feel without
-    // dirtying the graphics painted over it.
-    ctx.fillStyle = "rgba(96,88,74,0.05)";
-    for (let i = 0; i < 1400; i++) {
-      ctx.fillRect(Math.random() * DECK_CANVAS.width, Math.random() * DECK_CANVAS.height, 2, 2);
-    }
+    // Deterministic wax grain + worn-wax overlays. Painted after the
+    // graphics AND again over the logo once it loads (the seeded rng makes
+    // both passes identical), so the grain crosses the logo art too: the
+    // mark reads as printed under the same waxed surface, never a sticker.
+    const paintWaxOverlays = (): void => {
+      const rng = rngFromSeed(DECK_GRAIN.seed);
+      const paintable = (x: number, y: number): boolean => {
+        const region = deckRegionAt(x, y);
+        return (
+          region !== "out" &&
+          region !== "rail" &&
+          region !== "railPin" &&
+          region !== "noseBlock"
+        );
+      };
+      for (let i = 0; i < DECK_GRAIN.specks; i++) {
+        const x = rng() * DECK_CANVAS.width;
+        const y = rng() * DECK_CANVAS.height;
+        if (!paintable(x, y)) continue;
+        const wear = deckWearAmountAt(x, y);
+        const dark = rng() < 0.6;
+        ctx.fillStyle = dark
+          ? `rgba(96,88,74,${(DECK_GRAIN.darkAlpha + wear * 0.03).toFixed(3)})`
+          : `rgba(255,252,240,${(DECK_GRAIN.lightAlpha + wear * 0.02).toFixed(3)})`;
+        const s = dark ? 2 : 1 + Math.floor(rng() * 2);
+        ctx.fillRect(x, y, s, s);
+      }
+      // Wide faint matte blotches: the hand-waxed patchiness, never a grid.
+      for (let i = 0; i < DECK_GRAIN.blotches; i++) {
+        const x = rng() * DECK_CANVAS.width;
+        const y = rng() * DECK_CANVAS.height;
+        if (!paintable(x, y)) continue;
+        const r = 8 + rng() * 26;
+        const g = ctx.createRadialGradient(x, y, 1, x, y, r);
+        g.addColorStop(0, `rgba(120,110,92,${(0.035 + 0.02 * rng()).toFixed(3)})`);
+        g.addColorStop(1, "rgba(120,110,92,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+      // Worn-wax zones: softly brighter matte patches where the body
+      // presses the deck (prone chest + standing front foot, back foot).
+      for (const zone of [DECK_WEAR.front, DECK_WEAR.back]) {
+        const cx0 = (zone.x0 + zone.x1) / 2;
+        const cy0 = (zone.y0 + zone.y1) / 2;
+        const rr = Math.max((zone.x1 - zone.x0) / 2, (zone.y1 - zone.y0) / 2);
+        const g = ctx.createRadialGradient(cx0, cy0, rr * 0.2, cx0, cy0, rr);
+        g.addColorStop(0, `rgba(255,251,238,${(0.1 * DECK_WEAR.strength).toFixed(3)})`);
+        g.addColorStop(1, "rgba(255,251,238,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(
+          zone.x0 - DECK_WEAR.falloffPx,
+          zone.y0 - DECK_WEAR.falloffPx,
+          zone.x1 - zone.x0 + DECK_WEAR.falloffPx * 2,
+          zone.y1 - zone.y0 + DECK_WEAR.falloffPx * 2,
+        );
+      }
+    };
     // Deep-navy nose block over the forward tip.
     ctx.fillStyle = DECK_PALETTE.noseBlock;
     ctx.fillRect(0, 0, DECK_CANVAS.width, DECK_LAYOUT.noseBlockY1);
@@ -1139,19 +1201,23 @@ function makeDeckTexture(): THREE.CanvasTexture {
     );
     strokeOutline(DECK_LAYOUT.railPinInsetPx * 2, DECK_PALETTE.rail);
     ctx.restore();
-    // Cream logo panel with a teal border: a clean contrasting field for the
-    // owner mark, painted over the graphics in the near-camera visible zone.
+    paintWaxOverlays();
+    // Cream logo panel: a clean contrasting field for the owner mark. No
+    // hard border stroke any more - a stickered edge is exactly the look
+    // that made the mark read as a decal instead of printed glass.
     const panel = DECK_LAYOUT.panel;
     ctx.beginPath();
     traceRoundedRect(ctx, panel);
     ctx.fillStyle = DECK_PALETTE.panel;
     ctx.fill();
-    ctx.strokeStyle = DECK_PALETTE.panelBorder;
-    ctx.lineWidth = panel.borderPx;
-    ctx.stroke();
-    // Owner logo (/logo.webp), drawn unmodified at its native 4:1 aspect.
+    // Owner logo (/logo.webp), drawn unmodified at its native 4:1 aspect,
+    // multiplied onto the panel so it picks up the deck tone, and re-grained
+    // afterwards so the wax crosses it like the rest of the deck.
     const logoImg = new Image();
     logoImg.onload = () => {
+      ctx.save();
+      ctx.globalCompositeOperation = "multiply";
+      ctx.globalAlpha = 0.94;
       ctx.drawImage(
         logoImg,
         DECK_LAYOUT.logo.x,
@@ -1159,6 +1225,8 @@ function makeDeckTexture(): THREE.CanvasTexture {
         DECK_LAYOUT.logo.w,
         DECK_LAYOUT.logo.h,
       );
+      ctx.restore();
+      paintWaxOverlays();
       if (deckTexture) deckTexture.needsUpdate = true;
     };
     logoImg.src = "/logo.webp";
@@ -1667,6 +1735,125 @@ export function createScene(
     clearcoatRoughness: 0.7,
     specularIntensity: 0.4,
   });
+
+  // Procedural material response (src/board-material.ts, flat-art shader
+  // shifts only - no textures, no image files):
+  //   deck   - wet water film where the sea touches the board (wet vs dry
+  //            reflect differently) over a matte wax grain;
+  //   bottom - sun/moon glint that rises as the board tilts the underside
+  //            toward the light;
+  //   rails  - a grazing-angle edge highlight line, warm at noon / cool
+  //            moonlit at night, brighter on the lit side.
+  const boardGlsl = boardMaterialGlsl();
+  const deckUniforms = {
+    uIwWetTail: { value: halfL + 0.25 },
+    uIwWetNose: { value: -halfL - 0.25 },
+    uIwWetAmt: { value: 0 },
+    uIwNight: { value: 0 },
+  };
+  const boardGlowUniforms = {
+    uIwLightDir: { value: new THREE.Vector3(0, 1, 0) },
+    uIwLightColor: { value: new THREE.Color(1, 1, 1) },
+    uIwNight: { value: 0 },
+  };
+  const num = (n: number): string => n.toFixed(6);
+  boardMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, deckUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+${boardGlsl}
+uniform float uIwWetTail;
+uniform float uIwWetNose;
+uniform float uIwWetAmt;
+uniform float uIwNight;`,
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+  float iwWet = iwBoardWet((0.5 - vMapUv.y) * ${num(BOARD_DIMS.length)}, uIwWetTail, uIwWetNose, uIwWetAmt);
+  diffuseColor.rgb *= mix(1.0, ${num(BOARD_WET.albedoWet)}, iwWet);`,
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, ${num(BOARD_WET.roughWet)}, iwWet);
+  roughnessFactor = clamp(roughnessFactor + iwWaxGrainRough(vMapUv) * (1.0 - iwWet), 0.045, 1.0);`,
+      )
+      .replace(
+        "#include <lights_physical_fragment>",
+        `#include <lights_physical_fragment>
+#ifdef USE_CLEARCOAT
+  material.clearcoat = mix(material.clearcoat, ${num(BOARD_WET.clearcoatWet)}, iwWet);
+  material.clearcoatRoughness = mix(material.clearcoatRoughness, ${num(BOARD_WET.clearcoatRoughWet)}, iwWet);
+#endif`,
+      );
+  };
+  const boardWorldVaryingsVertex = (shader: {
+    vertexShader: string;
+    fragmentShader: string;
+    uniforms: Record<string, THREE.IUniform>;
+  }): void => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vIwWorldNormal;
+varying vec3 vIwWorldPos;`,
+      )
+      .replace(
+        "#include <beginnormal_vertex>",
+        `#include <beginnormal_vertex>
+vIwWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vIwWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+      );
+  };
+  const boardWorldVaryingsFragmentPars = `
+${boardGlsl}
+varying vec3 vIwWorldNormal;
+varying vec3 vIwWorldPos;
+uniform vec3 uIwLightDir;
+uniform vec3 uIwLightColor;
+uniform float uIwNight;`;
+  boardBottomMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, boardGlowUniforms);
+    boardWorldVaryingsVertex(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${boardWorldVaryingsFragmentPars}`)
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+  // Underside sun/moon glint: the flat hull bottom faces away from the sky
+  // light (glow ~0); as the board pitches/rolls, the underside rotates
+  // toward the light and catches the reflection.
+  totalEmissiveRadiance += uIwLightColor * iwBottomGlow(dot(normalize(vIwWorldNormal), uIwLightDir), uIwNight);`,
+      );
+  };
+  boardRailMaterial.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, boardGlowUniforms);
+    boardWorldVaryingsVertex(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\n${boardWorldVaryingsFragmentPars}`)
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+  // Rail edge highlight line: grazing-angle fresnel along the rail crown,
+  // brighter on the lit side. Warm cream at noon, cool moon at night.
+  {
+    vec3 iwN = normalize(vIwWorldNormal);
+    float iwDotNV = dot(iwN, normalize(cameraPosition - vIwWorldPos));
+    vec3 iwLh = normalize(vec3(uIwLightDir.x, 0.0, uIwLightDir.z) + vec3(0.0001, 0.0, 0.0001));
+    float iwSide = clamp(dot(iwN, iwLh), 0.0, 1.0);
+    vec3 iwRimCol = mix(vec3(${num(BOARD_RAIL_RIM.dayColour[0])}, ${num(BOARD_RAIL_RIM.dayColour[1])}, ${num(BOARD_RAIL_RIM.dayColour[2])}), vec3(${num(BOARD_RAIL_RIM.nightColour[0])}, ${num(BOARD_RAIL_RIM.nightColour[1])}, ${num(BOARD_RAIL_RIM.nightColour[2])}), uIwNight);
+    totalEmissiveRadiance += iwRimCol * iwRailRim(iwDotNV, iwSide, uIwNight);
+  }`,
+      );
+  };
   const boardMesh = new THREE.Mesh(weldedBoard, [
     boardMaterial,
     boardBottomMaterial,
@@ -3133,6 +3320,34 @@ export function createScene(
         }
       }
 
+      // Tail cutting spray: two small churn patches where the hull tail
+      // breaks the surface while the board actually moves (paddle-out,
+      // chase, ride). Gone at rest - never a permanent foam ring - and
+      // drawn through the existing body-splash slots so the sea shader and
+      // the wave body stay untouched.
+      {
+        const tailCut = THREE.MathUtils.clamp((rideSpeedSmooth - 0.55) / 2.6, 0, 1);
+        if (tailCut > 0.01) {
+          const tailSub = THREE.MathUtils.clamp(
+            (boardHeightAt(0, 1.02) - (board.heave + 0.028)) / 0.06,
+            0,
+            1,
+          );
+          const amp = tailCut * tailSub;
+          for (const side of [-1, 1] as const) {
+            tailSplashTmp.set(0.13 * side, 0, 1.02).applyMatrix4(boardGroup.matrixWorld);
+            const slot = bodySplashUniform[side > 0 ? 6 : 7]!;
+            const pulse = 0.72 + 0.28 * Math.sin(t * 11.0 + side * 1.9);
+            slot.set(
+              tailSplashTmp.x,
+              tailSplashTmp.z,
+              0.1 + 0.05 * amp,
+              amp * pulse * 0.8 * (1 - 0.25 * bodyNight),
+            );
+          }
+        }
+      }
+
       // Monkey kick/paddle splash at the monkey's own foot positions.
       if (monkeyMode && monkey) {
         const mk = Math.max(
@@ -3196,6 +3411,38 @@ export function createScene(
         BOARD_TONE.emissiveNight[1] * nightAmt + BOARD_TONE.emissiveLowSun[1] * lowSunAmt,
         BOARD_TONE.emissiveNight[2] * nightAmt + BOARD_TONE.emissiveLowSun[2] * lowSunAmt,
       );
+
+      // Wet film driver: scan the deck centreline for where the sea crosses
+      // the deck surface. The tail-side crossing wets z > wetTail, the
+      // nose-side crossing (pearl) wets z < wetNose; beyond-ends defaults
+      // keep the deck dry. Spray from speed + the pop-up burst lifts the
+      // whole film from below.
+      {
+        const cosP = Math.cos(board.pitch);
+        const sinP = Math.sin(board.pitch);
+        const deckWorldY = (sz: number): number =>
+          board.heave + deckSurfaceY(sz) * cosP - sz * sinP;
+        let wetTail = halfL + 0.25;
+        let wetNose = -halfL - 0.25;
+        for (let sz = -halfL + 0.08; sz <= halfL - 0.02; sz += 0.1) {
+          if (boardHeightAt(0, sz) < deckWorldY(sz)) continue;
+          if (sz >= 0) wetTail = Math.min(wetTail, sz);
+          else wetNose = Math.max(wetNose, sz);
+        }
+        const spray =
+          THREE.MathUtils.clamp(rideSpeedSmooth / 5.5, 0, 1) * BOARD_WET.sprayMax +
+          burstEnv * BOARD_WET.sprayBurst;
+        deckUniforms.uIwWetTail.value = wetTail;
+        deckUniforms.uIwWetNose.value = wetNose;
+        deckUniforms.uIwWetAmt.value = Math.min(BOARD_WET.sprayCap, spray);
+        deckUniforms.uIwNight.value = bodyNight;
+        // Underside glint + rail rim share the scene's sun/moon light: at
+        // night sunLight.color is already the moon tint and sunDir the moon
+        // direction, so one light pair drives both.
+        boardGlowUniforms.uIwLightDir.value.copy(sunDir).normalize();
+        boardGlowUniforms.uIwLightColor.value.copy(sunLight.color);
+        boardGlowUniforms.uIwNight.value = bodyNight;
+      }
 
       if (!skipRender) {
         // The clear colour follows the palette: any frame that is cleared but

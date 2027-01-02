@@ -81,7 +81,8 @@ export type DeckRegion =
   | "stringer"
   | "noseBlock"
   | "chevron"
-  | "traction";
+  | "traction"
+  | "wear";
 
 /** Representative visible colour of each region (sRGB hex). */
 export const DECK_REGION_COLOURS: Readonly<Record<Exclude<DeckRegion, "out">, string>> = {
@@ -93,6 +94,8 @@ export const DECK_REGION_COLOURS: Readonly<Record<Exclude<DeckRegion, "out">, st
   noseBlock: DECK_PALETTE.noseBlock,
   chevron: DECK_PALETTE.chevron,
   traction: DECK_PALETTE.traction,
+  /** Worn wax: slightly brighter matte ivory vs the fresh waxed base. */
+  wear: "#ddd6c2",
 };
 
 /**
@@ -128,6 +131,51 @@ export const DECK_LAYOUT = {
   /** Owner logo /logo.webp (900x225, 4:1) drawn unmodified at 448x112. */
   logo: { x: 32, y: 486, w: 448, h: 112, aspect: 4 },
 } as const;
+
+/**
+ * Deterministic wax grain, painted procedurally over the whole deck (and
+ * re-painted over the logo once it loads, so the mark reads as printed
+ * under the waxed surface). Seeded, so captures and tests are stable.
+ */
+export const DECK_GRAIN = {
+  seed: 20270102,
+  specks: 2600,
+  blotches: 110,
+  darkAlpha: 0.055,
+  lightAlpha: 0.05,
+} as const;
+
+/**
+ * Worn-wax zones: where the body presses the deck, the wax reads matte and
+ * slightly brighter (worn smooth). front = prone chest + standing front
+ * foot (the same board zone), back = standing back foot. Canvas pixels.
+ */
+export const DECK_WEAR = {
+  front: { x0: 198, x1: 314, y0: 1163, y1: 1456, radius: 52 },
+  back: { x0: 204, x1: 308, y0: 1512, y1: 1741, radius: 48 },
+  /** Overall strength of the worn-wax read (texture painter + tests). */
+  strength: 0.9,
+  /** Soft falloff width in canvas px around each zone. */
+  falloffPx: 34,
+} as const;
+
+/**
+ * Worn-wax amount 0..1 at a deck canvas point: 1 inside a wear zone,
+ * fading to 0 over DECK_WEAR.falloffPx outside it.
+ */
+export function deckWearAmountAt(cx: number, cy: number): number {
+  let best = 0;
+  for (const zone of [DECK_WEAR.front, DECK_WEAR.back] as const) {
+    const r = zone.radius;
+    const dx =
+      cx < zone.x0 + r ? zone.x0 + r - cx : cx > zone.x1 - r ? cx - (zone.x1 - r) : 0;
+    const dy =
+      cy < zone.y0 + r ? zone.y0 + r - cy : cy > zone.y1 - r ? cy - (zone.y1 - r) : 0;
+    const dist = Math.hypot(dx, dy) - r;
+    best = Math.max(best, 1 - smoothstep(dist, 0, DECK_WEAR.falloffPx));
+  }
+  return best;
+}
 
 // ---------------------------------------------------------------------------
 // Outline path (same template as the welded board shape, in canvas space)
@@ -370,6 +418,9 @@ export function deckRegionAt(cx: number, cy: number): DeckRegion {
   ) {
     return "stringer";
   }
+  // Worn-wax zones sit under the stringer line but above the plain base:
+  // the body-pressed patches read as their own region in the tests.
+  if (deckWearAmountAt(cx, cy) > 0.5) return "wear";
   if (cy < DECK_LAYOUT.noseBlockY1) return "noseBlock";
   const ch = DECK_LAYOUT.chevron;
   const halfStroke = ch.strokePx / 2;

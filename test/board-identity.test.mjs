@@ -226,7 +226,17 @@ test("prone view constants and deck descriptor mirror scene, pose and board phys
   assert.match(deckFn, /traceRoundedRect\(ctx, pad\)/, "traction pad drawn from layout");
   assert.match(deckFn, /traceRoundedRect\(ctx, panel\)/, "logo panel drawn from layout");
   assert.match(deckFn, /DECK_CANVAS\.width/, "texture uses shared canvas size");
-  assert.match(deckFn, /logoImg\.onload = \(\) => \{\s*ctx\.drawImage\(/, "logo drawn on load without filters");
+  // Logo painted ON the deck: multiplied onto the panel tone and re-grained
+  // afterwards, so it reads as printed under the waxed surface, not a
+  // sticker with a hard decal border.
+  assert.match(
+    deckFn,
+    /logoImg\.onload = \(\) => \{\s*ctx\.save\(\);\s*ctx\.globalCompositeOperation = "multiply";/,
+    "logo multiplied onto the panel tone (printed, not a sticker)",
+  );
+  assert.match(deckFn, /paintWaxOverlays\(\);\s*if \(deckTexture\) deckTexture\.needsUpdate/, "wax grain re-painted over the logo");
+  assert.doesNotMatch(deckFn, /panelBorder/, "sticker-style panel border removed");
+  assert.match(deckFn, /rngFromSeed\(DECK_GRAIN\.seed\)/, "wax grain is deterministic (stable captures)");
   assert.equal((deckFn.match(/drawImage\(/g) ?? []).length, 1, "logo drawn once");
   assert.doesNotMatch(deckFn, /#eee0c2/i, "old flat beige deck palette must be gone");
   assert.doesNotMatch(deckFn, /drawImage\(logoImg,\s*66,\s*258/, "old far/small logo rect must be gone");

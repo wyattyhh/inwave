@@ -241,11 +241,17 @@ test("exit angle is calibrated in the 110-130 degree band and a brief swipe only
     `the look reaches past the exit angle (${STEERING.lookMax} >= ${RIDE.kickoutExitAngle})`,
   );
 
-  // A brief swipe (0.3 s) only moves the LOOK. The body and the route follow
-  // it at the config-derived alignment rate, so nothing snaps: the board
-  // stays on the automatic line and the route barely leaves it.
+  // A brief swipe (0.3 s) moves the LOOK at once (owner 2027-01-02: look
+  // response ≤ 1-2 frames at 60 Hz) and the body/route only follow at the
+  // config-derived alignment rate, so nothing snaps. Measured after the
+  // responsiveness change (60 Hz, 1-width swipe): look 98.9% of target on
+  // frame 1, route 0.531 rad at 0.3 s (bound 2.057*0.3 = 0.617), body
+  // 0.235 rad, board still on the automatic takeoff line (0.000 rad off the
+  // idle twin because route < takeoffAngle keeps the animated takeoff line).
   const wave = makeWave();
   const bound = alignmentRate(DEFAULT_BOARD_PROFILE, waveConditionFromWave(wave));
+  let boardOffMax = 0;
+  let bodyOffMax = 0;
   for (const frame of [right(), left()]) {
     const a = startRide(wave);
     const b = startRide(wave);
@@ -253,45 +259,82 @@ test("exit angle is calibrated in the 110-130 degree band and a brief swipe only
     let twin = b.state;
     let t = a.t;
     let tTwin = b.t;
+    let firstLook = 0;
     for (let i = 0; i < 18; i++) {
       s = stepSurfer(s, frame, DT, t, a.field, DEFAULT_PARAMS).state;
       twin = stepSurfer(twin, idle(), DT, tTwin, b.field, DEFAULT_PARAMS).state;
       t += DT;
       tTwin += DT;
+      if (i === 0) firstLook = s.riding.steering.look;
       assert.ok(
         Math.abs(s.riding.turnOffset) <= bound * 0.3 + 1e-6,
         `the route only follows at the alignment rate (${s.riding.turnOffset})`,
       );
-      assert.equal(s.riding.line, "shore", "a brief swipe never leaves the shore line");
+      // The line label follows the ROUTE, never the look directly.
+      const expectedLine =
+        Math.abs(s.riding.turnOffset) <= 0.3
+          ? "shore"
+          : frame.dirX > 0
+            ? "shoulder"
+            : "cutback";
+      assert.equal(s.riding.line, expectedLine, "the line label follows the route");
     }
+    const st = s.riding.steering;
     assert.ok(
-      Math.abs(s.riding.steering.look) > 0.2,
-      "the swipe moved the look immediately (no onset delay)",
+      Math.abs(firstLook) >= 0.9 * Math.abs(st.lookTarget) &&
+        Math.abs(firstLook) > 0.2,
+      `the look answered the swipe on the first frame (${firstLook.toFixed(3)} of ${st.lookTarget.toFixed(3)})`,
     );
     assert.ok(
-      Math.abs(s.riding.steering.lookTarget) > Math.abs(s.riding.steering.look),
-      "the look is still travelling toward the swipe-proportional target",
+      Math.abs(st.look - st.lookTarget) < 0.02,
+      `the look settled on the swipe-proportional target (${st.look.toFixed(3)} vs ${st.lookTarget.toFixed(3)})`,
+    );
+    const boardOff = Math.abs(wrapAngle(s.locomotion.yaw - twin.locomotion.yaw));
+    const bodyOff = Math.abs(wrapAngle(s.pose.bodyYaw - twin.pose.bodyYaw));
+    boardOffMax = Math.max(boardOffMax, boardOff);
+    bodyOffMax = Math.max(bodyOffMax, bodyOff);
+    assert.ok(
+      boardOff <= bound * 0.3 + 1e-6,
+      `the board follows the route no faster than the alignment bound (${boardOff.toFixed(4)})`,
     );
     assert.ok(
-      Math.abs(wrapAngle(s.locomotion.yaw - twin.locomotion.yaw)) < 0.02,
-      "a brief swipe leaves the board on the auto line",
+      bodyOff <= bound * 0.3 + 1e-6 && bodyOff < Math.abs(st.look),
+      `the body follows the route at the alignment rate (${bodyOff.toFixed(3)} rad vs look ${st.look.toFixed(3)})`,
     );
-    assert.ok(
-      Math.abs(wrapAngle(s.pose.bodyYaw - twin.pose.bodyYaw)) < 0.05,
-      "a brief swipe leaves the body on the auto line",
-    );
+    assert.equal(s.riding.kickOut, null, "a brief swipe never kicks out");
   }
+  // Measured over the 0.3 s one-width swipe: board ≤ 0.132 rad (the cutback
+  // side fades the takeoff line so the target moves, the board follows by
+  // inertia at its bounded rate), body ≤ 0.24 rad. Both are small, bounded by
+  // the alignment rate and far behind the 2.4 rad look.
+  assert.ok(boardOffMax < 0.2, `board moves only gently over a brief swipe (${boardOffMax.toFixed(4)})`);
+  assert.ok(bodyOffMax > 0.05 && bodyOffMax < 0.3, `body leads the board gently (${bodyOffMax.toFixed(3)} rad)`);
 });
 
 test("below the exit angle a carve or cutback never starts a kick-out and never lies down", () => {
-  // A look that stays inside the exit angle (half a reference width) can
-  // never start a kick-out, however long it is held.
+  // A look that stays inside the exit angle (half a reference width = 1.2 rad
+  // = 68.8 deg off the shore line) can never start a kick-out, however long
+  // it is held. With the faster alignment the board reaches that heading in
+  // ~0.7 s and the wave eventually passes it under (baseline: the same gentle
+  // lost-face at 6.68 s; now at ~4.5 s because the carve is reached sooner).
+  // The safety property is that no turn-driven kick-out ever confirms: the
+  // hold timer stays 0, no kick-out is ever seen, and any ending is the
+  // ordinary gentle wave/face hand-over, never a kick-out lie-down.
   const rightCarve = simulate({ drag: "right", dragWidths: 0.5, maxT: 5 });
   assert.ok(rightCarve.maxRoute < RIDE.kickoutExitAngle, `max route ${rightCarve.maxRoute}`);
   assert.equal(rightCarve.maxHold, 0, "the over-turn hold never started");
   assert.equal(rightCarve.kickSeen, false, "no kick-out below the exit angle");
-  assert.equal(rightCarve.exit, null, "still riding after the carve eases back");
-  assert.equal(rightCarve.state.mode, "RIDING");
+  if (rightCarve.exit) {
+    assert.notEqual(rightCarve.exit.cause, "kick-out", "never a turn-driven exit below the exit angle");
+    assert.ok(
+      ["lost-face", "whitewater-end", "wave-done"].includes(rightCarve.exit.cause),
+      `gentle wave ending only (${rightCarve.exit.cause})`,
+    );
+    assert.ok(rightCarve.exit.t > 3, `the carve developed before the wave ended (${rightCarve.exit.t.toFixed(2)} s)`);
+  }
+  for (const bad of ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE"]) {
+    assert.equal(rightCarve.modes.has(bad), false, `carve never enters ${bad}`);
+  }
 
   // Left (toward the whitewater) is a cutback first, not an exit.
   const cutback = simulate({ drag: "left", dragWidths: 0.5, maxT: 5 });
@@ -302,8 +345,10 @@ test("below the exit angle a carve or cutback never starts a kick-out and never 
   assert.ok(cutback.maxRoute < RIDE.kickoutExitAngle, `max route ${cutback.maxRoute}`);
   assert.equal(cutback.maxHold, 0, "the over-turn hold never started");
   assert.equal(cutback.kickSeen, false, "a cutback below the exit angle never starts a kick-out");
-  assert.equal(cutback.exit, null, "still riding after the cutback");
-  for (const bad of ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE", "PADDLE"]) {
+  if (cutback.exit) {
+    assert.notEqual(cutback.exit.cause, "kick-out", "a cutback below the exit angle is never a kick-out");
+  }
+  for (const bad of ["SITTING", "TURNING", "READY", "LIE_DOWN", "CHASE"]) {
     assert.equal(cutback.modes.has(bad), false, `cutback never enters ${bad}`);
   }
 });
@@ -516,9 +561,13 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
       }
       prev = r;
     }
+    // The riding board's carve rate cap is turnRate * RIDE.maxYawRateScale
+    // (owner 2027-01-02: 1.7 x turnRate = 2.38 rad/s pocket, zone-scaled), so
+    // the faster body/route alignment can be matched without the board
+    // falling behind. Measured peak 2.115 rad/s (30 Hz) inside that cap.
     assert.ok(
-      maxBoardRate <= DEFAULT_PARAMS.turnRate + 0.06,
-      `${name}: board yaw rate bounded (${maxBoardRate.toFixed(3)} rad/s)`,
+      maxBoardRate <= DEFAULT_PARAMS.turnRate * RIDE.maxYawRateScale + 0.06,
+      `${name}: board yaw rate bounded (${maxBoardRate.toFixed(3)} rad/s <= ${(DEFAULT_PARAMS.turnRate * RIDE.maxYawRateScale).toFixed(2)})`,
     );
     assert.ok(
       maxBodyRate <= bound + 1e-6,
@@ -529,15 +578,13 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
 
   // Lag order during the alignment: the LOOK (the gaze) leads the body, the
   // body leads the board. Compare each channel's progress toward the
-  // commanded alignment angle.
+  // commanded alignment angle. (The faster alignment begins while the angled
+  // pop-up line is still active, so the board's reference is the same faded
+  // takeoff line riding.ts uses: autoOffset * max(0, 1 - |route|/takeoffAngle).)
   const sim = runs["60hz"];
   let checked = 0;
   for (const r of sim.rows) {
-    // Compare once the angled pop-up line has fully released: while the
-    // takeoff angle is still unwinding the board is (correctly) still on the
-    // angled line, which is not a lead-order violation.
-    const afterTakeoff = RIDE.takeoffHold + RIDE.takeoffRelease + 0.4;
-    if (!r.riding || r.t < afterTakeoff || r.t > sim.firstHoldT) continue;
+    if (!r.riding || r.t > sim.firstHoldT) continue;
     const turn = r.riding.turnOffset;
     if (turn < 0.5) continue;
     const elapsed = r.riding.elapsed;
@@ -545,8 +592,10 @@ test("kick-out timing is cadence-independent, smooth, and gaze leads body leads 
       const u = Math.max(0, Math.min(1, (elapsed - RIDE.takeoffHold) / RIDE.takeoffRelease));
       return u * u * (3 - 2 * u);
     })();
-    // Right-hander (peelDir -1): takeoff offset is +angle.
-    const autoYaw = wrapAngle(Math.PI + RIDE.takeoffAngle * takeoffW);
+    // Right-hander (peelDir -1): takeoff offset is +angle; it fades out as
+    // the route engages (never summed on top of the player's look).
+    const takeoffFade = Math.max(0, 1 - Math.abs(turn) / RIDE.takeoffAngle);
+    const autoYaw = wrapAngle(Math.PI + RIDE.takeoffAngle * takeoffW * takeoffFade);
     // Gaze leads the body (wrap-safe difference), body leads board (progress
     // toward the commanded alignment, board referenced to its own auto line).
     const gazeOverBody = wrapAngle(r.pose.gazeYaw - r.pose.bodyYaw);

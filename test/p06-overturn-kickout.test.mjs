@@ -75,15 +75,27 @@ test("p06: a deep sustained carve that stays below the exit angle NEVER lies the
   let { state, t, field } = startRiding(wave);
   let maxOver = 0;
   let maxNoseAngleDeg = 0;
-  // Hold a real carve (37 deg look) long enough to swing the nose ~85 deg off
-  // the ride line, then release and let the carve play out.
+  // Hold a real carve (90 px = 1.776 rad = 101.8 deg look, below the 2.0 rad
+  // exit angle) long enough to swing the nose out to that heading, then
+  // release and let the carve play out. Measured after the faster alignment:
+  // the nose reaches 1.85 rad (106 deg) and stays below the 2.0 rad exit
+  // angle; no kick-out ever confirms. Because the look stays at 101.8 deg
+  // (no auto re-centre) the wave eventually passes the rider under and the
+  // ride ends gently (lost-face at 3.23 s; baseline: still riding at 5 s only
+  // because its 0.65 rad/s alignment had barely reached the heading). The
+  // safety property under test: below the exit angle the ONLY allowed ending
+  // is the ordinary gentle wave hand-over, never a turn-driven lie-down.
   const total = Math.round(5 / DT);
+  let endCause = null;
+  let endT = null;
   for (let i = 0; i < total; i++) {
     const f = i < Math.round(1.8 / DT) ? buildDragFrame(true, 90, 0, 180, VIEW) : idle();
     state = stepSurfer(state, f, DT, t, field, P).state;
     t += DT;
     if (state.mode !== "RIDING" && state.mode !== "TAKEOFF") {
-      assert.fail("a carve below the exit angle must never end the ride");
+      endCause = state.lastRideExit;
+      endT = (i + 1) * DT;
+      break;
     }
     const r = state.riding;
     maxOver = Math.max(maxOver, r.overAngle);
@@ -92,6 +104,16 @@ test("p06: a deep sustained carve that stays below the exit angle NEVER lies the
     assert.equal(r.exit, null, "no turn-driven exit below the exit angle");
     assert.ok(state.pose.popUp >= RIDE.popupThreshold - 1e-6, "rider stays standing");
     assert.ok(state.pose.sit <= 0.02, `sit crept to ${state.pose.sit}`);
+  }
+  if (endCause !== null) {
+    assert.notEqual(endCause, "kick-out", "a carve below the exit angle is never a turn-driven exit");
+    assert.ok(
+      ["lost-face", "whitewater-end", "wave-done"].includes(endCause),
+      `only the ordinary gentle wave hand-over may end a carve (got ${endCause})`,
+    );
+    assert.ok(endT >= 2.5, `the carve held on the face before the wave passed (${endT.toFixed(2)} s)`);
+    assert.ok(["PADDLE", "LINEUP"].includes(state.mode), `gentle hand-over to prone (${state.mode})`);
+    assert.ok(state.pose.sit <= 0.02, "the rider never sits up or lies down from the look");
   }
   assert.ok(
     maxOver < RIDE.kickoutExitAngle,

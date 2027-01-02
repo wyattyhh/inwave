@@ -63,6 +63,38 @@ export function angleOffset(offsetNorm: number, maxAngle: number): number {
   return Math.sign(offsetNorm) * Math.max(0, maxAngle) * glanceAmount(offsetNorm);
 }
 
+/**
+ * Linear look channel used by the standing/chase/takeoff camera look (owner
+ * 2027-01-02): look angle = drag offset (reference swipe widths) * sensitivity
+ * (rad per reference width), clamped to the cap. Strictly proportional — no
+ * dead-zone subtraction, no ease curve, no fixed step — so double the drag
+ * doubles the look and 4–8 px micro swipes turn the camera proportionally.
+ */
+export function linearLook(offsetNorm: number, sensitivity: number, maxYaw: number): number {
+  const cap = Math.max(0, Number.isFinite(maxYaw) ? maxYaw : 0);
+  const gain = Number.isFinite(sensitivity) && sensitivity > 0 ? sensitivity : 0;
+  return clamp(offsetNorm * gain, -cap, cap);
+}
+
+/**
+ * Chase look-back glance: the linear look plus the subtle automatic peak
+ * bias, which fades as the manual look reaches the cap so it never pulls a
+ * committed look-back off the wave. Only the head/camera channel moves; the
+ * board line stays automatic.
+ */
+export function linearChaseGlance(
+  offsetNorm: number,
+  bias: number,
+  sensitivity: number,
+  maxYaw: number,
+): number {
+  const cap = Math.max(0, Number.isFinite(maxYaw) ? maxYaw : 0);
+  const manual = linearLook(offsetNorm, sensitivity, cap);
+  const w = Math.min(1, Math.abs(manual) / Math.max(0.2, cap));
+  const b = Number.isFinite(bias) ? bias : 0;
+  return clamp(manual + b * (1 - 0.75 * w), -cap, cap);
+}
+
 /** Manual offset amplifies the subtle automatic peak bias, then clamps to the cap. */
 export function amplifiedLook(manual: number, bias: number, maxYaw: number): number {
   const cap = Math.max(0, maxYaw);

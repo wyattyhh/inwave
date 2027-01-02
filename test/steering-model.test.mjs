@@ -178,9 +178,13 @@ test("steering: the look response is linear and dt-corrected (same look at any f
 test("steering: the look holds where the player left it (no auto re-centre)", () => {
   const wave = makeWave();
   let { state, t, field } = startRiding(wave);
-  // Swipe and let the look settle on the target.
+  // Swipe and let the look settle on the target. 0.25 reference widths =
+  // 0.6 rad (~34 deg) is a typical look; it stays inside the rideable face
+  // for the whole observation window (a 1.2 rad look at the faster alignment
+  // now reaches the off-face heading and ends gently at ~4.4 s; baseline
+  // reached the same lost-face at 6.68 s).
   for (let i = 0; i < 180; i++) {
-    state = stepSurfer(state, swipe(0.5 * REF_PX), DT, t, field, P).state;
+    state = stepSurfer(state, swipe(0.25 * REF_PX), DT, t, field, P).state;
     t += DT;
   }
   const before = state.riding.steering.look;
@@ -208,9 +212,19 @@ test("steering: a swipe moves the look only - the body, the route and the veloci
   const first = rows[0];
   const last = rows[rows.length - 1];
 
-  // The look moved a long way.
-  const lookChange = Math.abs(last.cur.riding.steering.look - first.cur.riding.steering.look);
-  assert.ok(lookChange > 0.3, `the look barely moved (${lookChange.toFixed(3)} rad)`);
+  // The look answered the swipe on the very first frame (owner 2027-01-02:
+  // 90% step response within 1-2 frames at 60 Hz; measured 98.9% on frame 1)
+  // and settled on the swipe-proportional target, clamped to lookMax (2.6).
+  const firstLook = first.cur.riding.steering.look;
+  const lookTarget = first.cur.riding.steering.lookTarget;
+  assert.ok(
+    Math.abs(firstLook) >= 0.9 * Math.abs(lookTarget) && Math.abs(firstLook) > 0.3,
+    `the look barely moved on frame 1 (${firstLook.toFixed(3)} of ${lookTarget.toFixed(3)} rad)`,
+  );
+  assert.ok(
+    Math.abs(last.cur.riding.steering.look - lookTarget) < 0.01,
+    `the look did not settle on its target (${last.cur.riding.steering.look.toFixed(3)} vs ${lookTarget.toFixed(3)})`,
+  );
 
   // The route only ever moved at the config-derived alignment rate: the
   // swipe did not rotate it.
@@ -276,9 +290,22 @@ test("steering: the alignment rate is derived from the board and wave configurat
   const shortboard = alignmentRate(BOARD_PROFILES.shortboard_6_0, condition);
   const longboard = alignmentRate(BOARD_PROFILES.longboard_9_2, condition);
   // A 7'8 funboard is slow, a shortboard is quicker, a longboard slower still.
+  // Owner 2027-01-02 responsiveness: the baseline rate was raised so 90%
+  // alignment lands in 0.25-0.5 s for a typical look (measured 0.35 s body for
+  // 0.3 rad and 0.50 s for 0.6 rad on this wave). This test wave (steepness
+  // 0.8, peel 0.5, waveFactor 1.1) gives funboard 2.057 rad/s, shortboard
+  // 2.420, longboard 1.500; the default forecast sea state gives funboard
+  // 2.104 / shortboard 2.475.
   assert.ok(funboard < shortboard, `funboard ${funboard} vs shortboard ${shortboard}`);
   assert.ok(longboard < funboard, `longboard ${longboard} vs funboard ${funboard}`);
-  assert.ok(funboard > 0 && funboard < 1.2, `funboard alignment rate ${funboard} rad/s`);
+  assert.ok(
+    funboard > 1.5 && funboard < 2.5,
+    `funboard alignment rate ${funboard} rad/s (expected 1.5-2.5 on this wave)`,
+  );
+  assert.ok(
+    Math.abs(funboard / shortboard - 0.85) < 1e-9,
+    "the funboard/shortboard ordering comes from the board profile chaseTurnScale (0.85 vs 1.0)",
+  );
 
   // The wave modulates it: a steeper / faster wave aligns faster.
   const steep = alignmentRate(DEFAULT_BOARD_PROFILE, {
@@ -417,8 +444,12 @@ test("steering: the kick-out fires only when the route is ALIGNED and the over-t
 test("steering: a MISALIGNED over-turn never kicks out", () => {
   const wave = makeWave();
   // The look is driven far past the exit angle, but the route is still
-  // catching up: the alignment gate must hold the kick-out back.
-  const { rows } = drive(wave, swipe(REF_PX), 1.5);
+  // catching up: the alignment gate must hold the kick-out back. Window 0.9 s:
+  // with the 2027-01-02 alignment rate (2.057 rad/s on this wave) the route
+  // crosses the 2.0 rad exit angle at 1.02 s and only becomes aligned with
+  // the 2.4 rad look at 1.12 s (measured), so 0.9 s is still the catch-up
+  // phase (route ~1.7 rad, misaligned) where no hold may start.
+  const { rows } = drive(wave, swipe(REF_PX), 0.9);
   let sawOverTurn = false;
   for (const row of rows) {
     const r = row.cur.riding;

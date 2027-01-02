@@ -194,7 +194,10 @@ test("p05: releasing the swipe does not re-centre the look - the route keeps fol
   // keeps walking toward the look at the alignment rate.
   const wave = makeWave();
   let { state, t, field } = startRiding(wave);
-  for (let i = 0; i < Math.round(1.5 / DT); i++) {
+  // Hold briefly (0.3 s): with the faster alignment the route reaches
+  // 0.531 rad by then (measured) while the look is already 1.776 rad. The
+  // route is still well short of the look at release.
+  for (let i = 0; i < Math.round(0.3 / DT); i++) {
     state = stepSurfer(state, look(90), DT, t, field, P).state;
     t += DT;
   }
@@ -202,6 +205,10 @@ test("p05: releasing the swipe does not re-centre the look - the route keeps fol
   const routeAtRelease = state.riding.steering.route;
   assert.ok(lookAtRelease > 0.5, `the swipe moved the look (${lookAtRelease.toFixed(3)})`);
   assert.equal(state.mode, "RIDING");
+  assert.ok(
+    routeAtRelease < lookAtRelease - 0.5,
+    `the route lags the look at release (${routeAtRelease.toFixed(3)} vs ${lookAtRelease.toFixed(3)})`,
+  );
   // Release: no input at all from here on.
   for (let i = 0; i < Math.round(1.5 / DT); i++) {
     state = stepSurfer(state, idle(), DT, t, field, P).state;
@@ -213,8 +220,12 @@ test("p05: releasing the swipe does not re-centre the look - the route keeps fol
     `the look sprang back to ${state.riding.steering.look.toFixed(3)}`,
   );
   assert.ok(
-    state.riding.steering.route > routeAtRelease + 0.1,
+    state.riding.steering.route > routeAtRelease + 0.5,
     `the route stopped following the look (${routeAtRelease.toFixed(3)} -> ${state.riding.steering.route.toFixed(3)})`,
+  );
+  assert.ok(
+    Math.abs(state.riding.steering.route - lookAtRelease) < 0.05,
+    `the route caught up with the held look (${state.riding.steering.route.toFixed(3)} vs ${lookAtRelease.toFixed(3)})`,
   );
   assert.equal(state.riding.kickOut, null, "a look below the exit angle never kicks out");
   assert.equal(state.riding.exit, null, "no exit after a released look");

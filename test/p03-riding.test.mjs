@@ -135,7 +135,11 @@ test("riding look drag: the look answers the drag while the body and board follo
   assert.equal(look.pose.boardYaw, look.locomotion.yaw);
   assert.equal(look.riding.trim, auto.riding.trim);
   assert.equal(look.riding.kickOut, null, "a look never kicks the rider out");
-  assert.ok(Math.abs(look.locomotion.yawRate) <= DEFAULT_PARAMS.turnRate + 1e-6);
+  // The riding carve rate cap is turnRate * RIDE.maxYawRateScale (zone-scaled).
+  assert.ok(
+    Math.abs(look.locomotion.yawRate) <= DEFAULT_PARAMS.turnRate * RIDE.maxYawRateScale + 1e-6,
+    `board yaw rate ${look.locomotion.yawRate.toFixed(3)} inside the carve cap`,
+  );
 });
 
 test("brief looks left/right during a ride move the look; the board never carves", () => {

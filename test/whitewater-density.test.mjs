@@ -78,9 +78,9 @@ test("scene calls the shared whitewater display helper (single rendered formula)
   assert.match(scene, /foamAlpha = ww\.x;/);
   assert.doesNotMatch(scene, /float churn = mix\(/, "coverage math must live only in iwWhitewaterAlpha");
   const display = seaDisplayGlsl();
-  assert.match(display, /float iwWhitewaterAlpha\(vec2 foamTex, float foamField, float foamAge, float foamBehind,/);
+  assert.match(display, /vec4 iwWhitewaterAlpha\(vec2 foamTex, float foamField, float foamAge, float foamBehind,/);
   assert.match(display, /return vec4\(foamAlpha, openHole, litRaw, fleckMix\);/);
-  const start = display.indexOf("float iwWhitewaterAlpha(");
+  const start = display.indexOf("vec4 iwWhitewaterAlpha(");
   const end = display.indexOf("// Foam patch texture", start);
   const body = display.slice(start, end);
   assert.ok(body.includes("iwSceneNoise2("), "helper uses the scene hash/noise mirror");

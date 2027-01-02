@@ -485,6 +485,13 @@ with the merge report.
     `iwSceneNoise2`); `src/scene.ts` calls it, so the probe measures the exact
     rendered coverage/alpha formula. Fine froth grain folded into `litRaw`
     so surface grain is preserved without a fifth return channel.
+  - Signature guard (post-merge fix, 2027-01-02): `iwWhitewaterAlpha` returns
+    `vec4(foamAlpha, openHole, litRaw, fleckMix)` and must be declared `vec4`;
+    the earlier `float` declaration compiled in the offline JS evaluator but
+    failed real WebGL shader compilation, blanking the sea. The suite now
+    asserts the `vec4` signature, and `scripts/capture-player-view.mjs`
+    refuses to write a PNG when the page reports a shader compile error or
+    uncaught exception.
 - Gotchas: acceptance is the deterministic alpha/hole model, not screenshot
   iteration (repo verification economy: Lucy/Wyatt check one preview and
   player-view feel). The truncation-fade foam jump bound in

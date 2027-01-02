@@ -197,8 +197,16 @@ try {
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
   let seq = 0;
   const pending = new Map();
+  const pageErrors = [];
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
+    if (msg.method === "Runtime.exceptionThrown") {
+      pageErrors.push(msg.params.exceptionDetails?.text ?? "uncaught exception");
+    }
+    if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
+      const text = msg.params.args.map((a) => a.value ?? a.description ?? "").join(" ");
+      if (/Shader Error|FRAGMENT|VERTEX/i.test(text)) pageErrors.push(text.slice(0, 2000));
+    }
     if (msg.id && pending.has(msg.id)) {
       const { res, rej } = pending.get(msg.id);
       pending.delete(msg.id);
@@ -334,6 +342,10 @@ try {
     throw new Error(
       `refusing capture: waveFade=${fadeAtCapture.toFixed(3)} < 0.99; use ?still&t=..., ?review, or --synthetic (or pass --allow-faded)`,
     );
+  }
+
+  if (pageErrors.length > 0) {
+    throw new Error(`refusing capture: page reported ${pageErrors.length} error(s), first: ${pageErrors[0]}`);
   }
 
   const glInfo = await evalJs(`(() => {

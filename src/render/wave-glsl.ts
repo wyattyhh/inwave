@@ -578,7 +578,7 @@ float iwSceneNoise2(vec2 p) {
 // (scripts/whitewater-density-probe.mjs, test/whitewater-density.test.mjs), so
 // measured alpha / hole coverage is the exact rendered formula.
 // Returns vec4(foamAlpha, openHole, litRaw, fleckMix).
-float iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamBehind,
+vec4 iwWhitewaterAlpha(vec2 foamTex, float foamField, float foamAge, float foamBehind,
                         float pixelWorld, float time, float lowSunAmt, float proneAmt) {
   float lodHi = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 3.4);
   float lodFle = 1.0 - smoothstep(0.22, 0.55, pixelWorld * 7.6);

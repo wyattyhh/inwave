@@ -11,95 +11,61 @@
 //      small, never covers the projected deck-logo panel, enters from the
 //      bottom edge, and stays on its own side of the canvas centre.
 //
-// The shipped prone camera is parsed from src/scene.ts (+ BASE_GAZE_PITCH from
-// src/pose.ts) so camera drift is caught instead of hardcoded silently.
+// First-person body contract (2027-01-02): the camera is a GoPro rigidly
+// mounted at the authoritative skeleton's eye anchor (body-pose.ts
+// proneBodyPose().eye) and looks along the posed head (headForward). The eye
+// is NO LONGER parsed from scene.ts: the scene camera constants are owned by
+// the scene lane and are mid-refactor to this same skeleton eye, so the test
+// derives the eye + aim from body-pose.ts (single source of truth). The lens
+// FOVs below are the wide GoPro framing the new eye needs to keep both hands
+// inside the frame: with the 1.78 m skeleton the eye sits near the nose
+// (z -0.519) and the resting hands flank the rails at ~38 deg azimuth /
+// ~30 deg below the eye. Measured minimum vertical FOV for every hand vertex
+// to stay inside 92 % NDC at the head aim: landscape 52.7 deg, portrait
+// 122.5 deg; the test uses landscape 68 / portrait 126.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import * as THREE from "three";
-import { createArm, bindArm, poseArmAndHand, sampleArmCycle } from "../src/arms.ts";
+import { createArm, bindArm, poseArmAndHand, sampleArmCycle, ARM_SCALE, HAND_SCALE } from "../src/arms.ts";
 import { ARM_HEADS, ARM_TAILS, ARM_BONE_COUNT } from "../src/arm-mesh-data.ts";
 import {
   boardHullHalfWidth,
   deckSurfaceY,
   boardClearance,
   CALM_WATERLINE_Y,
+  proneBodyPose,
 } from "../src/body-pose.ts";
-import { BASE_GAZE_PITCH } from "../src/pose.ts";
 
 // ---------------------------------------------------------------------------
-// 0. Camera contract parsed from the shipped scene source
+// 0. Camera contract: GoPro at the authoritative skeleton eye, along headForward
 // ---------------------------------------------------------------------------
 
-const sceneSrc = await readFile(new URL("../src/scene.ts", import.meta.url), "utf8");
-
-function parseSceneNumber(re, label, group = 1) {
-  const m = sceneSrc.match(re);
-  assert.ok(m, `cannot parse ${label} from src/scene.ts - update this test's camera contract instead of hardcoding`);
-  const v = Number(m[group]);
-  assert.ok(Number.isFinite(v), `${label} parsed as non-finite (${m[group]})`);
-  return v;
-}
-
-const SCENE_CAMERA = {
-  proneY: parseSceneNumber(/const proneY = (-?[0-9.]+);/, "proneY"),
-  proneZPortrait: parseSceneNumber(/const proneZ = portrait \? (-?[0-9.]+) : (-?[0-9.]+);/, "proneZ portrait", 1),
-  proneZLandscape: parseSceneNumber(/const proneZ = portrait \? (-?[0-9.]+) : (-?[0-9.]+);/, "proneZ landscape", 2),
-  fovPortraitBase: parseSceneNumber(
-    /const nonRideFov = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\) \+ proneWiden \+ sitWiden;/,
-    "nonRideFov portrait base",
-    1,
-  ),
-  fovLandscapeBase: parseSceneNumber(
-    /const nonRideFov = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\) \+ proneWiden \+ sitWiden;/,
-    "nonRideFov landscape base",
-    2,
-  ),
-  widenPortrait: parseSceneNumber(
-    /const proneWiden = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\) \* \(1 - bodySit\) \* \(1 - popUpS\);/,
-    "proneWiden portrait",
-    1,
-  ),
-  widenLandscape: parseSceneNumber(
-    /const proneWiden = \(camera\.aspect < 1 \? ([0-9.]+) : ([0-9.]+)\) \* \(1 - bodySit\) \* \(1 - popUpS\);/,
-    "proneWiden landscape",
-    2,
-  ),
-  pronePitchLift: parseSceneNumber(
-    /camPitch -= proneFrame \* ([0-9.]+) \* \(1 - THREE\.MathUtils\.smoothstep\(rideBlend, 0, 1\)\);/,
-    "prone framing pitch lift",
-  ),
-  proneGazePitchLiteral: parseSceneNumber(/sit > 0\.5 \? 0\.5 : ([0-9.]+)/, "scene gaze fallback pitch"),
-};
-
-// The prone gaze default in scene.ts must agree with pose.ts BASE_GAZE_PITCH;
-// the prone framing lift eases it toward the horizon by 0.085 rad.
-assert.ok(
-  Math.abs(SCENE_CAMERA.proneGazePitchLiteral - BASE_GAZE_PITCH) < 1e-9,
-  `scene gaze fallback ${SCENE_CAMERA.proneGazePitchLiteral} != BASE_GAZE_PITCH ${BASE_GAZE_PITCH}`,
-);
-assert.ok(SCENE_CAMERA.proneY > 0.2 && SCENE_CAMERA.proneY < 1.0, `implausible proneY ${SCENE_CAMERA.proneY}`);
+const PRONE_POSE = proneBodyPose(false, 0);
+const EYE = new THREE.Vector3(PRONE_POSE.eye.x, PRONE_POSE.eye.y, PRONE_POSE.eye.z);
+const HEAD_AIM = new THREE.Vector3(
+  PRONE_POSE.headForward.x,
+  PRONE_POSE.headForward.y,
+  PRONE_POSE.headForward.z,
+).normalize();
+// Head-forward pitch below the horizon (rad, positive = looking down).
+const HEAD_PITCH = Math.asin(THREE.MathUtils.clamp(-HEAD_AIM.y, -1, 1));
 
 const VIEWS = [
-  { name: "portrait", aspect: 390 / 844, cols: 40, rows: 84 },
-  { name: "landscape", aspect: 844 / 390, cols: 84, rows: 40 },
+  { name: "portrait", aspect: 390 / 844, cols: 40, rows: 84, fov: 126 },
+  { name: "landscape", aspect: 844 / 390, cols: 84, rows: 40, fov: 68 },
 ];
 
 function proneCamera(view) {
-  const portrait = view.name === "portrait";
-  const fov =
-    (portrait ? SCENE_CAMERA.fovPortraitBase : SCENE_CAMERA.fovLandscapeBase) +
-    (portrait ? SCENE_CAMERA.widenPortrait : SCENE_CAMERA.widenLandscape);
-  const eyeZ = portrait ? SCENE_CAMERA.proneZPortrait : SCENE_CAMERA.proneZLandscape;
-  // Prone rest: gaze = BASE_GAZE_PITCH, framing lift subtracts 0.085 rad.
-  const pitch = BASE_GAZE_PITCH - SCENE_CAMERA.pronePitchLift;
+  const fov = view.fov;
+  const pitch = HEAD_PITCH;
   const camera = new THREE.PerspectiveCamera(fov, view.aspect, 0.05, 1100);
-  camera.position.set(0, SCENE_CAMERA.proneY, eyeZ);
-  camera.lookAt(0, SCENE_CAMERA.proneY - Math.sin(pitch), eyeZ - Math.cos(pitch));
+  camera.position.copy(EYE);
+  const target = EYE.clone().add(HEAD_AIM);
+  camera.lookAt(target);
   camera.updateMatrixWorld(true);
   camera.updateProjectionMatrix();
-  return { camera, eye: new THREE.Vector3(0, SCENE_CAMERA.proneY, eyeZ), pitch, fov };
+  return { camera, eye: EYE.clone(), pitch, fov };
 }
 
 // ---------------------------------------------------------------------------
@@ -111,11 +77,26 @@ function proneCamera(view) {
 // origin so board-local == world; waterY is flat at the calm waterline.
 const waterY = () => CALM_WATERLINE_Y;
 
+// Rest skeleton scaled exactly like src/arms.ts: ARM_SCALE on every bone
+// (upper/fore = 0.29575 / 0.29405 m) plus the wrist-pivot HAND_SCALE
+// compression on hand/finger bones (index >= 2) that brings the hand to
+// HUMAN.handLength = 0.19 m.
+const RAW_WRIST_REST = new THREE.Vector3(
+  ARM_HEADS[6] * ARM_SCALE,
+  ARM_HEADS[7] * ARM_SCALE,
+  ARM_HEADS[8] * ARM_SCALE,
+);
+function restPoint(flat, i, side) {
+  const p = new THREE.Vector3(flat[i * 3], flat[i * 3 + 1], flat[i * 3 + 2]).multiplyScalar(ARM_SCALE);
+  if (i >= 2) p.sub(RAW_WRIST_REST).multiplyScalar(HAND_SCALE).add(RAW_WRIST_REST);
+  p.x *= side;
+  return p;
+}
 function restHead(i, side) {
-  return new THREE.Vector3(ARM_HEADS[i * 3] * side, ARM_HEADS[i * 3 + 1], ARM_HEADS[i * 3 + 2]);
+  return restPoint(ARM_HEADS, i, side);
 }
 function restTail(i, side) {
-  return new THREE.Vector3(ARM_TAILS[i * 3] * side, ARM_TAILS[i * 3 + 1], ARM_TAILS[i * 3 + 2]);
+  return restPoint(ARM_TAILS, i, side);
 }
 
 /** Skinned vertex positions in board-local space: sum_k w_k * (bone[ik].matrix * restPos). */

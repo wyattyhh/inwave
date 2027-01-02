@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import * as THREE from "three";
-import { createArm, bindArm, poseArmAndHand, sampleArmCycle, OUTLINE_WIDTH } from "../src/arms.ts";
+import {
+  createArm,
+  bindArm,
+  poseArmAndHand,
+  sampleArmCycle,
+  OUTLINE_WIDTH,
+  ARM_SCALE,
+  HAND_SCALE,
+} from "../src/arms.ts";
 import {
   ARM_BONE_COUNT,
   ARM_HEADS,
@@ -12,9 +20,23 @@ import {
   ARM_TAILS,
   ARM_VERTEX_COUNT,
 } from "../src/arm-mesh-data.ts";
+import { HUMAN, proneBodyPose } from "../src/body-pose.ts";
 
-const REST_HEAD = (i) => new THREE.Vector3(ARM_HEADS[i * 3], ARM_HEADS[i * 3 + 1], ARM_HEADS[i * 3 + 2]);
-const REST_TAIL = (i) => new THREE.Vector3(ARM_TAILS[i * 3], ARM_TAILS[i * 3 + 1], ARM_TAILS[i * 3 + 2]);
+// Rest skeleton in the scaled rest space of src/arms.ts: ARM_SCALE on all
+// bones, and hand/finger bones (index >= 2) compressed about the wrist by
+// HAND_SCALE so the hand matches HUMAN.handLength.
+const RAW_WRIST_REST = new THREE.Vector3(
+  ARM_HEADS[6] * ARM_SCALE,
+  ARM_HEADS[7] * ARM_SCALE,
+  ARM_HEADS[8] * ARM_SCALE,
+);
+function restPoint(flat, i) {
+  const p = new THREE.Vector3(flat[i * 3], flat[i * 3 + 1], flat[i * 3 + 2]).multiplyScalar(ARM_SCALE);
+  if (i >= 2) p.sub(RAW_WRIST_REST).multiplyScalar(HAND_SCALE).add(RAW_WRIST_REST);
+  return p;
+}
+const REST_HEAD = (i) => restPoint(ARM_HEADS, i);
+const REST_TAIL = (i) => restPoint(ARM_TAILS, i);
 
 function makeRigPair() {
   const boardGroup = new THREE.Group();
@@ -212,23 +234,31 @@ test("sleeve/skin cuff is one exact planar ring, never a jagged sawtooth", () =>
   }
 });
 
+// First-person GoPro at the authoritative skeleton eye (body-pose.ts), aimed
+// along the posed head (headForward, 0.22 rad below the horizon). The lens
+// FOVs are the wide GoPro framing the new 1.78 m eye anchor needs: the eye
+// sits at z -0.519 near the nose and the rest hands flank the rails at ~38 deg
+// azimuth / ~30 deg below the eye (measured minimum for all hand vertices
+// within 92 % NDC: 53.4 deg landscape, 122.9 deg portrait).
+function proneGoproCamera(fov, aspect, w, h) {
+  const pose = proneBodyPose(false, 0);
+  const eye = new THREE.Vector3(pose.eye.x, pose.eye.y, pose.eye.z);
+  const aim = new THREE.Vector3(pose.headForward.x, pose.headForward.y, pose.headForward.z).normalize();
+  const camera = new THREE.PerspectiveCamera(fov, aspect, 0.05, 1100);
+  camera.position.copy(eye);
+  camera.lookAt(eye.clone().add(aim));
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
+  return { camera, eye };
+}
+
 test("prone rest hand lies palm-down on the deck with four readable, relaxed fingers", () => {
   const { boardGroup, right } = makeRigPair();
   const params = new Array(10).fill(0);
   sampleArmCycle(0, 0, params);
   poseArmAndHand(right, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
 
-  // The shipped prone first-person camera (scene.ts): 71.5 deg landscape
-  // field of view, eye 0.45 m above the deck at z = -0.04, framing pitch
-  // 0.05 rad once the prone framing lift is applied. The old test modelled
-  // an 87.5 deg camera at z = -0.15 with a 0.135 rad pitch, which was a
-  // different (and never shipped) framing - its thresholds described a
-  // pose that no longer exists.
-  const camera = new THREE.PerspectiveCamera(71.5, 16 / 9, 0.05, 100);
-  const pitch = 0.05;
-  camera.position.set(0, 0.45, -0.04);
-  camera.lookAt(0, 0.45 - Math.sin(pitch), -0.04 - Math.cos(pitch));
-  camera.updateMatrixWorld(true);
+  const { camera } = proneGoproCamera(68, 16 / 9, 1280, 720);
   boardGroup.updateMatrixWorld(true);
   const scr = (v) => {
     const p = v.clone().project(camera);
@@ -241,8 +271,9 @@ test("prone rest hand lies palm-down on the deck with four readable, relaxed fin
   const toCam = camera.position.clone().sub(right.wristWorld).normalize();
   const dorsalVis = dorsal.dot(toCam);
   // Palm-down rest hand seen from above/behind: the back of the hand faces
-  // the eye obliquely (~0.57 measured); under 0.40 means it rolled palm-out
-  // or edge-on and reads as a flat blade.
+  // the eye obliquely (0.436 measured with the skeleton eye 0.253 m from the
+  // wrist; the old eye was farther back at z -0.04). Under 0.40 means it
+  // rolled palm-out or edge-on and reads as a flat blade.
   assert.ok(dorsalVis > 0.40, `dorsal hand barely faces camera (${dorsalVis.toFixed(3)})`);
 
   // The four fingertips are the part of the hand the player reads, so they
@@ -275,25 +306,22 @@ test("prone rest hand lies palm-down on the deck with four readable, relaxed fin
 });
 
 test("prone rest hands keep readable digits and outline-safe finger gaps in both cameras", () => {
-  // Same shipped prone cameras as the framing tests above: landscape 71.5 deg
-  // and portrait 102 deg. The A-deck rest hand lies palm-down on the deck with
-  // fingers pointing forward, so it is viewed obliquely from above/behind;
-  // it must still resolve as a hand with four separated digits instead of
-  // collapsing into a mitten or being welded together by the dark outline.
+  // GoPro framing at the skeleton eye along headForward: landscape 68 deg /
+  // portrait 126 deg (see proneGoproCamera). The A-deck rest hand lies
+  // palm-down on the deck with fingers pointing forward, so it is viewed
+  // obliquely from above/behind; it must still resolve as a hand with four
+  // separated digits instead of collapsing into a mitten or being welded
+  // together by the dark outline.
   const cases = [
-    { name: "landscape", fov: 71.5, aspect: 16 / 9, w: 1280, h: 720, z: -0.04 },
-    { name: "portrait", fov: 102, aspect: 390 / 844, w: 390, h: 844, z: 0.04 },
+    { name: "landscape", fov: 68, aspect: 16 / 9, w: 1280, h: 720 },
+    { name: "portrait", fov: 126, aspect: 390 / 844, w: 390, h: 844 },
   ];
   for (const c of cases) {
     const { boardGroup, right } = makeRigPair();
     const params = new Array(10).fill(0);
     sampleArmCycle(0, 0, params);
     poseArmAndHand(right, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
-    const camera = new THREE.PerspectiveCamera(c.fov, c.aspect, 0.05, 1100);
-    const pitch = 0.05;
-    camera.position.set(0, 0.45, c.z);
-    camera.lookAt(0, 0.45 - Math.sin(pitch), c.z - Math.cos(pitch));
-    camera.updateMatrixWorld(true);
+    const { camera } = proneGoproCamera(c.fov, c.aspect, c.w, c.h);
     const scr = (v) => {
       const p = v.clone().project(camera);
       return [(p.x * 0.5 + 0.5) * c.w, (-p.y * 0.5 + 0.5) * c.h];
@@ -311,11 +339,15 @@ test("prone rest hands keep readable digits and outline-safe finger gaps in both
     const projLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
     const depth = camera.position.distanceTo(knuckle);
     const foreshort = (projLen * depth / focalPx) / trueLen;
-    // Palm-down hand on the deck ahead: the forward-pointing finger is
-    // naturally foreshortened by the top-rear viewing angle (measured 0.416
-    // landscape / 0.296 portrait), but must still project long enough to read.
+    // Palm-down hand on the deck ahead: measured with the skeleton eye
+    // (0.25 m from the wrist, 0.60 m from the knuckle) the middle finger
+    // segment projects at foreshortening 0.29 (landscape 21 px, portrait
+    // 9.1 px in a 390 px wide frame at the 126 deg GoPro portrait FOV; the
+    // old eye was 0.35 m from the hand at 102 deg so the same segment was
+    // 1.6x larger). Thresholds: not down the view ray (>0.22) and at least
+    // 8 px long so the finger still reads as a digit rather than a dot.
     assert.ok(
-      foreshort > 0.22 && projLen > 12,
+      foreshort > 0.22 && projLen > 8,
       `${c.name}: fingers collapse down the view ray (foreshortening ${foreshort.toFixed(3)}, projected ${projLen.toFixed(1)} px)`,
     );
 

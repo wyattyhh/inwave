@@ -1,11 +1,17 @@
 // Per-arm stroke decoupling assertions (src/arm-stroke.ts, movement.ts,
 // pose.ts, surfer.ts):
-//   - arm cadence is the INPUT cadence exactly, independent of board speed /
-//     acceleration / inertia; RIDING arm rate is 0 (gliding/brace);
-//   - left and right arms are independent (one-sided input moves one arm);
+//   - arm cadence is driven by the INPUT cadence command and settles to it
+//     smoothly, independent of board speed / acceleration / inertia; RIDING
+//     arm rate command is 0 (gliding/brace);
+//   - left and right own independent cadence state (a resting arm never moves
+//     under one-sided input); while both stroke, a gentle phase coupling keeps
+//     them alternating;
 //   - amplitude blend never affects the stroke phase rate;
 //   - pose stroke phase follows the supplied input cadence (fallback still
 //     ignores board speed).
+//
+// Naturalness dynamics (cadence follow tau, easing, dt correctness) are
+// asserted with measured thresholds in test/arm-naturalness.test.mjs.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +33,13 @@ import { SHORE_YAW } from "../src/state-machine.ts";
 
 const DT = 1 / 60;
 
+function wrapHalf(x) {
+  let w = x % 1;
+  if (w >= 0.5) w -= 1;
+  if (w < -0.5) w += 1;
+  return w;
+}
+
 function measureRate(phases, dt) {
   let cycles = 0;
   for (let i = 1; i < phases.length; i++) {
@@ -38,7 +51,7 @@ function measureRate(phases, dt) {
   return cycles / (dt * (phases.length - 1));
 }
 
-test("arm stroke rate equals the input cadence regardless of board state", () => {
+test("arm stroke cadence is driven by the input command regardless of board state", () => {
   const inputRate = 1.1;
   // Board profiles are computed and discarded: stepArmStroke has no board
   // inputs, so the trajectories must be bit-identical across board inertia.
@@ -51,60 +64,79 @@ test("arm stroke rate equals the input cadence regardless of board state", () =>
     let s = createArmStroke();
     const left = [s.left.phase];
     const right = [s.right.phase];
-    for (let i = 0; i < Math.round(10 / DT); i++) {
+    const rates = [s.right.rate];
+    for (let i = 0; i < Math.round(12 / DT); i++) {
       const t = i * DT;
       void bp.speed(t);
       void bp.accel(t);
       s = stepArmStroke(s, { dt: DT, leftRate: inputRate, rightRate: inputRate });
       left.push(s.left.phase);
       right.push(s.right.phase);
+      rates.push(s.right.rate);
     }
-    return { name: bp.name, left, right, state: s };
+    return { name: bp.name, left, right, rates, state: s };
   });
   const base = trajectories[0];
   for (const tr of trajectories) {
     for (let i = 0; i < base.left.length; i++) {
       assert.equal(tr.left[i], base.left[i], `${tr.name}: left trajectory bit-identical`);
       assert.equal(tr.right[i], base.right[i], `${tr.name}: right trajectory bit-identical`);
+      assert.equal(tr.rates[i], base.rates[i], `${tr.name}: cadence trajectory bit-identical`);
     }
-    assert.ok(Math.abs(measureRate(tr.right, DT) - inputRate) <= 0.02, `${tr.name}: right rate = input`);
-    assert.ok(Math.abs(measureRate(tr.left, DT) - inputRate) <= 0.02, `${tr.name}: left rate = input`);
-    const diff = Math.abs(tr.state.left.phase - tr.state.right.phase);
-    assert.ok(
-      Math.abs(diff - ARM_STROKE.alternateOffset) <= 1e-9 ||
-        Math.abs(diff - ARM_STROKE.alternateOffset - 1) <= 1e-9,
-      `${tr.name}: alternating half-cycle offset preserved (${diff.toFixed(6)})`,
-    );
+    // Once settled (last 6 s) the realized cadence is the input cadence.
+    const tail = tr.right.slice(-Math.round(6 / DT));
+    assert.ok(Math.abs(measureRate(tail, DT) - inputRate) <= 1e-3, `${tr.name}: settled right rate = input`);
+    const tailL = tr.left.slice(-Math.round(6 / DT));
+    assert.ok(Math.abs(measureRate(tailL, DT) - inputRate) <= 1e-3, `${tr.name}: settled left rate = input`);
+    // Critically damped onset from rest never overshoots the command.
+    assert.ok(Math.max(...tr.rates) <= inputRate + 1e-9, `${tr.name}: no cadence overshoot`);
+    assert.ok(Math.min(...tr.rates) >= 0, `${tr.name}: cadence never negative`);
+    const diff = Math.abs(wrapHalf(tr.state.left.phase - tr.state.right.phase - ARM_STROKE.alternateOffset));
+    assert.ok(diff <= 1e-6, `${tr.name}: alternating half-cycle offset preserved (${diff.toExponential(2)})`);
   }
 });
 
-test("left and right arms are independent; a resting arm freezes mid-cycle", () => {
-  const run = (leftRate, rightRate) => {
+test("left and right cadence state is independent; one-sided input never moves a resting arm", () => {
+  const run = (leftRate, rightRate, seconds = 8) => {
     let s = createArmStroke();
     const left = [s.left.phase];
     const right = [s.right.phase];
-    for (let i = 0; i < Math.round(8 / DT); i++) {
+    const rightRates = [s.right.rate];
+    const leftRates = [s.left.rate];
+    for (let i = 0; i < Math.round(seconds / DT); i++) {
       s = stepArmStroke(s, { dt: DT, leftRate, rightRate });
       left.push(s.left.phase);
       right.push(s.right.phase);
+      rightRates.push(s.right.rate);
+      leftRates.push(s.left.rate);
     }
-    return { left, right, state: s };
+    return { left, right, rightRates, leftRates, state: s };
   };
-  const a = run(1.0, 0.5);
-  const b = run(2.0, 0.5);
-  for (let i = 0; i < a.right.length; i++) {
-    assert.equal(b.right[i], a.right[i], "changing left input never moves the right arm");
-  }
-  assert.equal(b.state.right.rate, a.state.right.rate);
-  assert.ok(Math.abs(measureRate(a.left, DT) - 1.0) <= 0.02);
-  assert.ok(Math.abs(measureRate(b.left, DT) - 2.0) <= 0.02);
-  assert.ok(Math.abs(measureRate(a.right, DT) - 0.5) <= 0.02);
 
-  const single = run(1.2, 0);
-  for (let i = 0; i < single.right.length; i++) {
-    assert.equal(single.right[i], single.right[0], "one-sided input never moves the resting arm");
+  // Left-only input from rest: the right arm is frozen bit-for-bit, even
+  // when the left command changes.
+  const a = run(1.2, 0);
+  const b = run(2.0, 0);
+  for (let i = 0; i < a.right.length; i++) {
+    assert.equal(a.right[i], 0, "one-sided input: resting right phase stays at 0");
+    assert.equal(b.right[i], 0, "changing left command never moves the resting right arm");
+    assert.equal(a.rightRates[i], 0, "resting right cadence stays 0");
+    assert.equal(b.rightRates[i], 0);
   }
-  assert.ok(Math.abs(measureRate(single.left, DT) - 1.2) <= 0.02);
+  assert.ok(Math.abs(measureRate(a.left.slice(-Math.round(4 / DT)), DT) - 1.2) <= 1e-3);
+  assert.ok(Math.abs(measureRate(b.left.slice(-Math.round(4 / DT)), DT) - 2.0) <= 1e-3);
+
+  // Both active: each arm's CADENCE depends only on its own command. Changing
+  // the left command never changes the right arm's cadence trajectory (only
+  // the gentle alternation coupling may nudge its phase).
+  const c = run(1.0, 0.8);
+  const d = run(2.0, 0.8);
+  for (let i = 0; i < c.rightRates.length; i++) {
+    assert.equal(d.rightRates[i], c.rightRates[i], "right cadence unaffected by left command");
+  }
+  assert.ok(Math.abs(measureRate(c.left.slice(-Math.round(4 / DT)), DT) - 1.0) <= 1e-3);
+  assert.ok(Math.abs(measureRate(d.left.slice(-Math.round(4 / DT)), DT) - 2.0) <= 1e-3);
+  assert.ok(Math.abs(measureRate(c.right.slice(-Math.round(4 / DT)), DT) - 0.8) <= 1e-3);
 
   // Amplitude blend never changes the rate/phase.
   let s1 = createArmStroke();
@@ -114,14 +146,29 @@ test("left and right arms are independent; a resting arm freezes mid-cycle", () 
     s2 = stepArmStroke(s2, { dt: DT, leftRate: 1, rightRate: 1, leftBlend: 0.2, rightBlend: 0.2 });
     assert.equal(s2.right.phase, s1.right.phase, "blend never affects stroke phase");
     assert.equal(s2.left.phase, s1.left.phase);
+    assert.equal(s2.right.rate, s1.right.rate, "blend never affects stroke cadence");
   }
 
-  // dt <= 0 holds phases, records rates, never produces NaN.
-  const held = stepArmStroke(createArmStroke(), { dt: 0, leftRate: 1, rightRate: 0 });
-  assert.equal(held.left.phase, ARM_STROKE.alternateOffset);
-  assert.equal(held.right.phase, 0);
-  assert.equal(held.left.rate, 1);
-  assert.equal(held.right.rate, 0);
+  // dt <= 0 holds phase/rate/blend, records the command, never produces NaN.
+  let moving = createArmStroke();
+  for (let i = 0; i < 30; i++) {
+    moving = stepArmStroke(moving, { dt: DT, leftRate: 1, rightRate: 1 });
+  }
+  const held = stepArmStroke(moving, { dt: 0, leftRate: 0.4, rightRate: 0 });
+  assert.equal(held.left.phase, moving.left.phase);
+  assert.equal(held.right.phase, moving.right.phase);
+  assert.equal(held.left.rate, moving.left.rate);
+  assert.equal(held.right.rate, moving.right.rate);
+  assert.equal(held.left.blend, moving.left.blend);
+  assert.equal(held.left.targetRate, 0.4);
+  assert.equal(held.right.targetRate, 0);
+
+  // Non-finite / negative commands are treated as rest (never NaN).
+  const guarded = stepArmStroke(createArmStroke(), { dt: DT, leftRate: NaN, rightRate: -2 });
+  assert.deepEqual(
+    { lp: guarded.left.phase, lr: guarded.left.rate, rp: guarded.right.phase, rr: guarded.right.rate },
+    { lp: ARM_STROKE.alternateOffset, lr: 0, rp: 0, rr: 0 },
+  );
 });
 
 test("locomotion armRate command is the input cadence, never board speed; RIDING assist is 0", () => {

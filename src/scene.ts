@@ -1315,7 +1315,7 @@ function makeDeckTexture(): THREE.CanvasTexture {
       ctx.restore();
       if (deckTexture) deckTexture.needsUpdate = true;
     };
-    logoImg.src = "/logo.webp";
+    logoImg.src = "./logo.webp";
   }
   const texture = new THREE.CanvasTexture(canvas);
   deckTexture = texture;

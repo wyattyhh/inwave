@@ -825,7 +825,7 @@ test("standing rig is complete: shared limbs, deck feet, invisible torso anchors
   );
 });
 
-test("prone portrait arms rest/recover inside the frame with no width shrink", () => {
+test("prone portrait rest hand reads inside the frame, arms stay own-side, no width shrink", () => {
   const { boardGroup, left, right } = makeRigPair();
   const params = new Array(10).fill(0);
   // Shipped portrait prone camera: FOV 84 + 18 = 102, eye z = 0.04,
@@ -845,20 +845,24 @@ test("prone portrait arms rest/recover inside the frame with no width shrink", (
       poseArmAndHand(rig, params, 0, 1, 0, 0, () => 0, 1 / 60, boardGroup, 0);
       assert.ok(wrist55.distanceTo(rig.wristWorld) < 1e-9, `${label}: widthScale must be ignored`);
       const points = skinnedArmPoints(rig);
-      const distal = points.filter(({ dom }) => dom >= 1);
-      assert.ok(distal.length > 0, `${label}: arm must have forearm/hand vertices`);
-      for (const { p } of distal) {
-        const q = project(camera, p);
-        assert.ok(
-          Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95 && q.z > -1 && q.z < 1,
-          `${label}: portrait forearm/hand off screen (ndc ${q.x.toFixed(3)}, ${q.y.toFixed(3)})`,
-        );
-      }
       for (const { p } of points) {
         if (rig.side > 0) {
           assert.ok(p.x > 0.02, `${label}: right prone arm crossed centreline (${p.x.toFixed(3)})`);
         } else {
           assert.ok(p.x < -0.02, `${label}: left prone arm crossed centreline (${p.x.toFixed(3)})`);
+        }
+      }
+      if (blend === 0) {
+        // A-deck rest: hand/wrist vertices fully inside the portrait frame;
+        // the forearm sheath may run out the lower edge (see arms.test.mjs).
+        const hand = points.filter(({ dom }) => dom >= 2);
+        assert.ok(hand.length > 0, `${label}: arm must have hand vertices`);
+        for (const { p } of hand) {
+          const q = project(camera, p);
+          assert.ok(
+            Math.abs(q.x) <= 0.95 && Math.abs(q.y) <= 0.95 && q.z > -1 && q.z < 1,
+            `${label}: portrait rest hand off screen (ndc ${q.x.toFixed(3)}, ${q.y.toFixed(3)})`,
+          );
         }
       }
     }

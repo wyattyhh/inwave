@@ -206,6 +206,35 @@ export function boardClearance(p: Vec3Like): number {
 }
 
 /**
+ * Canonical prone first-person arm skeleton (A-deck).
+ *
+ * Board frame: x right, y up, z tail-positive (nose toward -z). The prone eye
+ * sits at y = 0.450, z = +0.04 portrait / -0.04 landscape, so the shoulder
+ * roots MUST sit toward the tail (larger z) of the eye - this is an anatomical
+ * ordering constraint, not a framing preference. From there the 0.55 m arm
+ * bends naturally (~125 deg elbow interior) to hands resting palm-down on the
+ * deck ahead near the rails; the forearms enter from the bottom corners while
+ * the upper arms stay behind/below the camera. `arms.ts` reads these anchors
+ * directly so the rendered rig and the acceptance tests share one source.
+ */
+export const PRONE_BODY = {
+  shoulder: { x: 0.195, y: 0.172, z: 0.110 },
+  /** Hand rest on the deck: wrist x/z board-local, `aboveDeck` over the local deck surface. */
+  handRest: { x: 0.190, z: -0.380, aboveDeck: 0.046 },
+  /** IK pole for the prone rest elbow (outboard / level, behind the frame). */
+  poleAzDeg: 86.0,
+  poleElDeg: -2.0,
+  /** Natural prone hand: neutral wrist, palm down, gentle relaxed finger curl. */
+  rest: {
+    wristFlex: 0.055,
+    yawOut: 0.04,
+    roll: 0.0,
+    mcpCurl: 0.04,
+    pipCurl: 0.08,
+  },
+} as const;
+
+/**
  * Torso capsule anchor dimensions (before per-pose mesh scale). Originally
  * sized for a rendered capsule; the torso mesh is gone and these numbers now
  * exist ONLY to derive invisible shoulder-root anchors (torsoShoulder) so arm

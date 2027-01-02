@@ -432,23 +432,17 @@ test("first-person eye never sits inside board or body: non-head body >= 0.10 m,
       const d = dist(p, eye);
       if (p.kind === "body") {
         bodyCount++;
-        if (d <= bodyWorst.d) bodyWorst.d = d;
-        if (d < bodyWorst.d || d < EYE_BODY_MIN) {
-          if (d < EYE_BODY_MIN) bodyViolations++;
-          if (d <= bodyWorst.d) {
-            bodyWorst.d = d;
-            bodyWorst.at = { label, mesh: p.name, p: v3(p), eye: v3(eye) };
-          }
+        if (d < EYE_BODY_MIN) bodyViolations++;
+        if (d < bodyWorst.d) {
+          bodyWorst.d = d;
+          bodyWorst.at = { label, mesh: p.name, p: v3(p), eye: v3(eye) };
         }
       } else {
         armCount++;
-        if (d <= armWorst.d) armWorst.d = d;
-        if (d < armWorst.d || d < EYE_ARM_MIN) {
-          if (d < EYE_ARM_MIN) armViolations++;
-          if (d <= armWorst.d) {
-            armWorst.d = d;
-            armWorst.at = { label, mesh: p.name, p: v3(p), eye: v3(eye) };
-          }
+        if (d < EYE_ARM_MIN) armViolations++;
+        if (d < armWorst.d) {
+          armWorst.d = d;
+          armWorst.at = { label, mesh: p.name, p: v3(p), eye: v3(eye) };
         }
       }
     }

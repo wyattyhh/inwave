@@ -32,6 +32,7 @@ import {
 import { createArm, bindArm, poseArmAndHand, sampleArmCycle } from "../src/arms.ts";
 import { ARM_HEADS } from "../src/arm-mesh-data.ts";
 import { BOARD_DIMS } from "../src/board-physics.ts";
+import { POPUP_RISE_CASCADE_TAU, SIT_TAU } from "../src/pose.ts";
 
 const f4 = (n) => Number(n.toFixed(4));
 const v3 = (p) => [f4(p.x), f4(p.y), f4(p.z)];
@@ -128,7 +129,11 @@ function uprightPose() {
     footYaw: 0,
     footPitch: 0,
   });
-  const eye = { x: 0, y: headCenterY, z: -EYE_OFFSET.forward };
+  const eye = {
+    x: 0,
+    y: headCenterY + EYE_OFFSET.up,
+    z: -EYE_OFFSET.forward,
+  };
   return {
     eye,
     headCenter: mk(0, headCenterY),
@@ -199,20 +204,22 @@ function finiteVec(v, label) {
 // 1. HUMAN 1.78 m chain, real ratios, cross-module consistency, arm scale.
 // ---------------------------------------------------------------------------
 test("HUMAN: 1.78 m upright chain is exact, real human ratios, module constants agree, arm scale consistent", () => {
-  const chain = HUMAN.ankleHeight + HUMAN.shin + HUMAN.thigh + HUMAN.torsoLength + HUMAN.neckLength + HUMAN.headHeight;
-  assert.ok(Math.abs(chain - HUMAN.height) < 1e-12, `upright chain ${chain} != height ${HUMAN.height}`);
+  // Geometric upright chain (matches human-body's head centered at headCenter
+  // and spanning ±headHeight/2): soles -> ankle -> knee -> hip -> shoulder ->
+  // neckTop -> headCenter -> head top = 1.78 m; upright eye = headCenter +
+  // EYE_OFFSET.up = 1.66 m.
+  const geometricChain = HUMAN.ankleHeight + HUMAN.shin + HUMAN.thigh + HUMAN.torsoLength +
+    HUMAN.neckLength + HUMAN.headCenterFromBottom + HUMAN.headHeight / 2;
+  assert.ok(Math.abs(geometricChain - HUMAN.height) < 1e-12, `upright geometric chain ${geometricChain} != height ${HUMAN.height}`);
   assert.ok(Math.abs(HUMAN.height - 1.78) < 1e-12, `human height must be 1.78 m (got ${HUMAN.height})`);
+  assert.ok(Math.abs(HUMAN.headHeight - 0.23) < 1e-12, "head height must be real 0.23 m");
 
-  const eyeUpright = HUMAN.ankleHeight + HUMAN.shin + HUMAN.thigh + HUMAN.torsoLength + HUMAN.neckLength + HUMAN.headCenterFromBottom;
+  const eyeUpright = geometricChain - HUMAN.headHeight / 2 + EYE_OFFSET.up;
   assert.ok(Math.abs(eyeUpright - HUMAN.eyeHeight) < 1e-12, `upright eye ${eyeUpright} != HUMAN.eyeHeight ${HUMAN.eyeHeight}`);
   assert.ok(Math.abs(HUMAN.eyeHeight - 1.66) < 0.005, `upright eye height should be ~1.66 m (got ${HUMAN.eyeHeight})`);
 
-  // The skeleton buildFullBody places headCenter at neckTop + headUp *
-  // headCenterFromBottom and the head spans ±headHeight/2 around headCenter.
-  // That must reproduce the 1.78 m chain height (decision: 1.779-1.781 m).
   const failures = [];
-  const skeletonHeadTop = HUMAN.ankleHeight + HUMAN.shin + HUMAN.thigh + HUMAN.torsoLength +
-    HUMAN.neckLength + HUMAN.headCenterFromBottom + HUMAN.headHeight / 2;
+  const skeletonHeadTop = geometricChain;
   console.log(`[human-model-acceptance] skeleton head top from chain = ${skeletonHeadTop.toFixed(4)} m (target 1.780 ± 0.001)`);
   if (!(skeletonHeadTop >= 1.779 && skeletonHeadTop <= 1.781)) {
     failures.push(
@@ -704,12 +711,14 @@ test("limb segments keep real lengths and body parts stay attached across sit/po
     failures.push(`foot mesh detaches from the shin during sit/pop blend: nearest foot vertex ${meshFootGapMax.toFixed(4)} m from ankle at ${JSON.stringify(meshFootGapAt)}`);
   }
 
-  // No popping: adjacent fine samples move continuously (joint + eye step).
-  const maxStep = (pathFn) => {
-    let worst = 0;
+  // No popping: (a) refining the blend parameter must shrink the maximum
+  // step proportionally (continuity, no jump discontinuity), and (b) the
+  // real scene pop-up cascade at 60 fps (pose.ts SIT_TAU / POPUP_RISE_CASCADE_TAU
+  // and the .12...62 popUpS smoothstep) must not teleport a joint per frame.
+  const maxStep = (pathFn, N) => {
+    let worst = { d: 0 };
     const keys = ["eye", "hip", "knee", "ankle", "foot"];
     let prev = null;
-    const N = 120;
     for (let i = 0; i <= N; i++) {
       const pose = pathFn(i / N);
       const cur = {
@@ -720,17 +729,75 @@ test("limb segments keep real lengths and body parts stay attached across sit/po
         foot: pose.legs.right.foot,
       };
       if (prev) {
-        for (const k of keys) worst = Math.max(worst, dist(prev[k], cur[k]));
+        for (const k of keys) {
+          const d = dist(prev[k], cur[k]);
+          if (d > worst.d) worst = { d, k, i, t: i / N };
+        }
       }
       prev = cur;
     }
     return worst;
   };
-  const sitPath = maxStep((t) => blendBodyPose(prone, seated, standing, sitSmooth(t), 0));
-  const popPath = maxStep((t) => blendBodyPose(prone, seated, standing, 0, popSmooth(t)));
-  console.log(`[human-model-acceptance] max joint step per 1/120 blend: sit=${sitPath.toFixed(4)} pop=${popPath.toFixed(4)}`);
-  if (!(sitPath < 0.03)) failures.push(`sit blend pops: max joint/eye step ${sitPath.toFixed(4)} m per 1/120 blend`);
-  if (!(popPath < 0.03)) failures.push(`pop blend pops: max joint/eye step ${popPath.toFixed(4)} m per 1/120 blend`);
+  const sitPath = maxStep((t) => blendBodyPose(prone, seated, standing, sitSmooth(t), 0), 120);
+  const popPath = maxStep((t) => blendBodyPose(prone, seated, standing, 0, popSmooth(t)), 120);
+  const popPathFine = maxStep((t) => blendBodyPose(prone, seated, standing, 0, popSmooth(t)), 240);
+  const sitPathFine = maxStep((t) => blendBodyPose(prone, seated, standing, sitSmooth(t), 0), 240);
+  console.log(
+    `[human-model-acceptance] blend continuity max step: sit ${sitPath.d.toFixed(4)} -> ${sitPathFine.d.toFixed(4)}, ` +
+      `pop ${popPath.d.toFixed(4)} (${popPath.k} @t=${popPath.t.toFixed(3)}) -> ${popPathFine.d.toFixed(4)}`,
+  );
+  for (const [label, coarse, fine] of [["sit", sitPath, sitPathFine], ["pop", popPath, popPathFine]]) {
+    const ratio = fine.d > 1e-9 ? coarse.d / fine.d : 1;
+    if (!(ratio > 1.7 && ratio < 2.3)) {
+      failures.push(`${label} blend has a discontinuity: max step ${coarse.d.toFixed(4)} at N=120 vs ${fine.d.toFixed(4)} at N=240 (ratio ${ratio.toFixed(2)}, expected ~2)`);
+    }
+  }
+
+  // Real-time cascade at 60 fps (pose.ts exponential laws: sit decays toward
+  // sitTarget with SIT_TAU, pop rises toward popTarget with POPUP_RISE_CASCADE_TAU).
+  const simCascade = (label, sitStart, sitTarget, popStart, popTarget, frames, dt = 1 / 60) => {
+    let sit = sitStart;
+    let pop = popStart;
+    let prev = null;
+    let worst = { d: 0 };
+    for (let f = 0; f <= frames; f++) {
+      const sitS = sitSmooth(sit);
+      const popS = popSmooth(pop);
+      const pose = blendBodyPose(prone, seated, standing, sitS, popS);
+      const cur = {
+        eye: pose.eye,
+        hip: pose.legs.right.hip,
+        knee: pose.legs.right.knee,
+        ankle: pose.legs.right.ankle,
+        foot: pose.legs.right.foot,
+      };
+      if (prev) {
+        for (const k of Object.keys(cur)) {
+          const d = dist(prev[k], cur[k]);
+          if (d > worst.d) worst = { d, k, frame: f, popS, sitS };
+        }
+      }
+      prev = cur;
+      sit = sitTarget + (sit - sitTarget) * Math.exp(-dt / SIT_TAU);
+      pop = popTarget + (pop - popTarget) * Math.exp(-dt / POPUP_RISE_CASCADE_TAU);
+    }
+    console.log(
+      `[human-model-acceptance] ${label} 60fps cascade: max joint step/frame ${worst.d.toFixed(4)} m ` +
+        `(${worst.k} frame=${worst.frame} popS=${worst.popS?.toFixed(3)} sitS=${worst.sitS?.toFixed(3)})`,
+    );
+    return worst;
+  };
+  const popCascade = simCascade("pop-up", 1, 0, 0, 1, 45);
+  const sitCascade = simCascade("sit-down", 0, 1, 1, 0, 45);
+  if (!(popCascade.d <= 0.12)) {
+    failures.push(
+      `pop-up cascade teleports a joint: ${popCascade.d.toFixed(4)} m in one 60fps frame (${popCascade.k} at popS=${popCascade.popS.toFixed(3)}) ` +
+        `exceeds 0.12 m/frame`,
+    );
+  }
+  if (!(sitCascade.d <= 0.12)) {
+    failures.push(`sit-down cascade teleports a joint: ${sitCascade.d.toFixed(4)} m in one 60fps frame (${sitCascade.k})`);
+  }
   assert.deepEqual(failures, [], failures.join(" | "));
 });
 

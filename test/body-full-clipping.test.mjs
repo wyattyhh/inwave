@@ -245,7 +245,15 @@ test("complete human body clears the solid board hull in prone, seated, standing
   const tracker = hullTracker();
 
   for (const [label, pose] of [["prone", prone], ["seated", seated], ["standing", standing]]) {
-    for (const p of humanVertices(pose)) tracker.add(p, { label });
+    const pure = hullTracker();
+    for (const p of humanVertices(pose)) {
+      tracker.add(p, { label });
+      pure.add(p, { label });
+    }
+    console.log(
+      `[body-full-clipping] pure ${label}: worst hull clearance ${pure.worst.c.toFixed(4)} m ` +
+        `(${pure.worst.at.mesh} at [${pure.worst.at.p.join(", ")}]), ${pure.violations} vertices under ${CLEAR_MIN}`,
+    );
   }
 
   const N = 8;
@@ -831,7 +839,10 @@ test("no body vertex crowds the first-person eye and the eye stays above the dec
       samples++;
       const d = Math.hypot(v.x - eye.x, v.y - eye.y, v.z - eye.z);
       if (d < EYE_MIN) bodyViolations++;
-      if (d < bodyWorst.d) bodyWorst = { d, at: { label, mesh: v.name, p: v3(v), eye: v3(eye), d } };
+      if (d < bodyWorst.d) {
+        bodyWorst.d = d;
+        bodyWorst.at = { label, mesh: v.name, p: v3(v), eye: v3(eye), d };
+      }
     }
     sampleArmCycle(0.25, 0.5, params);
     poseArms(params, sit, pop);

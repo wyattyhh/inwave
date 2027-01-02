@@ -179,8 +179,9 @@ function regionLinear(region, state) {
 }
 
 test("prone view constants and deck descriptor mirror scene, pose and board physics", async () => {
-  const scene = await readFile(new URL("../src/scene.ts", import.meta.url), "utf8");
-  const pose = await readFile(new URL("../src/pose.ts", import.meta.url), "utf8");
+  // Normalize CRLF so source regexes behave the same on Windows checkouts.
+  const scene = (await readFile(new URL("../src/scene.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+  const pose = (await readFile(new URL("../src/pose.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
   const eye = /const proneY = (-?[0-9.]+)/.exec(scene);
   const eyeZ = /const proneZ = portrait \? (-?[0-9.]+) : (-?[0-9.]+)/.exec(scene);
